@@ -143,3 +143,59 @@ def combos_from_log(rows):
         out.append({"Skill": s, "Skill rarity": sr, "Sponsor": sp, "Sponsor rarity": spr,
                     "Runs": len(v), "Avg placement": round(sum(v) / len(v), 1), "Best": min(v), "Worst": max(v)})
     return sorted(out, key=lambda d: (d["Avg placement"], -d["Runs"]))
+
+
+STATS = ["Pace", "Focus", "Control", "Craft", "Intel", "Nerve"]
+RANKED_CAR = {"Engine": "Engine", "Handling": "Handling", "Aero": "Aerodynamics", "Reliability": "Reliability"}
+
+
+def recommend_combo_upgrades(costs, levels: dict, combos: list[dict]):
+    """Cheapest next step per car combo: unlock (all parts to 5) then complete (all parts to 10)."""
+    rows = []
+    for c in combo_status(levels, combos):
+        if c["lowest"] >= 10:
+            continue
+        tgt = 5 if c["lowest"] < 5 else 10
+        steps = [f"{p} {levels[p]}->{tgt}" for p in c["parts"] if levels[p] < tgt]
+        rows.append({"Combo": c["name"], "Step": "Unlock" if tgt == 5 else "Complete", "Raise": ", ".join(steps),
+                     "Coins": unlock_cost(costs, levels, c["parts"], tgt), "Boost": c["boosts"],
+                     "_parts": c["parts"], "_target": tgt})
+    return sorted(rows, key=lambda r: r["Coins"])
+
+
+def targets_for_combo(levels: dict, parts: list[str], target: int) -> dict:
+    t = dict(levels)
+    for p in parts:
+        t[p] = max(t.get(p, 0), target)
+    return t
+
+
+def ranked_gaps(ranked_row: dict, stats: dict, levels: dict, costs):
+    """Compare a driver with one Ranked-map row. Gap > 0 means the driver is below the map's value."""
+    stat_rows = []
+    for s in STATS:
+        raw = str(ranked_row.get(s, "")).strip()
+        if raw == "":
+            continue
+        cur = stats.get(s)
+        t = num(raw)
+        stat_rows.append({"Stat": s, "Current": cur, "Target": t, "Gap": None if cur is None else round(t - cur, 1)})
+    car_rows = []
+    for col, part in RANKED_CAR.items():
+        raw = str(ranked_row.get(col, "")).strip()
+        if raw == "" or part not in levels:
+            continue
+        t = int(num(raw))
+        cur = levels[part]
+        car_rows.append({"Part": part, "Current": cur, "Target": t, "Gap": t - cur,
+                         "Coins": coin_cost(costs, "Main", cur, t) if t > cur else 0.0})
+    return stat_rows, car_rows
+
+
+def targets_for_ranked(levels: dict, ranked_row: dict) -> dict:
+    t = dict(levels)
+    for col, part in RANKED_CAR.items():
+        raw = str(ranked_row.get(col, "")).strip()
+        if raw != "" and part in t:
+            t[part] = max(t[part], int(num(raw)))
+    return t
