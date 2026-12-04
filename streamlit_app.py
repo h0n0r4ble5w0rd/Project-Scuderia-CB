@@ -57,6 +57,17 @@ def css(role):
 .hero h1{{font-size:1.8rem}}
 .hero p{{font-size:.95rem;opacity:.9}}
 [data-testid="stDataFrame"]{{border-radius:10px;border:1px solid {t['border']}}}
+.cgrid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin:6px 0 14px}}
+.ccard{{background:{t['card']};border:1px solid {t['border']};border-radius:14px;padding:12px 14px}}
+.ctop{{display:flex;justify-content:space-between;align-items:center;font-weight:700}}
+.cpill{{font-size:.72rem;padding:2px 8px;border-radius:999px;font-weight:700;color:#fff}}
+.cbar{{height:8px;background:rgba(127,127,127,.25);border-radius:6px;margin:8px 0 4px;overflow:hidden}}
+.cbar>div{{height:100%;border-radius:6px}}
+.cpct{{font-size:.78rem;opacity:.85}}
+.cchips{{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}}
+.cchip{{font-size:.78rem;padding:3px 8px;border-radius:8px;border:1px solid;font-weight:600}}
+.cnext{{font-size:.78rem;opacity:.9}}
+.cboost{{font-size:.74rem;opacity:.7;margin-top:4px}}
 </style>"""
 
 
@@ -292,20 +303,96 @@ def save_error(e):
     st.error(f"Could not save: {e}" if is_admin() else "Could not save right now. Tell your team lead.")
 
 
+def _row_for(ws_vals, name, what):
+    rows = [i for i, r in enumerate(ws_vals) if i > 0 and r and r[0] == name]
+    if len(rows) != 1:
+        raise ValueError(f"Expected one {what} row for {name}, found {len(rows)}")
+    return rows[0] + 1
+
+
 def write_car(name, levels):
-    """Write a driver's part levels into their row on the Car tab (columns C:Z only)."""
+    """Write part levels into the driver's row on the Car tab (columns C:Z only). Pass only parts that changed."""
     from gspread.utils import rowcol_to_a1
 
     ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Car")
     vals = ws.get_values("A1:Z80")
     hdr = vals[0]
-    rows = [i for i, r in enumerate(vals) if i > 0 and r and r[0] == name]
-    if len(rows) != 1:
-        raise ValueError(f"Expected one Car row for {name}, found {len(rows)}")
-    r = rows[0] + 1
+    r = _row_for(vals, name, "Car")
     updates = [{"range": rowcol_to_a1(r, hdr.index(p) + 1), "values": [[int(v)]]} for p, v in levels.items() if p in hdr]
-    ws.batch_update(updates, value_input_option="USER_ENTERED")
+    if updates:
+        ws.batch_update(updates, value_input_option="USER_ENTERED")
     load.clear()
+
+
+def write_driver(name, stats, level):
+    """Write the six driver stats and level into the driver's row on the Driver tab (columns C:I)."""
+    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Driver")
+    vals = ws.get_values("A1:I80")
+    r = _row_for(vals, name, "Driver")
+    ws.update(range_name=f"C{r}:I{r}", values=[[int(stats[s]) for s in STAT_COLS] + [int(level)]], value_input_option="USER_ENTERED")
+    load.clear()
+
+
+def plans_for(name):
+    """Saved plans for a driver as (sheet row number, dict) pairs, newest last."""
+    try:
+        grid = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Car Plans").get_values("A1:K1000")
+    except Exception:
+        return []
+    out = []
+    for i, r in enumerate(grid[1:], start=2):
+        r = list(r) + [""] * (11 - len(r))
+        if r[2] == name and r[3] and r[3] != "Applied to Car tab":
+            out.append((i, {"Date": r[0], "Plan name": r[3], "Total": r[4], "Levels": r[6], "Notes": r[8], "Status": r[9] or "Saved", "Updated": r[10]}))
+    return out
+
+
+def save_plan(name, team, pname, total, pts, levels_txt, active, notes, status):
+    """Update the driver's plan with this name in place, or add a new row."""
+    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Car Plans")
+    today = str(dt.date.today())
+    row = [today, team, name, pname, total, pts, levels_txt, active, notes, status, today]
+    match = [r for r, pl in plans_for(name) if pl["Plan name"] == pname]
+    if match:
+        ws.update(range_name=f"A{match[-1]}:K{match[-1]}", values=[row], value_input_option="USER_ENTERED")
+        return "updated"
+    ws.append_row(row, value_input_option="USER_ENTERED")
+    return "added"
+
+
+def combo_board(d, levels, compare=None, title=None):
+    """Card grid: one card per car combo with its parts, strength bar, status and the cheapest next step."""
+    import html
+
+    if title:
+        st.markdown(f"**{title}**")
+    cards = []
+    now = {c["name"]: c for c in L.combo_status(compare, d["costs"]["combos"])} if compare else {}
+    for c in L.combo_status(levels, d["costs"]["combos"]):
+        s = c["strength"]
+        color = "#2E9E5B" if c["status"] == "Full" else "#E0A100" if c["status"].startswith("Active") else "#C0392B"
+        label = {"Full": "FULL", "Locked": "LOCKED"}.get(c["status"], "ACTIVE")
+        chips = ""
+        for pt in c["parts"]:
+            lv = levels[pt]
+            cc = "#2E9E5B" if lv >= 10 else "#E0A100" if lv >= 5 else "#C0392B"
+            chips += f'<span class="cchip" style="border-color:{cc};color:{cc}">{html.escape(pt)} {lv}</span>'
+        if c["lowest"] >= 10:
+            nxt = "Complete: every part is at 10"
+        else:
+            tgt = 5 if c["lowest"] < 5 else c["lowest"] + 1
+            low = [pt for pt in c["parts"] if levels[pt] < tgt]
+            cost = sum(L.coin_cost(d["costs"], L.part_group(pt), levels[pt], levels[pt] + 1) if tgt != 5 else L.coin_cost(d["costs"], L.part_group(pt), levels[pt], 5) for pt in low)
+            nxt = ("Unlock: " if tgt == 5 else "Next: ") + ", ".join(f"{pt} {levels[pt]}→{tgt if tgt == 5 else levels[pt] + 1}" for pt in low) + f" · {cost:,.0f} coins"
+        delta = ""
+        if c["name"] in now and now[c["name"]]["strength"] != s:
+            delta = f' <span class="cpct">(was {now[c["name"]]["strength"]}%)</span>'
+        cards.append(
+            f'<div class="ccard"><div class="ctop"><span>{html.escape(c["name"])}</span><span class="cpill" style="background:{color}">{label}</span></div>'
+            f'<div class="cbar"><div style="width:{s}%;background:{color}"></div></div><div class="cpct">Strength {s}%{delta}</div>'
+            f'<div class="cchips">{chips}</div><div class="cnext">{html.escape(nxt)}</div><div class="cboost">{html.escape(str(c["boosts"]))}</div></div>')
+    st.markdown('<div class="cgrid">' + "".join(cards) + "</div>", unsafe_allow_html=True)
+    st.caption("Strength = lowest part level x 10% (level 5 = 50%, level 10 = 100%). Parts below 5 keep a combo locked.")
 
 
 def stats_block(d, name):
@@ -395,21 +482,17 @@ def profile_overview(d, name, pairs):
             st.caption(title)
             st.dataframe(pd.DataFrame({"Part": parts, "Level": [levels[p] for p in parts]}), hide_index=True,
                          width="stretch", column_config=level_cfg(top), height=min(38 * (len(parts) + 1), 640))
-    st.markdown("**Combos**")
-    chips = []
-    for c in L.combo_status(levels, d["costs"]["combos"]):
-        icon = {"Locked": "🔒", "Full": "🟢"}.get(c["status"], "🟡")
-        chips.append(f"{icon} {c['name']}")
-    st.write("  ·  ".join(chips) if chips else "No combos found.")
+    combo_board(d, levels, title="Combos")
 
 
 def tab_planner(d, name):
-    st.caption("Set target levels to see the coin cost and which combos you unlock. Blank prices in the sheet count as 0.")
-    cur = car_levels(d, name)
-    if cur is None:
-        st.warning("No car data on file for this driver. Edit the Current column to match the real car.")
-        cur = {p: 0 for p in car_parts(d)}
-    rec = L.recommend_combo_upgrades(d["costs"], cur, d["costs"]["combos"])
+    st.caption("Edit Current to match the real car: changes are written to the sheet automatically. Edit Target to plan and price upgrades. Mains can go to 20; levels above 10 are dev upgrades.")
+    sheet_cur = car_levels(d, name)
+    if sheet_cur is None:
+        st.warning("No car data on file for this driver. Fill in the Current column; it is saved to the sheet as you go.")
+        sheet_cur = {p: 0 for p in car_parts(d)}
+    parts = list(sheet_cur)
+    rec = L.recommend_combo_upgrades(d["costs"], sheet_cur, d["costs"]["combos"])
     st.markdown("**Recommended upgrades**")
     st.caption("Unlock means every listed part at 5. Complete means every part at 10. Cheapest first.")
     if rec:
@@ -417,68 +500,129 @@ def tab_planner(d, name):
     else:
         st.caption("Every combo is complete.")
     stats_block(d, name)
+
+    plans = plans_for(name)
+    opts = ["Start fresh"] + [f"{pl['Plan name']} ({pl['Status']}, {pl['Updated'] or pl['Date']})" for _, pl in plans]
+    pick = st.selectbox("Reopen a saved plan", opts, key=f"pl_open_{name}")
+    reopened = plans[opts.index(pick) - 1][1] if pick != opts[0] else None
     srcs = ["My current car"] + [f"Combo: {r['Combo']} ({r['Step'].lower()})" for r in rec[:6]]
-    src = st.selectbox("Start the targets from", srcs, key="pl_src")
-    start = dict(cur)
-    if src.startswith("Combo: "):
+    src = st.selectbox("Start the targets from", srcs, key=f"pl_src_{name}", disabled=reopened is not None)
+    start = dict(sheet_cur)
+    if reopened:
+        lv = L.parse_levels(reopened["Levels"])
+        start = {p: lv.get(p, sheet_cur[p]) for p in parts}
+    elif src.startswith("Combo: "):
         r = rec[srcs.index(src) - 1]
-        start = L.targets_for_combo(cur, r["_parts"], r["_target"])
-    base = pd.DataFrame({"Part": list(cur), "Group": [L.part_group(p) for p in cur], "Current": list(cur.values()), "Target": [start[p] for p in cur]})
-    ed = st.data_editor(base, hide_index=True, width="stretch", key=f"plan_{name}_{src}", disabled=["Part", "Group"],
+        start = L.targets_for_combo(sheet_cur, r["_parts"], r["_target"])
+    base = pd.DataFrame({"Part": parts, "Group": [L.part_group(p) for p in parts], "Current": [sheet_cur[p] for p in parts], "Target": [start[p] for p in parts]})
+    ed = st.data_editor(base, hide_index=True, width="stretch", key=f"plan_{name}_{pick}_{src}", disabled=["Part", "Group"],
                         column_config={"Current": st.column_config.NumberColumn(min_value=0, max_value=20, step=1),
                                        "Target": st.column_config.NumberColumn(min_value=0, max_value=20, step=1)})
-    cur2 = dict(zip(ed["Part"], ed["Current"].astype(int)))
-    tgt = dict(zip(ed["Part"], ed["Target"].astype(int)))
-    bad = [p for p in tgt if L.part_group(p) != "Main" and tgt[p] > 10]
+    cur2 = dict(zip(ed["Part"], ed["Current"].fillna(0).astype(int)))
+    tgt = dict(zip(ed["Part"], ed["Target"].fillna(0).astype(int)))
+    bad = [p for p in parts if L.part_group(p) != "Main" and (cur2[p] > 10 or tgt[p] > 10)]
     if bad:
         st.error("Only Main parts (Engine, Handling, Aerodynamics, Reliability) go above level 10: " + ", ".join(bad))
         return
-    by_group, total, pts = L.plan_cost(d["costs"], cur2, tgt)
-    m1, m2, m3, m4 = st.columns(4)
+
+    # Changes to Current are written straight to the Car tab.
+    changed = {p: cur2[p] for p in parts if cur2[p] != sheet_cur[p]}
+    if changed:
+        try:
+            write_car(name, changed)
+            st.toast(f"Car updated: {', '.join(f'{p} {v}' for p, v in changed.items())}")
+            st.rerun()
+        except Exception as e:
+            save_error(e)
+            return
+
+    with st.expander("Dev upgrade count (advanced)"):
+        st.caption("Each Main level above 10 is a dev upgrade. Dev upgrades get more expensive in order: the sheet lists 5,400, 5,800, 6,200 and so on. "
+                   "This is how many the car has already bought, which sets where the next price starts.")
+        made = st.number_input("Dev upgrades already bought", 0, 60, L.dev_made_default(cur2), key=f"dev_made_{name}_{L.dev_made_default(cur2)}")
+    by_group, total, pts = L.plan_cost(d["costs"], cur2, tgt, dev_made=made)
+    m1, m2, m3, m4, m5 = st.columns(5)
     m1.metric("Total coins", f"{total:,.0f}")
     m2.metric("Main", f"{by_group['Main']:,.0f}")
     m3.metric("Subs", f"{by_group['Sub']:,.0f}")
     m4.metric("Pit", f"{by_group['Pit']:,.0f}")
-    st.caption(f"Main dev points above level 10: {pts:,.0f}")
-    rows = L.combo_status(tgt, d["costs"]["combos"])
-    now = {c["name"]: c["status"] for c in L.combo_status(cur2, d["costs"]["combos"])}
-    st.markdown("**Combos at your target levels**")
-    st.dataframe(pd.DataFrame([{"Combo": c["name"], "Needs": " + ".join(c["parts"]), "Now": STATUS_ICON.get(now.get(c["name"], ""), ""), "At target": STATUS_ICON.get(c["status"], c["status"]), "Boost": c["boosts"]} for c in rows]),
-                 hide_index=True, width="stretch")
-    active = ", ".join(c["name"] for c in rows if c["status"] != "Locked")
+    m5.metric("Dev (11+)", f"{by_group['Dev']:,.0f}")
+    st.caption(f"Dev points needed for Main levels above 10: {pts:,.0f}")
+    br = L.plan_breakdown(d["costs"], cur2, tgt, dev_made=made)
+    if br:
+        st.markdown("**Cost of each upgrade in this plan**")
+        st.dataframe(pd.DataFrame(br), hide_index=True, width="stretch", column_config={
+            "Coins": st.column_config.NumberColumn("Coins", format="%d"), "of which dev": st.column_config.NumberColumn("of which dev", format="%d")})
+    else:
+        st.caption("No target is higher than the current level yet.")
+    combo_board(d, tgt, compare=cur2, title="Combos at your target levels")
+
+    active = ", ".join(c["name"] for c in L.combo_status(tgt, d["costs"]["combos"]) if c["status"] != "Locked")
     levels_txt = "; ".join(f"{p}={tgt[p]}" for p in tgt)
-    st.markdown("**Save or apply**")
-    with st.form("save_plan"):
-        pname = st.text_input("Plan name", value="Plan")
-        notes = st.text_input("Notes")
-        if st.form_submit_button("Save as a plan (does not change the car)"):
+    st.markdown("**Save plan**")
+    with st.form(f"save_plan_{name}_{pick}"):
+        pname = st.text_input("Plan name", value=reopened["Plan name"] if reopened else "Plan")
+        status = st.radio("Status", ["In progress", "Completed"], horizontal=True,
+                          index=1 if reopened and reopened["Status"] == "Completed" else 0)
+        notes = st.text_input("Notes", value=reopened["Notes"] if reopened else "")
+        exists = any(pl["Plan name"] == pname for _, pl in plans)
+        st.caption("A plan with this name already exists, so saving updates it." if exists else "Saving creates a new plan.")
+        if st.form_submit_button("Save plan"):
             try:
-                append_row("PLLSTATS_ID", "Car Plans", [str(dt.date.today()), team_of(d, name), name, pname, total, pts, levels_txt, active, notes])
-                st.success("Plan saved to the Car Plans tab.")
+                res = save_plan(name, team_of(d, name), pname, total, pts, levels_txt, active, notes, status)
+                st.success(f"Plan {res} ({status}).")
             except Exception as e:
                 save_error(e)
-    with st.form("apply_build"):
-        st.caption("Writes the Target column into this driver's row on the Car tab of PLLStats as the car's current levels. Use it after you have bought the upgrades in the game.")
-        sure = st.checkbox("These are the real levels of this driver's car")
-        if st.form_submit_button("Apply as my current car"):
+    with st.form(f"apply_build_{name}"):
+        st.caption(f"Marks every Target above as bought: writes them to the Car tab as the current levels. Worth {total:,.0f} coins of upgrades.")
+        sure = st.checkbox("I have bought these upgrades in the game")
+        if st.form_submit_button("Mark targets as bought"):
             if not sure:
                 st.error("Tick the box first.")
             else:
                 try:
-                    write_car(name, tgt)
-                    append_row("PLLSTATS_ID", "Car Plans", [str(dt.date.today()), team_of(d, name), name, "Applied to Car tab", total, pts, levels_txt, active, "current car updated"])
+                    write_car(name, {p: tgt[p] for p in parts if tgt[p] != cur2[p]})
+                    save_plan(name, team_of(d, name), pname, total, pts, levels_txt, active, "bought", "Completed")
                     st.success("Current car updated.")
+                    st.rerun()
                 except Exception as e:
                     save_error(e)
-    try:
-        plans = to_df(client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Car Plans").get_values("A1:I500"))
-    except Exception:
-        plans = pd.DataFrame()
-    if not plans.empty:
-        plans = plans[plans["Driver"] == name]
-        if not plans.empty:
-            st.markdown("**Saved plans for this driver**")
-            st.dataframe(plans.drop(columns=["Team"]), hide_index=True, width="stretch")
+    if plans:
+        st.markdown("**Saved plans for this driver**")
+        st.dataframe(pd.DataFrame([pl for _, pl in plans]).drop(columns=["Levels"]), hide_index=True, width="stretch")
+
+
+def tab_skills(d, name):
+    stats, level = driver_stats(d, name)
+    st.caption("Set the driver's six stats. The level is estimated from the stat total using the drivers already in the sheet; change it if you know the real one.")
+    cols = st.columns(6)
+    new = {}
+    for c, s in zip(cols, STAT_COLS):
+        cur = int(stats.get(s, 0))
+        new[s] = int(c.number_input(s, 0, max(10, cur), cur, 1, key=f"sk_{name}_{s}"))
+    total = sum(new.values())
+    pairs = []
+    for _, r in d["drivers"].iterrows():
+        if all(str(r[s]).strip() != "" for s in STAT_COLS) and str(r["Level"]).strip() != "":
+            pairs.append((sum(L.num(r[s]) for s in STAT_COLS), L.num(r["Level"])))
+    est, off, n = L.estimate_level(pairs, total)
+    m1, m2 = st.columns(2)
+    m1.metric("Stat total", total)
+    m2.metric("Estimated level", est if est is not None else "-")
+    if est is not None:
+        note = f"Estimate = stat total - {off:g}, from {n} drivers with data. Most drivers in the sheet fit within 1 level."
+        if all(v >= 10 for v in new.values()):
+            note += " With every stat at 10 the real level can be higher."
+        st.caption(note)
+    default = int(est) if est is not None else int(L.num(level))
+    lvl = st.number_input("Level to save", 1, 300, max(1, default), 1, key=f"sk_lvl_{name}_{total}")
+    if st.button("Save driver skills", key=f"sk_save_{name}"):
+        try:
+            write_driver(name, new, lvl)
+            st.success(f"Saved: stats {total} total, level {lvl}.")
+            st.rerun()
+        except Exception as e:
+            save_error(e)
 
 
 def tab_loadout(d, name):
@@ -514,12 +658,14 @@ def tab_profile(d, mine_drivers, pairs):
         st.info("No drivers found for this login.")
         return
     name = st.selectbox("Driver", mine_drivers, key="prof_driver")
-    t1, t2, t3 = st.tabs(["Overview", "Car Planner", "Loadout"])
+    t1, t2, t3, t4 = st.tabs(["Overview", "Car Planner", "Driver Skills", "Loadout"])
     with t1:
         profile_overview(d, name, pairs)
     with t2:
         tab_planner(d, name)
     with t3:
+        tab_skills(d, name)
+    with t4:
         tab_loadout(d, name)
 
 

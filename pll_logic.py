@@ -84,19 +84,77 @@ def dev_points(costs, cur: int, tgt: int) -> float:
     return sum(costs["dev_points"].get(l, 0.0) for l in range(max(int(cur), 10) + 1, int(tgt) + 1))
 
 
-def plan_cost(costs, current: dict, target: dict):
-    """current/target = {part: level}. Returns (coins by group, total coins, dev points)."""
-    by_group = {"Main": 0.0, "Sub": 0.0, "Pit": 0.0}
-    pts = 0.0
+def dev_sequence(costs, n=80):
+    """The sheet's six Dev columns (10 levels each) form one straight-line price list: 5400, 5800, ... 29000.
+    The nth dev upgrade bought on a car (a Main level above 10) costs the nth price."""
+    seq = [costs["level"].get(l, {}).get(f"Dev {k}", 0.0) for k in range(1, 7) for l in range(1, 11)]
+    step = (seq[-1] - seq[-2]) if len(seq) > 1 and seq[-1] and seq[-2] else 400.0
+    while len(seq) < n:
+        seq.append(seq[-1] + step)
+    return seq
+
+
+def dev_made_default(current: dict) -> int:
+    return sum(max(0, int(v) - 10) for p, v in current.items() if p in MAIN)
+
+
+def plan_cost(costs, current: dict, target: dict, dev_made=None):
+    """Returns (coins by group incl. 'Dev', total coins, dev points). Levels 11-20 on Mains are dev upgrades."""
+    by = {"Main": 0.0, "Sub": 0.0, "Pit": 0.0, "Dev": 0.0}
+    pts, steps = 0.0, 0
     for part, tgt in target.items():
         cur = current.get(part, 0)
         if tgt <= cur:
             continue
         g = part_group(part)
-        by_group[g] += coin_cost(costs, g, cur, tgt)
+        by[g] += coin_cost(costs, g, cur, tgt)
         if g == "Main":
             pts += dev_points(costs, cur, tgt)
-    return by_group, sum(by_group.values()), pts
+            steps += max(0, int(tgt) - max(int(cur), 10))
+    made = dev_made_default(current) if dev_made is None else int(dev_made)
+    seq = dev_sequence(costs, made + steps + 5)
+    by["Dev"] = sum(seq[made:made + steps])
+    return by, sum(by.values()), pts
+
+
+def plan_breakdown(costs, current: dict, target: dict, dev_made=None):
+    """Per-part rows for parts being raised. Dev upgrades are priced in the order the parts are listed."""
+    made = dev_made_default(current) if dev_made is None else int(dev_made)
+    seq = dev_sequence(costs, made + 200)
+    used, rows = 0, []
+    for part, tgt in target.items():
+        cur = current.get(part, 0)
+        if tgt <= cur:
+            continue
+        g = part_group(part)
+        coins = coin_cost(costs, g, cur, tgt)
+        steps = max(0, int(tgt) - max(int(cur), 10)) if g == "Main" else 0
+        dev = sum(seq[made + used: made + used + steps])
+        used += steps
+        rows.append({"Part": part, "From": int(cur), "To": int(tgt), "Coins": coins + dev,
+                     "of which dev": dev, "Dev points": dev_points(costs, cur, tgt) if g == "Main" else 0.0})
+    return rows
+
+
+def parse_levels(text: str) -> dict:
+    out = {}
+    for chunk in str(text).split(";"):
+        if "=" in chunk:
+            k, v = chunk.split("=", 1)
+            if k.strip():
+                out[k.strip()] = int(num(v))
+    return out
+
+
+def estimate_level(pairs, stats_sum):
+    """pairs = [(sum of six stats, level)] from drivers with data. Level is about stat total minus a constant;
+    the constant is the median gap seen in the sheet (it adapts as more drivers are filled in)."""
+    gaps = sorted(s - l for s, l in pairs)
+    if not gaps:
+        return None, None, 0
+    mid = len(gaps) // 2
+    offset = gaps[mid] if len(gaps) % 2 else (gaps[mid - 1] + gaps[mid]) / 2
+    return round(stats_sum - offset), offset, len(gaps)
 
 
 def resolve_parts(requires: str, parts: list[str]) -> list[str]:
@@ -121,7 +179,8 @@ def combo_status(levels: dict, combos: list[dict]):
             continue
         lows = min(levels[p] for p in req)
         status = "Full" if lows >= 10 else "Active (part strength)" if lows >= 5 else "Locked"
-        rows.append({**c, "parts": req, "lowest": lows, "status": status})
+        strength = min(100, lows * 10) if lows >= 5 else 0  # lowest part level x 10% (5 = 50%, 10 = 100%)
+        rows.append({**c, "parts": req, "lowest": lows, "status": status, "strength": strength})
     return rows
 
 
