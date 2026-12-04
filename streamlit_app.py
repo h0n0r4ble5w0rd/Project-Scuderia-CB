@@ -28,15 +28,104 @@ NUM_CFG = {
     "Spread": st.column_config.NumberColumn("Spread", format="%.2f"),
     "Coins": st.column_config.NumberColumn("Coins", format="%d"),
 }
-CSS = """<style>
-.block-container{padding-top:1.6rem;max-width:1200px}
-[data-testid="stMetric"]{background:#161B26;border:1px solid #2A3142;border-radius:12px;padding:12px 16px}
-.stTabs [data-baseweb="tab"]{font-weight:600;padding-left:14px;padding-right:14px}
-.hero{background:linear-gradient(90deg,#E10600 0%,#7A0300 100%);border-radius:14px;padding:16px 22px;margin-bottom:10px}
-.hero h1{margin:0;font-size:1.8rem;color:#fff}
-.hero p{margin:2px 0 0 0;color:#ffd9d6;font-size:.95rem}
-[data-testid="stDataFrame"]{border-radius:10px}
+THEMES = {
+    "Edge": dict(bg="#E5E4E2", text="#1B1F23", hero_bg="#1E8E3E", hero_text="#FFFFFF", card="#F5F5F4", border="#C9C8C5", accent="#1E8E3E"),
+    "BMW": dict(bg="#0A3A7A", text="#FFFFFF", hero_bg="#D4AF37", hero_text="#1A1A1A", card="#0F4A9A", border="#2F66B3", accent="#D4AF37"),
+    "Ferrari": dict(bg="#B00000", text="#FFFFFF", hero_bg="#FFD200", hero_text="#1A1A1A", card="#C41A1A", border="#E04040", accent="#FFD200"),
+    "Carbon": dict(bg="#FFFFFF", text="#1B1F23", hero_bg="#D00000", hero_text="#FFFFFF", card="#F4F4F4", border="#DDDDDD", accent="#D00000"),
+    "admin": dict(bg="#0E1117", text="#F2F4F8", hero_bg="linear-gradient(90deg,#E10600 0%,#7A0300 100%)", hero_text="#FFFFFF", card="#161B26", border="#2A3142", accent="#E10600"),
+}
+SITE = "https://racing.mdesigns.dk/leaderboard"
+
+
+def css(role):
+    t = THEMES.get(role, THEMES["admin"])
+    return f"""<style>
+.stApp{{background:{t['bg']};color:{t['text']}}}
+[data-testid="stHeader"]{{background:transparent}}
+[data-testid="stSidebar"]{{background:{t['card']}}}
+.block-container{{padding-top:1.6rem;max-width:1200px}}
+.stApp [data-testid="stMarkdownContainer"] *,.stApp [data-testid="stCaptionContainer"] *,.stApp [data-testid="stWidgetLabel"] *,
+.stApp [data-testid="stMetricLabel"] *,.stApp [data-testid="stMetricValue"] *,.stApp [data-testid="stMetricDelta"] *,
+.stApp .stTabs [data-baseweb="tab"] p{{color:{t['text']}}}
+[data-testid="stMetric"]{{background:{t['card']};border:1px solid {t['border']};border-radius:12px;padding:12px 16px}}
+.stTabs [data-baseweb="tab"]{{font-weight:600;padding-left:14px;padding-right:14px}}
+.stTabs [data-baseweb="tab-highlight"]{{background:{t['accent']}}}
+.hero{{background:{t['hero_bg']};border-radius:14px;padding:14px 22px;margin-bottom:10px;display:flex;align-items:center;gap:16px}}
+.hero img{{height:56px;width:56px;object-fit:contain;border-radius:10px}}
+.stApp .hero h1,.stApp .hero p{{color:{t['hero_text']} !important;margin:0}}
+.hero h1{{font-size:1.8rem}}
+.hero p{{font-size:.95rem;opacity:.9}}
+[data-testid="stDataFrame"]{{border-radius:10px;border:1px solid {t['border']}}}
 </style>"""
+
+
+def _data_uri(path):
+    import base64
+    import mimetypes
+
+    mime = mimetypes.guess_type(str(path))[0] or "image/png"
+    return f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode()
+
+
+def local_asset(folder, key):
+    from pathlib import Path
+
+    base = Path(__file__).parent / "assets" / folder
+    if base.exists():
+        for f in base.iterdir():
+            if f.stem.lower() == key.lower() and f.suffix.lower() in (".png", ".jpg", ".jpeg", ".svg", ".webp"):
+                return _data_uri(f)
+    return None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def site_images():
+    """Best-effort: every <img> on the leaderboard page as (absolute url, alt text)."""
+    import re
+    import urllib.request
+    from urllib.parse import urljoin
+
+    try:
+        req = urllib.request.Request(SITE, headers={"User-Agent": "Mozilla/5.0"})
+        html = urllib.request.urlopen(req, timeout=10).read().decode("utf-8", "ignore")
+    except Exception:
+        return []
+    out = []
+    for tag in re.findall(r"<img\b[^>]*>", html, flags=re.I):
+        src = re.search(r"""(?:data-src|src)=["']([^"']+)""", tag)
+        alt = re.search(r"""alt=["']([^"']*)""", tag)
+        if src and not src.group(1).startswith("data:"):
+            out.append((urljoin(SITE, src.group(1)), alt.group(1) if alt else ""))
+    return out
+
+
+def _find(key, prefer):
+    key = key.lower()
+    hits = [(u, a) for u, a in site_images() if key in (u + " " + a).lower()]
+    best = [h for h in hits if prefer in (h[0] + " " + h[1]).lower()]
+    return (best or hits or [(None, "")])[0][0]
+
+
+def fallback_logo(role):
+    import base64
+
+    t = THEMES.get(role, THEMES["admin"])
+    fill = t["accent"]
+    txt = "PL" if role == "admin" else role[:2].upper()
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="{fill}" stroke="#fff" stroke-width="3"/>'
+           f'<text x="32" y="40" font-size="22" font-weight="700" text-anchor="middle" fill="#fff" font-family="sans-serif">{txt}</text></svg>')
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
+
+
+def team_logo(role):
+    if role == "admin":
+        return fallback_logo(role)
+    return local_asset("logos", role) or _find(role, "logo") or fallback_logo(role)
+
+
+def car_image(name):
+    return local_asset("cars", name) or _find(name, "car")
 
 
 def level_cfg(top):
@@ -71,7 +160,7 @@ def check_password(role: str, password: str) -> bool:
 def login():
     if st.session_state.get("role"):
         return True
-    st.markdown(CSS, unsafe_allow_html=True)
+    st.markdown(css("admin"), unsafe_allow_html=True)
     _, mid, _ = st.columns([1, 1.4, 1])
     with mid:
         st.markdown('<div class="hero"><h1>🏁 PLL Assistant</h1><p>Pit Lane Legends team hub</p></div>', unsafe_allow_html=True)
@@ -260,7 +349,13 @@ def profile_overview(d, name, pairs):
     levels = car_levels(d, name)
     o = d["ovr"][d["ovr"]["Driver"] == name]
     pm = partner_map(pairs).get(name) if not pairs.empty else None
-    m1, m2, m3, m4 = st.columns(4)
+    img = car_image(name)
+    if img:
+        ic, mc = st.columns([1, 3])
+        ic.image(img, caption=f"{name}'s car", width="stretch")
+    else:
+        mc = st.container()
+    m1, m2, m3, m4 = mc.columns(4)
     if o.empty:
         m1.metric("Rank", "-")
         m2.metric("Composite", "-")
@@ -595,8 +690,9 @@ def main():
             st.rerun()
         st.caption("Data refreshes every 5 minutes.")
 
-    st.markdown(CSS, unsafe_allow_html=True)
-    st.markdown(f'<div class="hero"><h1>🏁 PLL Assistant</h1><p>{"Admin view: all teams" if admin else role + " team hub"}</p></div>', unsafe_allow_html=True)
+    st.markdown(css(role), unsafe_allow_html=True)
+    st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><h1>PLL Assistant</h1>'
+                f'<p>{"Admin view: all teams" if admin else role + " team hub"}</p></div></div>', unsafe_allow_html=True)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
               "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Assistant": "🤖 Assistant"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
