@@ -1278,6 +1278,10 @@ def tab_assistant(d, scope_drivers, scope_label, pairs_text):
         if len(hist) >= 40:
             st.warning("Chat is long; press Clear chat.")
             return
+        st.session_state["as_count"] = st.session_state.get("as_count", 0) + 1
+        if not is_admin() and st.session_state["as_count"] > 40:
+            st.warning("You have reached the question limit for this session. Log out and back in to reset it.")
+            return
         hist.append({"role": "user", "content": q})
         st.chat_message("user").write(q)
         msgs = [{"role": m["role"], "content": m["content"]} for m in hist[:-1]] + [{"role": "user", "content": f"[Driver in focus: {focus}] {q}"}]
@@ -1332,7 +1336,7 @@ def main():
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
               "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Assistant": "🤖 Assistant"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
-    drivers_assistant = str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "")).lower() in ("1", "true", "yes")
+    drivers_assistant = str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
     if admin:
         names += ["Teams", "Synergy", "Assistant"]
     elif drivers_assistant:
