@@ -20,8 +20,9 @@ def secrets_ok() -> bool:
         st.error("The secrets file could not be read.")
         st.code(str(e)[:300])
         found = None
-    need = ["passwords", "gcp_service_account", "app"]
-    if found is not None and all(k in found for k in need):
+    need = ["passwords", "gcp_service_account_json (or gcp_service_account)", "app"]
+    has_gcp = found is not None and ("gcp_service_account_json" in found or "gcp_service_account" in found)
+    if found is not None and "passwords" in found and "app" in found and has_gcp:
         return True
     cwd = os.getcwd()
     st.error("Secrets are not set up correctly, so the app cannot start.")
@@ -71,7 +72,12 @@ def login():
 @st.cache_resource
 def client():
     import gspread
-    return gspread.service_account_from_dict(dict(st.secrets["gcp_service_account"]))
+    import json
+    if "gcp_service_account_json" in st.secrets:
+        info = json.loads(st.secrets["gcp_service_account_json"])
+    else:
+        info = dict(st.secrets["gcp_service_account"])
+    return gspread.service_account_from_dict(info)
 
 
 @st.cache_data(ttl=300, show_spinner="Reading sheets...")
