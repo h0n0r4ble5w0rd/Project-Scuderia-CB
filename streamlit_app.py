@@ -11,6 +11,29 @@ TEAMS = ["Edge", "BMW", "Carbon", "Ferrari"]
 PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": (40, 47)}  # 1-based data rows on Pairs
 
 
+def secrets_ok() -> bool:
+    """Show a plain-language diagnosis (never any values) if required secrets are missing."""
+    import os
+    try:
+        found = list(st.secrets.keys())
+    except Exception as e:  # file missing or unparseable
+        st.error("The secrets file could not be read.")
+        st.code(str(e)[:300])
+        found = None
+    need = ["passwords", "gcp_service_account", "app"]
+    if found is not None and all(k in found for k in need):
+        return True
+    cwd = os.getcwd()
+    st.error("Secrets are not set up correctly, so the app cannot start.")
+    st.write("**Sections found:**", found if found is not None else "none (file missing or broken)")
+    st.write("**Sections required:**", need)
+    st.write("**App is running from:**", cwd)
+    for path in [os.path.join(cwd, ".streamlit", "secrets.toml"), os.path.expanduser("~/.streamlit/secrets.toml")]:
+        st.write(f"`{path}` exists:", os.path.exists(path))
+    st.info("Line 1 of the project secrets file must be exactly [passwords]. Stop the app (Ctrl+C) and start it again after saving.")
+    return False
+
+
 # ---------------------------------------------------------------- login
 def check_password(role: str, password: str) -> bool:
     stored = st.secrets["passwords"].get(role)
@@ -120,6 +143,8 @@ def assistant(ovr, teams_df, pairs_text, scope):
 
 # ---------------------------------------------------------------- main
 def main():
+    if not secrets_ok():
+        return
     if not login():
         return
     role = st.session_state["role"]
