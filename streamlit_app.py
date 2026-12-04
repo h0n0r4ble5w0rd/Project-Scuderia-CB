@@ -17,6 +17,30 @@ PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": 
 STAT_COLS = ["Pace", "Focus", "Control", "Craft", "Intel", "Nerve"]
 MODES = ["Daily", "Ladder", "Vej", "Ranked", "Other"]
 RARITIES = ["Bronze", "Silver", "Gold", "Platinum", "Diamond"]
+RARITY_ICON = {"Bronze": "🟤", "Silver": "⚪", "Gold": "🟡", "Platinum": "🔷", "Diamond": "💎"}
+STATUS_ICON = {"Locked": "🔒 Locked", "Active (part strength)": "🟡 Active", "Full": "🟢 Full"}
+NUM_CFG = {
+    "Composite": st.column_config.NumberColumn("Composite", format="%.2f"),
+    "Avg composite": st.column_config.NumberColumn("Avg composite", format="%.2f"),
+    "Daily AVG": st.column_config.NumberColumn("Daily AVG", format="%.1f"),
+    "Ladder Skill": st.column_config.NumberColumn("Ladder Skill", format="%.2f"),
+    "Vej": st.column_config.NumberColumn("Vej", format="%.1f"),
+    "Spread": st.column_config.NumberColumn("Spread", format="%.2f"),
+    "Coins": st.column_config.NumberColumn("Coins", format="%d"),
+}
+CSS = """<style>
+.block-container{padding-top:1.6rem;max-width:1200px}
+[data-testid="stMetric"]{background:#161B26;border:1px solid #2A3142;border-radius:12px;padding:12px 16px}
+.stTabs [data-baseweb="tab"]{font-weight:600;padding-left:14px;padding-right:14px}
+.hero{background:linear-gradient(90deg,#E10600 0%,#7A0300 100%);border-radius:14px;padding:16px 22px;margin-bottom:10px}
+.hero h1{margin:0;font-size:1.8rem;color:#fff}
+.hero p{margin:2px 0 0 0;color:#ffd9d6;font-size:.95rem}
+[data-testid="stDataFrame"]{border-radius:10px}
+</style>"""
+
+
+def level_cfg(top):
+    return {"Level": st.column_config.ProgressColumn("Level", min_value=0, max_value=top, format="%d")}
 
 
 # ---------------------------------------------------------------- secrets + login
@@ -47,12 +71,14 @@ def check_password(role: str, password: str) -> bool:
 def login():
     if st.session_state.get("role"):
         return True
-    st.title("🏁 PLL Assistant")
-    st.caption("Enter your team password. Admin sees every team.")
-    with st.form("login"):
-        role = st.selectbox("Team", TEAMS + ["admin"])
-        pw = st.text_input("Password", type="password")
-        go = st.form_submit_button("Log in")
+    st.markdown(CSS, unsafe_allow_html=True)
+    _, mid, _ = st.columns([1, 1.4, 1])
+    with mid:
+        st.markdown('<div class="hero"><h1>🏁 PLL Assistant</h1><p>Pit Lane Legends team hub</p></div>', unsafe_allow_html=True)
+        with st.form("login"):
+            role = st.selectbox("Team", TEAMS + ["admin"])
+            pw = st.text_input("Password", type="password")
+            go = st.form_submit_button("Log in", type="primary", width="stretch")
     if go:
         fails = st.session_state.get("fails", 0)
         if fails >= 5:
@@ -194,16 +220,16 @@ def write_car(name, levels):
 
 
 def stats_block(d, name):
-    """Driver settings: the six driver stats, with the weakest flagged."""
+    """Driver settings: the six driver stats as bars, with the weakest flagged."""
     stats, level = driver_stats(d, name)
     st.markdown("**Driver settings**")
     if not stats:
         st.caption("No driver stats on file for this driver.")
         return
-    st.dataframe(pd.DataFrame([{"Level": level, **stats}]), hide_index=True, width="stretch")
+    df = pd.DataFrame({"Stat": list(stats), "Level": list(stats.values())})
+    st.dataframe(df, hide_index=True, width="stretch", column_config=level_cfg(10))
     weak = [f"{s} {v}" for s, v in sorted(stats.items(), key=lambda kv: kv[1]) if v <= 5]
-    if weak:
-        st.caption("Weakest stats (5 or below): " + ", ".join(weak))
+    st.caption((f"Driver level {level}. " if level else "") + ("Weakest stats (5 or below): " + ", ".join(weak) if weak else "No stat at 5 or below."))
 
 
 def all_pairs(raw):
@@ -232,38 +258,54 @@ def partner_map(pairs):
 
 def profile_overview(d, name, pairs):
     levels = car_levels(d, name)
-    c1, c2 = st.columns(2)
-    with c1:
-        o = d["ovr"][d["ovr"]["Driver"] == name]
-        st.markdown("**Rank**")
-        if o.empty:
-            st.caption("Not ranked yet.")
-        else:
-            cols = ["Rank", "Composite", "Daily AVG", "Ladder Skill", "Vej", "Tier"] if is_admin() else ["Rank", "Composite", "Daily AVG"]
-            st.dataframe(o[cols], hide_index=True, width="stretch")
-        pm = partner_map(pairs).get(name) if not pairs.empty else None
-        if pm:
-            st.write(f"Partner: **{pm[0]}**  |  Pair rank: **{pm[1]}**" + (f"  |  Synergy: **{pm[2]}**" if str(pm[2]) not in ("", "Not tested") else ""))
-    with c2:
+    o = d["ovr"][d["ovr"]["Driver"] == name]
+    pm = partner_map(pairs).get(name) if not pairs.empty else None
+    m1, m2, m3, m4 = st.columns(4)
+    if o.empty:
+        m1.metric("Rank", "-")
+        m2.metric("Composite", "-")
+        m3.metric("Daily AVG", "-")
+    else:
+        r = o.iloc[0]
+        m1.metric("Rank", f"#{int(r['Rank'])}" if pd.notna(r["Rank"]) else "-")
+        m2.metric("Composite", f"{r['Composite']:.2f}" if pd.notna(r["Composite"]) else "-")
+        m3.metric("Daily AVG", f"{r['Daily AVG']:.1f}" if pd.notna(r["Daily AVG"]) else "-")
+    m4.metric("Partner", pm[0] if pm else "-", delta=(f"Pair #{pm[1]}" if pm else None), delta_color="off")
+    if pm and str(pm[2]) not in ("", "Not tested"):
+        st.caption(f"Pair synergy: {pm[2]}")
+    if is_admin() and not o.empty:
+        st.dataframe(o[["Ladder Skill", "Vej", "Tier"]], hide_index=True, width="stretch", column_config=NUM_CFG)
+    left, right = st.columns(2)
+    with left:
         st.markdown("**Loadout**")
         lg = d["log"]
         mine = lg[lg["Driver"] == name] if not lg.empty else lg
         if mine is None or mine.empty:
-            st.caption("No loadout logged yet.")
+            st.caption("No loadout logged yet. Add one in the Loadout tab.")
         else:
             last = mine.iloc[-1]
-            st.write(f"Skill: **{last['Skill']} {last['Skill rarity']}**  |  Sponsor: **{last['Sponsor']} {last['Sponsor rarity']}**")
+            st.markdown(f"{RARITY_ICON.get(last['Skill rarity'], '')} **{last['Skill']}** {last['Skill rarity']}  \n"
+                        f"{RARITY_ICON.get(last['Sponsor rarity'], '')} **{last['Sponsor']}** {last['Sponsor rarity']}")
             st.caption(f"Logged {last['Date']}")
-    stats_block(d, name)
+    with right:
+        stats_block(d, name)
     st.markdown("**Car build**")
     if levels is None:
         st.caption("No car data on file. Enter it in the Car Planner tab.")
-    else:
-        parts = list(levels)
-        st.dataframe(pd.DataFrame({"Part": parts, "Group": [L.part_group(p) for p in parts], "Level": [levels[p] for p in parts]}),
-                     hide_index=True, width="stretch")
-        active = [c["name"] for c in L.combo_status(levels, d["costs"]["combos"]) if c["status"] != "Locked"]
-        st.caption("Combos active: " + (", ".join(active) if active else "none"))
+        return
+    cols = st.columns(3)
+    for col, (title, group, top) in zip(cols, [("Main", "Main", 20), ("Subs", "Sub", 10), ("Pit", "Pit", 10)]):
+        parts = [p for p in levels if L.part_group(p) == group]
+        with col:
+            st.caption(title)
+            st.dataframe(pd.DataFrame({"Part": parts, "Level": [levels[p] for p in parts]}), hide_index=True,
+                         width="stretch", column_config=level_cfg(top), height=min(38 * (len(parts) + 1), 640))
+    st.markdown("**Combos**")
+    chips = []
+    for c in L.combo_status(levels, d["costs"]["combos"]):
+        icon = {"Locked": "🔒", "Full": "🟢"}.get(c["status"], "🟡")
+        chips.append(f"{icon} {c['name']}")
+    st.write("  ·  ".join(chips) if chips else "No combos found.")
 
 
 def tab_planner(d, name):
@@ -276,7 +318,7 @@ def tab_planner(d, name):
     st.markdown("**Recommended upgrades**")
     st.caption("Unlock means every listed part at 5. Complete means every part at 10. Cheapest first.")
     if rec:
-        st.dataframe(pd.DataFrame(rec).drop(columns=["_parts", "_target"]).head(6), hide_index=True, width="stretch")
+        st.dataframe(pd.DataFrame(rec).drop(columns=["_parts", "_target"]).head(6), hide_index=True, width="stretch", column_config=NUM_CFG)
     else:
         st.caption("Every combo is complete.")
     stats_block(d, name)
@@ -306,7 +348,7 @@ def tab_planner(d, name):
     rows = L.combo_status(tgt, d["costs"]["combos"])
     now = {c["name"]: c["status"] for c in L.combo_status(cur2, d["costs"]["combos"])}
     st.markdown("**Combos at your target levels**")
-    st.dataframe(pd.DataFrame([{"Combo": c["name"], "Needs": " + ".join(c["parts"]), "Now": now.get(c["name"], ""), "At target": c["status"], "Boost": c["boosts"]} for c in rows]),
+    st.dataframe(pd.DataFrame([{"Combo": c["name"], "Needs": " + ".join(c["parts"]), "Now": STATUS_ICON.get(now.get(c["name"], ""), ""), "At target": STATUS_ICON.get(c["status"], c["status"]), "Boost": c["boosts"]} for c in rows]),
                  hide_index=True, width="stretch")
     active = ", ".join(c["name"] for c in rows if c["status"] != "Locked")
     levels_txt = "; ".join(f"{p}={tgt[p]}" for p in tgt)
@@ -401,22 +443,25 @@ def tab_standings(d, pairs, admin, role):
     pm = partner_map(pairs) if not pairs.empty else {}
     ovr["Partner"] = ovr["Driver"].map(lambda n: pm.get(n, ("", "", ""))[0])
     ovr["Pair rank"] = ovr["Driver"].map(lambda n: pm.get(n, ("", "", ""))[1])
+    medal = {1: "🥇", 2: "🥈", 3: "🥉"}
+    ovr["#"] = ovr["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
     st.caption("Lower is better. Pair rank orders all pairs by their average composite.")
     if admin:
-        st.dataframe(ovr.sort_values("Rank"), hide_index=True, width="stretch")
-        st.bar_chart(ovr.set_index("Driver")["Composite"].sort_values().head(15))
+        st.dataframe(ovr.sort_values("Rank"), hide_index=True, width="stretch", column_config=NUM_CFG)
+        st.bar_chart(ovr.set_index("Driver")["Composite"].sort_values().head(15), color="#E10600")
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]
     else:
         st.markdown(f"**{role}**")
-        st.dataframe(ovr[ovr["Team"] == role].sort_values("Rank")[["Rank", "Driver", "Composite", "Daily AVG", "Partner", "Pair rank"]], hide_index=True, width="stretch")
+        st.dataframe(ovr[ovr["Team"] == role].sort_values("Rank")[["#", "Driver", "Composite", "Daily AVG", "Partner", "Pair rank"]],
+                     hide_index=True, width="stretch", column_config=NUM_CFG)
         st.markdown("**League**")
-        st.dataframe(ovr.sort_values("Rank")[["Rank", "Driver", "Team", "Composite", "Partner", "Pair rank"]], hide_index=True, width="stretch")
+        st.dataframe(ovr.sort_values("Rank")[["#", "Driver", "Team", "Composite", "Partner", "Pair rank"]], hide_index=True, width="stretch", column_config=NUM_CFG)
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Known synergy"]
     st.markdown("**Pair ranking**")
     if pairs.empty:
         st.caption("No pairs yet.")
     else:
-        st.dataframe(pairs[cols], hide_index=True, width="stretch")
+        st.dataframe(pairs[cols], hide_index=True, width="stretch", column_config=NUM_CFG)
 
 
 def tab_knowledge(d, role):
@@ -465,7 +510,9 @@ def tab_cards(d):
         for w in want:
             out = out[out[w].astype(str).str.strip() != ""]
     keep = [c for c in out.columns if c in ("Name", "Rarity", "Type") or (out[c].astype(str).str.strip() != "").any()]
-    st.dataframe(out[keep], hide_index=True, width="stretch")
+    shown = out[keep].copy()
+    shown["Rarity"] = shown["Rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
+    st.dataframe(shown, hide_index=True, width="stretch")
     st.caption("A * is a multiplier and is usually a drawback (for example Mistake rate or Form Swing). Card data is still being filled in.")
 
 
@@ -548,11 +595,14 @@ def main():
             st.rerun()
         st.caption("Data refreshes every 5 minutes.")
 
-    st.title("🏁 PLL Assistant")
+    st.markdown(CSS, unsafe_allow_html=True)
+    st.markdown(f'<div class="hero"><h1>🏁 PLL Assistant</h1><p>{"Admin view: all teams" if admin else role + " team hub"}</p></div>', unsafe_allow_html=True)
+    labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
+              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Assistant": "🤖 Assistant"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
     if admin:
         names += ["Teams", "Synergy", "Assistant"]
-    tabs = dict(zip(names, st.tabs(names)))
+    tabs = dict(zip(names, st.tabs([labels[n] for n in names])))
 
     with tabs["Profile"]:
         tab_profile(d, mine_drivers, pairs)
