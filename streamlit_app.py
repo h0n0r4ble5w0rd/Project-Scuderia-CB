@@ -29,10 +29,10 @@ NUM_CFG = {
     "Coins": st.column_config.NumberColumn("Coins", format="%d"),
 }
 THEMES = {
-    "Edge": dict(bg="#E5E4E2", text="#1B1F23", hero_bg="#1E8E3E", hero_text="#FFFFFF", card="#F5F5F4", border="#C9C8C5", accent="#1E8E3E"),
+    "Edge": dict(bg="#0B2E22", text="#F2F4F8", hero_bg="#1E8E3E", hero_text="#FFFFFF", card="#12402F", border="#1E6B4A", accent="#2ECC71"),
     "BMW": dict(bg="#0A3A7A", text="#FFFFFF", hero_bg="#D4AF37", hero_text="#1A1A1A", card="#0F4A9A", border="#2F66B3", accent="#D4AF37"),
     "Ferrari": dict(bg="#B00000", text="#FFFFFF", hero_bg="#FFD200", hero_text="#1A1A1A", card="#C41A1A", border="#E04040", accent="#FFD200"),
-    "Carbon": dict(bg="#FFFFFF", text="#1B1F23", hero_bg="#D00000", hero_text="#FFFFFF", card="#F4F4F4", border="#DDDDDD", accent="#D00000"),
+    "Carbon": dict(bg="#0A0A0A", text="#F2F4F8", hero_bg="#D00000", hero_text="#FFFFFF", card="#171717", border="#2E2E2E", accent="#D00000"),
     "admin": dict(bg="#0E1117", text="#F2F4F8", hero_bg="linear-gradient(90deg,#E10600 0%,#7A0300 100%)", hero_text="#FFFFFF", card="#161B26", border="#2A3142", accent="#E10600"),
 }
 SITE = "https://racing.mdesigns.dk/leaderboard"
@@ -52,7 +52,7 @@ def css(role):
 .stTabs [data-baseweb="tab"]{{font-weight:600;padding-left:14px;padding-right:14px}}
 .stTabs [data-baseweb="tab-highlight"]{{background:{t['accent']}}}
 .hero{{background:{t['hero_bg']};border-radius:14px;padding:14px 22px;margin-bottom:10px;display:flex;align-items:center;gap:16px}}
-.hero img{{height:56px;width:56px;object-fit:contain;border-radius:10px}}
+.hero img{{height:64px;width:64px;object-fit:contain;border-radius:10px}}
 .stApp .hero h1,.stApp .hero p{{color:{t['hero_text']} !important;margin:0}}
 .hero h1{{font-size:1.8rem}}
 .hero p{{font-size:.95rem;opacity:.9}}
