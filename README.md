@@ -1,4 +1,4 @@
-# PLL Hub
+# PLL Assistant
 
 Password-locked Streamlit app for Pit Lane Legends teams. Reads PLLTrack and PLLStats (Google Sheets).
 

@@ -1,4 +1,4 @@
-# 🏁 PLL Hub v1 is live
+# 🏁 PLL Assistant v1 is live
 
 Your garage, your stash and your game plan, all in one place. Log in with your team password and go.
 

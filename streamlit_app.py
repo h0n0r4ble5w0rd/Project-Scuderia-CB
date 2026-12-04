@@ -1,4 +1,4 @@
-"""Pit Lane Legends team hub: password-locked Streamlit app on top of the PLLTrack / PLLStats Google Sheets."""
+"""Pit Lane Legends assistant: password-locked Streamlit app on top of the PLLTrack / PLLStats Google Sheets."""
 import base64
 import datetime as dt
 import hashlib
@@ -11,7 +11,7 @@ import streamlit as st
 
 import pll_logic as L
 
-st.set_page_config(page_title="PLL Hub", page_icon="🏁", layout="wide")
+st.set_page_config(page_title="PLL Assistant", page_icon="🏁", layout="wide")
 
 TEAMS = ["Edge", "BMW", "Carbon", "Ferrari"]
 PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": (40, 47)}  # 1-based data rows on Pairs
@@ -190,22 +190,22 @@ def login():
     st.markdown(css("admin"), unsafe_allow_html=True)
     _, mid, _ = st.columns([1, 1.4, 1])
     with mid:
-        st.markdown('<div class="hero"><h1>🏁 PLL Hub</h1><p>Pit Lane Legends team hub</p></div>', unsafe_allow_html=True)
+        st.markdown('<div class="hero"><h1>🏁 PLL Assistant</h1><p>Pit Lane Legends team hub</p></div>', unsafe_allow_html=True)
         with st.form("login"):
-            role = st.selectbox("Team", TEAMS + ["admin"])
+            user = st.text_input("Username")
             pw = st.text_input("Password", type="password")
             go = st.form_submit_button("Log in", type="primary", width="stretch")
     if go:
         fails = st.session_state.get("fails", 0)
         if fails >= 5:
             st.error("Too many attempts. Reload the page in a few minutes.")
-        elif check_password(role, pw):
+        elif (role := next((r for r in TEAMS + ["admin"] if r.lower() == user.strip().lower()), None)) and check_password(role, pw):
             st.session_state["role"] = role
             st.session_state["fails"] = 0
             st.rerun()
         else:
             st.session_state["fails"] = fails + 1
-            st.error("Wrong password.")
+            st.error("Wrong username or password.")
     return False
 
 
@@ -1342,7 +1342,7 @@ def main():
         st.caption("Data refreshes every 5 minutes.")
 
     st.markdown(css(role), unsafe_allow_html=True)
-    st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><h1>PLL Hub</h1>'
+    st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><h1>PLL Assistant</h1>'
                 f'<p>{"Admin view: all teams" if admin else role + " team hub"}</p></div></div>', unsafe_allow_html=True)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
               "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Assistant": "🤖 Assistant"}

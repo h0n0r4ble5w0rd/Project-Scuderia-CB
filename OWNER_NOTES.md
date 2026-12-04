@@ -1,4 +1,4 @@
-# PLL Hub: Version 1 (owner notes, not for drivers)
+# PLL Assistant: Version 1 (owner notes, not for drivers)
 
 Release log for the password-locked Streamlit site on top of the PLLTrack and PLLStats Google Sheets.
 Status: **paused**. The AI features are built but hidden (see "Paused" at the end).
@@ -60,4 +60,4 @@ PLLTrack: **Synergy** and **Teams** tabs, and a Known synergy column on Pairs.
 - Loadout recommendation scores use invented weights (counts = 3 points, drawback multiplier = 5 points per x, sponsor per-placement value assumes 10 placements). Many cards still have no effect values.
 
 ## Paused (built, hidden)
-Assistant tab, card screenshot scanning, and auto car and driver builds. The code is in the repo behind one switch. To bring them back, add `AI_FEATURES = "true"` under `[app]` in the Streamlit secrets, and an Anthropic key under `[anthropic]`. The site name shows as "PLL Hub".
+Assistant tab, card screenshot scanning, and auto car and driver builds. The code is in the repo behind one switch. To bring them back, add `AI_FEATURES = "true"` under `[app]` in the Streamlit secrets, and an Anthropic key under `[anthropic]`. 
