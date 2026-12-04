@@ -193,100 +193,93 @@ def write_car(name, levels):
     load.clear()
 
 
-def map_row(d, key):
-    rk = d["ranked"]
-    if rk.empty:
-        return None, None
-    maps = list(rk["Map"])
-    m = st.selectbox("Map (from the Ranked tab)", maps, key=key)
-    return m, rk[rk["Map"] == m].iloc[0].to_dict()
-
-
-def settings_block(d, name, levels, key):
-    """Driver settings (stats) and car targets compared with a Ranked map."""
-    st.markdown("**Driver settings and recommendations**")
+def stats_block(d, name):
+    """Driver settings: the six driver stats, with the weakest flagged."""
     stats, level = driver_stats(d, name)
-    m, row = map_row(d, key)
-    if row is None:
-        st.caption("No Ranked map data yet.")
-        return
-    srows, crows = L.ranked_gaps(row, stats, levels, d["costs"])
+    st.markdown("**Driver settings**")
     if not stats:
         st.caption("No driver stats on file for this driver.")
-    else:
-        st.caption(f"Level {level}. Gap above 0 means the driver is below the map's setting.")
-    if srows:
-        st.dataframe(pd.DataFrame(srows), hide_index=True, width="stretch")
-    if crows:
-        st.dataframe(pd.DataFrame(crows), hide_index=True, width="stretch")
-    tips = []
-    for r in srows:
-        if r["Gap"] and r["Gap"] > 0:
-            tips.append(f"Raise {r['Stat']} by {r['Gap']:g} (to {r['Target']:g})")
-    for r in crows:
-        if r["Gap"] > 0:
-            tips.append(f"Raise {r['Part']} {r['Current']} -> {r['Target']} ({r['Coins']:,.0f} coins)")
-    if row.get("Priority"):
-        tips.insert(0, f"Priority for {m}: {row['Priority']}")
-    if tips:
-        st.markdown("\n".join(f"- {t}" for t in tips))
-    note = str(row.get("Notes, Comments, Future Testing", "")).strip()
-    if note:
-        st.caption("Notes: " + note)
-
-
-def tab_my_driver(d, mine_drivers):
-    st.subheader("My driver")
-    if not mine_drivers:
-        st.info("No drivers found for this login.")
         return
-    name = st.selectbox("Driver", mine_drivers, key="md_driver")
+    st.dataframe(pd.DataFrame([{"Level": level, **stats}]), hide_index=True, width="stretch")
+    weak = [f"{s} {v}" for s, v in sorted(stats.items(), key=lambda kv: kv[1]) if v <= 5]
+    if weak:
+        st.caption("Weakest stats (5 or below): " + ", ".join(weak))
+
+
+def all_pairs(raw):
+    frames = []
+    for t in TEAMS:
+        pr = pairs_for(t, raw)
+        pr.insert(0, "Team", t)
+        frames.append(pr)
+    df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    if df.empty:
+        return df
+    df = df[~df["Driver B"].astype(str).isin(["", "(unpaired)"])].copy()
+    df["Avg composite"] = pd.to_numeric(df["Avg composite"], errors="coerce")
+    df = df.sort_values("Avg composite").reset_index(drop=True)
+    df.insert(0, "Pair rank", range(1, len(df) + 1))
+    return df
+
+
+def partner_map(pairs):
+    m = {}
+    for _, r in pairs.iterrows():
+        m[r["Driver A"]] = (r["Driver B"], r["Pair rank"], r["Known synergy"])
+        m[r["Driver B"]] = (r["Driver A"], r["Pair rank"], r["Known synergy"])
+    return m
+
+
+def profile_overview(d, name, pairs):
     levels = car_levels(d, name)
     c1, c2 = st.columns(2)
     with c1:
         o = d["ovr"][d["ovr"]["Driver"] == name]
-        if not o.empty:
+        st.markdown("**Rank**")
+        if o.empty:
+            st.caption("Not ranked yet.")
+        else:
             cols = ["Rank", "Composite", "Daily AVG", "Ladder Skill", "Vej", "Tier"] if is_admin() else ["Rank", "Composite", "Daily AVG"]
-            st.markdown("**Standing**")
             st.dataframe(o[cols], hide_index=True, width="stretch")
+        pm = partner_map(pairs).get(name) if not pairs.empty else None
+        if pm:
+            st.write(f"Partner: **{pm[0]}**  |  Pair rank: **{pm[1]}**" + (f"  |  Synergy: **{pm[2]}**" if str(pm[2]) not in ("", "Not tested") else ""))
     with c2:
-        st.markdown("**Current loadout (latest log entry)**")
+        st.markdown("**Loadout**")
         lg = d["log"]
         mine = lg[lg["Driver"] == name] if not lg.empty else lg
         if mine is None or mine.empty:
-            st.caption("No loadout logged yet. Use the Combos tab to log one.")
+            st.caption("No loadout logged yet.")
         else:
             last = mine.iloc[-1]
             st.write(f"Skill: **{last['Skill']} {last['Skill rarity']}**  |  Sponsor: **{last['Sponsor']} {last['Sponsor rarity']}**")
             st.caption(f"Logged {last['Date']}")
+    stats_block(d, name)
+    st.markdown("**Car build**")
     if levels is None:
-        st.warning("No car data on file for this driver (figures below assume level 0). Use the Car Planner to enter the real car.")
-        levels = {p: 0 for p in car_parts(d)}
-    st.markdown("**Recommended upgrades (cheapest car combo steps first)**")
-    st.caption("Unlock means every listed part at 5. Complete means every part at 10.")
-    rec = L.recommend_combo_upgrades(d["costs"], levels, d["costs"]["combos"])
-    if rec:
-        st.dataframe(pd.DataFrame(rec).drop(columns=["_parts", "_target"]).head(6), hide_index=True, width="stretch")
+        st.caption("No car data on file. Enter it in the Car Planner tab.")
     else:
-        st.caption("Every combo is complete.")
-    settings_block(d, name, levels, "md_map")
+        parts = list(levels)
+        st.dataframe(pd.DataFrame({"Part": parts, "Group": [L.part_group(p) for p in parts], "Level": [levels[p] for p in parts]}),
+                     hide_index=True, width="stretch")
+        active = [c["name"] for c in L.combo_status(levels, d["costs"]["combos"]) if c["status"] != "Locked"]
+        st.caption("Combos active: " + (", ".join(active) if active else "none"))
 
 
-def tab_planner(d, mine_drivers):
-    st.subheader("Car planner")
+def tab_planner(d, name):
     st.caption("Set target levels to see the coin cost and which combos you unlock. Blank prices in the sheet count as 0.")
-    if not mine_drivers:
-        st.info("No drivers found for this login.")
-        return
-    name = st.selectbox("Driver", mine_drivers, key="pl_driver")
     cur = car_levels(d, name)
     if cur is None:
         st.warning("No car data on file for this driver. Edit the Current column to match the real car.")
         cur = {p: 0 for p in car_parts(d)}
     rec = L.recommend_combo_upgrades(d["costs"], cur, d["costs"]["combos"])
     st.markdown("**Recommended upgrades**")
+    st.caption("Unlock means every listed part at 5. Complete means every part at 10. Cheapest first.")
     if rec:
         st.dataframe(pd.DataFrame(rec).drop(columns=["_parts", "_target"]).head(6), hide_index=True, width="stretch")
+    else:
+        st.caption("Every combo is complete.")
+    stats_block(d, name)
     srcs = ["My current car"] + [f"Combo: {r['Combo']} ({r['Step'].lower()})" for r in rec[:6]]
     src = st.selectbox("Start the targets from", srcs, key="pl_src")
     start = dict(cur)
@@ -340,7 +333,6 @@ def tab_planner(d, mine_drivers):
                     st.success("Current car updated.")
                 except Exception as e:
                     save_error(e)
-    settings_block(d, name, cur, "pl_map")
     try:
         plans = to_df(client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Car Plans").get_values("A1:I500"))
     except Exception:
@@ -352,15 +344,106 @@ def tab_planner(d, mine_drivers):
             st.dataframe(plans.drop(columns=["Team"]), hide_index=True, width="stretch")
 
 
-def tab_ranked(d, mine_drivers):
-    st.subheader("Ranked")
-    st.caption("Settings that worked for each map. Pick a driver to compare.")
+def tab_loadout(d, name):
+    sk, sp = d["skills"], d["sponsors"]
+    with st.form("log_loadout"):
+        c1, c2 = st.columns(2)
+        mode = c1.selectbox("Mode", MODES)
+        place = c2.text_input("Placement (leave blank to just record the loadout)")
+        c4, c5, c6, c7 = st.columns(4)
+        skill = c4.selectbox("Skill", sorted(sk["Name"].unique()))
+        srar = c5.selectbox("Skill rarity", RARITIES, index=2)
+        spon = c6.selectbox("Sponsor", sorted(sp["Name"].unique()))
+        sprar = c7.selectbox("Sponsor rarity", RARITIES, index=2)
+        notes = st.text_input("Notes")
+        if st.form_submit_button("Save loadout"):
+            if place.strip() and not place.strip().isdigit():
+                st.error("Placement must be a whole number.")
+            else:
+                try:
+                    append_row("PLLSTATS_ID", "Loadout Log", [str(dt.date.today()), team_of(d, name), name, mode, skill, srar, spon, sprar, place.strip(), notes])
+                    st.success("Saved.")
+                except Exception as e:
+                    save_error(e)
+    lg = d["log"]
+    mine = lg[lg["Driver"] == name] if not lg.empty else lg
+    if mine is not None and not mine.empty:
+        st.markdown("**This driver's loadout history**")
+        st.dataframe(mine.drop(columns=["Team", "Driver"]).tail(15).iloc[::-1], hide_index=True, width="stretch")
+
+
+def tab_profile(d, mine_drivers, pairs):
+    if not mine_drivers:
+        st.info("No drivers found for this login.")
+        return
+    name = st.selectbox("Driver", mine_drivers, key="prof_driver")
+    t1, t2, t3 = st.tabs(["Overview", "Car Planner", "Loadout"])
+    with t1:
+        profile_overview(d, name, pairs)
+    with t2:
+        tab_planner(d, name)
+    with t3:
+        tab_loadout(d, name)
+
+
+def tab_ranked(d):
+    q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search")
     rk = d["ranked"]
+    if q.strip():
+        rk = rk[rk["Map"].astype(str).str.contains(q.strip(), case=False, regex=False)]
     st.dataframe(rk, hide_index=True, width="stretch")
-    if mine_drivers and not rk.empty:
-        name = st.selectbox("Compare driver", mine_drivers, key="rk_driver")
-        levels = car_levels(d, name) or {p: 0 for p in car_parts(d)}
-        settings_block(d, name, levels, "rk_map")
+    if rk.empty:
+        st.caption("No maps match.")
+
+
+def tab_standings(d, pairs, admin, role):
+    ovr = d["ovr"].copy()
+    pm = partner_map(pairs) if not pairs.empty else {}
+    ovr["Partner"] = ovr["Driver"].map(lambda n: pm.get(n, ("", "", ""))[0])
+    ovr["Pair rank"] = ovr["Driver"].map(lambda n: pm.get(n, ("", "", ""))[1])
+    st.caption("Lower is better. Pair rank orders all pairs by their average composite.")
+    if admin:
+        st.dataframe(ovr.sort_values("Rank"), hide_index=True, width="stretch")
+        st.bar_chart(ovr.set_index("Driver")["Composite"].sort_values().head(15))
+        cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]
+    else:
+        st.markdown(f"**{role}**")
+        st.dataframe(ovr[ovr["Team"] == role].sort_values("Rank")[["Rank", "Driver", "Composite", "Daily AVG", "Partner", "Pair rank"]], hide_index=True, width="stretch")
+        st.markdown("**League**")
+        st.dataframe(ovr.sort_values("Rank")[["Rank", "Driver", "Team", "Composite", "Partner", "Pair rank"]], hide_index=True, width="stretch")
+        cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Known synergy"]
+    st.markdown("**Pair ranking**")
+    if pairs.empty:
+        st.caption("No pairs yet.")
+    else:
+        st.dataframe(pairs[cols], hide_index=True, width="stretch")
+
+
+def tab_knowledge(d, role):
+    t1, t2, t3 = st.tabs(["Cards", "Combos", "Prices"])
+    with t1:
+        tab_cards(d)
+    with t2:
+        tab_combos(d, role)
+    with t3:
+        tab_prices(d)
+
+
+def tab_combos(d, role):
+    st.markdown("**Skill + sponsor results logged by drivers**")
+    cols = ["Skill", "Skill rarity", "Sponsor", "Sponsor rarity", "Runs", "Avg placement", "Best", "Worst"]
+    lg = d["log"]
+    res = []
+    if lg is not None and not lg.empty:
+        view = lg if role == "admin" else lg[lg["Team"] == role]
+        res = L.combos_from_log(view.to_dict("records"))
+    mn = st.slider("Minimum runs", 1, 10, 1)
+    st.dataframe(pd.DataFrame([r for r in res if r["Runs"] >= mn], columns=cols), hide_index=True, width="stretch")
+    st.caption("Lower average placement is better. Small run counts are not reliable."
+               + ("" if res else " No results logged yet: log a loadout with a placement in your Profile and this fills in."))
+    st.markdown("**Car combos**")
+    st.dataframe(pd.DataFrame(d["costs"]["combos"], columns=["name", "boosts", "requires"]).rename(columns={"name": "Combo", "boosts": "Boost", "requires": "Needs"}),
+                 hide_index=True, width="stretch")
 
 
 def tab_cards(d):
@@ -384,49 +467,6 @@ def tab_cards(d):
     keep = [c for c in out.columns if c in ("Name", "Rarity", "Type") or (out[c].astype(str).str.strip() != "").any()]
     st.dataframe(out[keep], hide_index=True, width="stretch")
     st.caption("A * is a multiplier and is usually a drawback (for example Mistake rate or Form Swing). Card data is still being filled in.")
-
-
-def tab_combos(d, mine_drivers, role):
-    st.subheader("Combos")
-    st.markdown("**Skill + sponsor results logged by drivers**")
-    cols = ["Skill", "Skill rarity", "Sponsor", "Sponsor rarity", "Runs", "Avg placement", "Best", "Worst"]
-    lg = d["log"]
-    res = []
-    if lg is not None and not lg.empty:
-        view = lg if role == "admin" else lg[lg["Team"] == role]
-        res = L.combos_from_log(view.to_dict("records"))
-    mn = st.slider("Minimum runs", 1, 10, 1)
-    rdf = pd.DataFrame([r for r in res if r["Runs"] >= mn], columns=cols)
-    st.dataframe(rdf, hide_index=True, width="stretch")
-    st.caption("Lower average placement is better. Small run counts are not reliable."
-               + ("" if res else " No results logged yet: log a loadout with a placement below and this table fills in."))
-    st.markdown("**Car combos**")
-    st.dataframe(pd.DataFrame(d["costs"]["combos"], columns=["name", "boosts", "requires"]).rename(columns={"name": "Combo", "boosts": "Boost", "requires": "Needs"}),
-                 hide_index=True, width="stretch")
-    st.markdown("**Log a loadout**")
-    if not mine_drivers:
-        return
-    sk, sp = d["skills"], d["sponsors"]
-    with st.form("log_loadout"):
-        c1, c2, c3 = st.columns(3)
-        name = c1.selectbox("Driver", mine_drivers)
-        mode = c2.selectbox("Mode", MODES)
-        place = c3.text_input("Placement (leave blank to just record the loadout)")
-        c4, c5, c6, c7 = st.columns(4)
-        skill = c4.selectbox("Skill", sorted(sk["Name"].unique()))
-        srar = c5.selectbox("Skill rarity", RARITIES, index=2)
-        spon = c6.selectbox("Sponsor", sorted(sp["Name"].unique()))
-        sprar = c7.selectbox("Sponsor rarity", RARITIES, index=2)
-        notes = st.text_input("Notes")
-        if st.form_submit_button("Save"):
-            if place.strip() and not place.strip().isdigit():
-                st.error("Placement must be a whole number.")
-            else:
-                try:
-                    append_row("PLLSTATS_ID", "Loadout Log", [str(dt.date.today()), team_of(d, name), name, mode, skill, srar, spon, sprar, place.strip(), notes])
-                    st.success("Saved.")
-                except Exception as e:
-                    save_error(e)
 
 
 def tab_prices(d):
@@ -494,7 +534,7 @@ def main():
     role = st.session_state["role"]
     admin = role == "admin"
     d = load()
-    ovr, teams, pairs_raw, syn = d["ovr"], d["teams"], d["pairs"], d["syn"]
+    pairs = all_pairs(d["pairs"])
     mine = TEAMS if admin else [role]
     mine_drivers = sorted(d["drivers"][d["drivers"]["Team"].isin(mine)]["Driver"].unique())
 
@@ -509,46 +549,26 @@ def main():
         st.caption("Data refreshes every 5 minutes.")
 
     st.title("🏁 PLL Assistant")
-    names = ["My Driver", "Car Planner", "Cards", "Combos", "Prices", "Ranked", "Standings", "Pairs"]
+    names = ["Profile", "Knowledge", "Ranked", "Standings"]
     if admin:
         names += ["Teams", "Synergy", "Assistant"]
     tabs = dict(zip(names, st.tabs(names)))
 
-    with tabs["My Driver"]:
-        tab_my_driver(d, mine_drivers)
-    with tabs["Car Planner"]:
-        tab_planner(d, mine_drivers)
-    with tabs["Cards"]:
-        tab_cards(d)
-    with tabs["Combos"]:
-        tab_combos(d, mine_drivers, role)
-    with tabs["Prices"]:
-        tab_prices(d)
+    with tabs["Profile"]:
+        tab_profile(d, mine_drivers, pairs)
+    with tabs["Knowledge"]:
+        tab_knowledge(d, role)
     with tabs["Ranked"]:
-        tab_ranked(d, mine_drivers)
+        tab_ranked(d)
     with tabs["Standings"]:
-        if admin:
-            st.dataframe(ovr.sort_values("Rank"), hide_index=True, width="stretch")
-            st.bar_chart(ovr.set_index("Driver")["Composite"].sort_values().head(15))
-        else:
-            st.caption("Lower is better.")
-            st.markdown(f"**{role}**")
-            st.dataframe(ovr[ovr["Team"] == role].sort_values("Rank")[["Rank", "Driver", "Composite", "Daily AVG"]], hide_index=True, width="stretch")
-            st.markdown("**League**")
-            st.dataframe(ovr.sort_values("Rank")[["Rank", "Driver", "Team", "Composite"]], hide_index=True, width="stretch")
-    with tabs["Pairs"]:
-        st.caption("Suggested partners from composite and ladder overlap.")
-        for t in mine:
-            st.subheader(t)
-            pr = pairs_for(t, pairs_raw)
-            st.dataframe(pr if admin else pr[["Pair", "Driver A", "Driver B", "Ladder overlap", "Known synergy"]], hide_index=True, width="stretch")
+        tab_standings(d, pairs, admin, role)
     if admin:
         with tabs["Teams"]:
-            st.dataframe(teams, hide_index=True, width="stretch")
+            st.dataframe(d["teams"], hide_index=True, width="stretch")
         with tabs["Synergy"]:
-            st.dataframe(syn, hide_index=True, width="stretch")
+            st.dataframe(d["syn"], hide_index=True, width="stretch")
         with tabs["Assistant"]:
-            pairs_text = "\n".join(pairs_for(t, pairs_raw).to_csv(index=False) for t in mine)
+            pairs_text = pairs.to_csv(index=False) if not pairs.empty else ""
             tab_assistant(d, mine_drivers, "admin (all teams)", pairs_text)
 
 
