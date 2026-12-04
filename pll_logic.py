@@ -88,13 +88,16 @@ PART_CAT = {**{p: "E" for p in ["Engine", "Compressor", "Launch Map", "Injectors
             **{p: "A" for p in ["Aerodynamics", "Dynamic Wing", "Diffuser", "Bodywork", "Front Wing"]},
             **{p: "R" for p in ["Reliability", "Impact", "Chassis", "Cooling", "ECU"]},
             **{p: "P" for p in PIT}}
-# Guesses (the game gives no numbers): what each combo's bonus most likely improves.
+# Fallback only; the sheet's Combo Assignments tab is the source of truth.
 COMBO_CAT_GUESS = {"Backbone": "R", "Big Turbo": "E", "Blanked Off": "A", "Full Send": "EA", "Holeshot": "ER",
                    "Limp Home": "R", "Rotation": "H", "Sealed Floor": "AH", "Stalled Wing": "A",
                    "Survival Cell": "RH", "The Dive": "H"}
 
 
-def combo_categories(name: str, parts: list[str]) -> str:
+def combo_categories(name: str, parts: list[str], assigned: dict | None = None) -> str:
+    """E/H/A/R letters for a combo: from the sheet's Combo Assignments tab, else the built-in default."""
+    if assigned and assigned.get(name):
+        return assigned[name]
     if name in COMBO_CAT_GUESS:
         return COMBO_CAT_GUESS[name]
     out = ""

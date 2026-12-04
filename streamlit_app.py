@@ -251,8 +251,13 @@ def load():
     ranked = ranked[ranked["Map"].astype(str).str.strip() != ""]
     log = to_df(stats.worksheet("Loadout Log").get_values("A1:J2000"))
     log = log[log["Driver"].astype(str).str.strip() != ""] if not log.empty else log
+    try:  # which of E/H/A/R each combo improves, kept in the sheet so it can be edited there
+        assign = {r[0].strip(): "".join(ch for ch in r[1].upper() if ch in "EHAR")
+                  for r in stats.worksheet("Combo Assignments").get_values("A2:B60") if len(r) > 1 and r[0].strip()}
+    except Exception:
+        assign = {}
     return dict(ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
-                skills=skills, sponsors=sponsors, ranked=ranked, log=log)
+                skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign)
 
 
 def pairs_for(team, raw):
@@ -379,7 +384,7 @@ def combo_board(d, levels, compare=None, title=None):
         s = c["strength"]
         color = "#2E9E5B" if c["status"] == "Full" else "#E0A100" if c["status"].startswith("Active") else "#C0392B"
         label = {"Full": "FULL", "Locked": "LOCKED"}.get(c["status"], "ACTIVE")
-        cats = L.combo_categories(c["name"], c["parts"])
+        cats = L.combo_categories(c["name"], c["parts"], d.get("assign"))
         tags = "".join(f'<span class="ctag" title="{L.CATEGORY[x]}">{x}</span>' for x in cats)
         # Base improvement of each part: its own level out of 10 (Mains can pass 10 with dev upgrades).
         rows, by_cat = "", {}
@@ -410,14 +415,14 @@ def combo_board(d, levels, compare=None, title=None):
         cards.append(
             f'<div class="ccard"><div class="ctop"><span>{html.escape(c["name"])}</span><span class="cpill" style="background:{color}">{label}</span></div>'
             f'<div class="cbar"><div style="width:{s}%;background:{color}"></div></div><div class="cpct">Combo bonus at {s}% of full{delta}</div>'
-            f'<div class="csec">Combo improves (guess)</div><div class="ctags">{tags}</div>'
+            f'<div class="csec">Combo improves</div><div class="ctags">{tags}</div>'
             f'<div class="cboost">{html.escape(str(c["boosts"]))}</div>'
             f'<div class="csec">Base upgrades in this combo</div>{rows}<div class="cpct">{html.escape(base)}</div>'
             f'<div class="csec">Next step</div><div class="cnext">{html.escape(nxt)}</div></div>')
     st.markdown('<div class="cgrid">' + "".join(cards) + "</div>", unsafe_allow_html=True)
-    st.caption("Each part's own upgrade gives a base improvement to its category whether or not the combo is active; the combo bonus is on top. "
-               "Combo bonus = lowest part level x 10% (level 5 = 50%, level 10 = 100%); a part under 5 keeps it locked. "
-               "E = Engine, H = Handling, A = Aero, R = Reliability. Which category a combo improves is a best guess, the game gives no numbers.")
+    st.caption("Base: each part's own level (out of 10) improves its category whether or not the combo is active. "
+               "Combo bonus: lowest part level x 10% of full (level 5 = 50%, level 10 = 100%), unlocked once every part is at 5. "
+               "E = Engine, H = Handling, A = Aero, R = Reliability. The categories come from the Combo Assignments tab.")
 
 
 def stats_block(d, name):
@@ -633,33 +638,39 @@ def tab_planner(d, name):
 def tab_skills(d, name):
     stats, level = driver_stats(d, name)
     have_level = str(level).strip() != ""
-    st.caption("Each of the six paths has 9 upgrade levels, so a stat runs from 1 to 10. "
-               + ("Your level is already on file, so it stays as it is." if have_level
-                  else "Your level is estimated from your stats and filled in for you; it cannot be edited."))
+    old_total = sum(stats.values()) if len(stats) == len(STAT_COLS) else None
+    st.caption("Each of the six paths has 9 upgrade levels, so a stat runs from 1 to 10 and every stat point is one level. "
+               "Your level goes up by itself as you raise stats. Once all six stats are at 10 you can raise the level yourself.")
     cols = st.columns(6)
     new = {}
-    for c, s in zip(cols, STAT_COLS):
-        cur = min(10, max(1, int(stats.get(s, 1))))
-        new[s] = int(c.number_input(s, 1, 10, cur, 1, key=f"sk_{name}_{s}"))
+    for c, x in zip(cols, STAT_COLS):
+        cur = min(10, max(1, int(stats.get(x, 1))))
+        new[x] = int(c.number_input(x, 1, 10, cur, 1, key=f"sk_{name}_{x}"))
     total = sum(new.values())
-    # Every stat point is one level (stats start at 1, so level = total - 5). Drivers with all stats at 10 are excluded
-    # from the fit because their extra levels are not visible in the stats.
+    maxed = all(v >= 10 for v in new.values())
     pairs = []
     for _, r in d["drivers"].iterrows():
         vals = [str(r[x]).strip() for x in STAT_COLS]
         if all(vals) and str(r["Level"]).strip() != "" and not all(L.num(v) >= 10 for v in vals):
             pairs.append((sum(L.num(v) for v in vals), L.num(r["Level"])))
     est, off, n = L.estimate_level(pairs, total)
-    shown = int(L.num(level)) if have_level else est
-    m1, m2, m3 = st.columns(3)
+    if have_level and old_total is not None:
+        auto = max(1, int(L.num(level)) + total - old_total)  # level follows the stat total
+        how = f"Sheet level {int(L.num(level))} {total - old_total:+d} from your stat changes"
+    elif have_level:
+        auto, how = int(L.num(level)), "Level on file"
+    else:
+        auto, how = est, f"Estimated: stat total - {off:g}" + (f", checked against {n} drivers" if n else "")
+    shown = auto
+    m1, m2 = st.columns(2)
     m1.metric("Stat points used", f"{total - 6} of 54")
-    m2.metric("Level" if have_level else "Estimated level", shown)
-    m3.metric("Stat total", total)
-    if not have_level:
-        note = f"Estimate = stat total - {off:g}" + (f", checked against {n} drivers in the sheet." if n else ".")
-        if all(v >= 10 for v in new.values()):
-            note += " With every stat at 10 the real level can be higher, so this is the minimum."
-        st.caption(note)
+    if maxed:
+        floor = max(auto, 55)
+        shown = int(m2.number_input("Level (all stats at 10: you can raise it)", floor, 300, floor, 1, key=f"sk_lvl_{name}_{floor}"))
+        st.caption(f"{how}. With every stat at 10 the level can only go up from here.")
+    else:
+        m2.metric("Level", shown)
+        st.caption(how + ".")
     if st.button("Save driver skills", key=f"sk_save_{name}"):
         try:
             write_driver(name, new, shown)
