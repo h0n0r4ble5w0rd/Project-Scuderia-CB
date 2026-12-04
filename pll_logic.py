@@ -522,3 +522,184 @@ def recommend_loadouts(stash, skills, sponsors, mode, log_stats=None, top=5):
     elif any(r["_nodata"] for r in picked):
         note = "Some cards have no effect values in the sheet yet, so they are ranked by tier only."
     return picked, note
+
+
+# ---------------------------------------------------------------- league trends and auto builds
+def _mean(v):
+    v = [x for x in v if x is not None]
+    return sum(v) / len(v) if v else None
+
+
+def league_trends(rows, ranked_rows):
+    """rows = [{'composite': float, 'stats': {stat: level}, 'car': {part: level}}] for drivers with data (lower composite = better).
+    ranked_rows = Ranked-tab rows as dicts. Trend = what the better half of the drivers have, plus what Ranked maps ask for."""
+    rows = [r for r in rows if r.get("composite") is not None and (r.get("stats") or r.get("car"))]
+    rows = sorted(rows, key=lambda r: r["composite"])
+    top = rows[:max(2, len(rows) // 2)] if len(rows) >= 2 else rows
+    stat_avg = {s: _mean([r["stats"].get(s) for r in top if r.get("stats")]) for s in STATS}
+    parts = sorted({p for r in top for p in (r.get("car") or {})})
+    car_avg = {p: _mean([(r["car"] or {}).get(p) for r in top if r.get("car")]) for p in parts}
+    rk_stat = {s: _mean([num(r.get(s), None) if str(r.get(s, "")).strip() else None for r in ranked_rows]) for s in STATS}
+    rk_car = {part: _mean([num(r.get(col), None) if str(r.get(col, "")).strip() else None for r in ranked_rows]) for col, part in RANKED_CAR.items()}
+    clean = lambda d: {k: v for k, v in d.items() if v is not None}
+    return {"drivers_with_data": len(rows), "top_group": len(top), "stat_avg": clean(stat_avg), "car_avg": clean(car_avg),
+            "ranked_stat": clean(rk_stat), "ranked_car": clean(rk_car)}
+
+
+def auto_driver_build(stats: dict, points: int, trends: dict):
+    """Spend `points` stat points. Each stat gets a weight from what the better drivers carry and what Ranked maps ask for;
+    points go to the stat furthest below its weighted target (the most wanted stat targets 10)."""
+    st_ = {s: int(stats.get(s, 1)) for s in STATS}
+    w = {}
+    for s in STATS:
+        parts = [trends.get("stat_avg", {}).get(s), trends.get("ranked_stat", {}).get(s)]
+        parts = [p / 10 for p in parts if p is not None]
+        w[s] = sum(parts) / len(parts) if parts else 0.5
+    top = max(w.values()) or 1
+    target = {s: 10 * w[s] / top for s in STATS}
+    added = {s: 0 for s in STATS}
+    for _ in range(int(points)):
+        cand = [s for s in STATS if st_[s] < 10]
+        if not cand:
+            break
+        s = max(cand, key=lambda x: (target[x] - st_[x], w[x]))
+        st_[s] += 1
+        added[s] += 1
+    why = {}
+    for s in STATS:
+        if added[s]:
+            bits = []
+            if s in trends.get("stat_avg", {}):
+                bits.append(f"better drivers average {trends['stat_avg'][s]:.1f}")
+            if s in trends.get("ranked_stat", {}):
+                bits.append(f"Ranked maps ask about {trends['ranked_stat'][s]:.1f}")
+            why[s] = f"+{added[s]} {s}: " + (", ".join(bits) if bits else "no trend data yet, spread evenly")
+    return {"stats": st_, "added": {k: v for k, v in added.items() if v}, "why": why, "weights": w}
+
+
+def auto_car_plan(costs, current: dict, combos: list[dict], budget: float, trends: dict | None = None):
+    """Greedy build for a coin budget. Value per coin from: base gain of each part (more when it is below what the better
+    drivers run or what Ranked maps ask for), combo strength gained, and dev upgrades last. Combos are bought as bundles because a
+    combo only gains strength when its lowest part rises. Returns targets plus a short reason list."""
+    trends = trends or {}
+    car_t, rk = trends.get("car_avg", {}), trends.get("ranked_car", {})
+    lv = {p: int(v) for p, v in current.items()}
+    seq = dev_sequence(costs, 400)
+    used = dev_used(costs, lv)
+    spent = 0.0
+    top_of = lambda p: 20 if part_group(p) == "Main" else 10
+
+    def advance(l, u, p):  # cost and dev points of one more level on p
+        g, cur = part_group(p), l[p]
+        c = coin_cost(costs, g, cur, cur + 1)
+        pts = costs["dev_points"].get(cur + 1, 0.0) if (g == "Main" and cur >= 10) else 0.0
+        return c + _dev_coins(seq, u, pts), pts
+
+    def base_value(p, cur):
+        v = 1.0
+        if p in car_t and cur < car_t[p]:
+            v += 1.0
+        if p in rk and cur < rk[p]:
+            v += 1.5
+        return v * (0.5 if cur >= 10 else 1.0)
+
+    def strength(l):
+        return {c["name"]: c["strength"] for c in combo_status(l, combos)}
+
+    why = {}
+    for _ in range(500):
+        s0 = strength(lv)
+        options = []
+        for p in lv:
+            if lv[p] < top_of(p):
+                c, pts = advance(lv, used, p)
+                if used + pts <= DEV_CAP:
+                    after = dict(lv)
+                    after[p] += 1
+                    gain = sum(strength(after)[k] - s0[k] for k in s0) / 10
+                    options.append(((base_value(p, lv[p]) + 3 * gain) / max(c, 100), c, {p: 1}, p))
+        for c_ in combo_status(lv, combos):
+            if c_["lowest"] >= 10:
+                continue
+            tgt = 5 if c_["lowest"] < 5 else c_["lowest"] + 1
+            sim, u, cost, base, ok = dict(lv), used, 0.0, 0.0, True
+            for p in c_["parts"]:
+                while sim[p] < tgt:
+                    if sim[p] >= top_of(p):
+                        ok = False
+                        break
+                    c, pts = advance(sim, u, p)
+                    base += base_value(p, sim[p])
+                    cost, u, sim[p] = cost + c, u + pts, sim[p] + 1
+            if ok and u <= DEV_CAP and cost > 0:
+                gain = sum(strength(sim)[k] - s0[k] for k in s0) / 10
+                options.append(((base + 3 * gain) / max(cost, 100), cost, {p: sim[p] - lv[p] for p in c_["parts"] if sim[p] > lv[p]}, f"combo {c_['name']}"))
+        options = [o for o in options if spent + o[1] <= budget]
+        if not options:
+            break
+        _, c, moves, label = max(options, key=lambda o: o[0])
+        for p, n in moves.items():
+            for _i in range(n):
+                cc, pts = advance(lv, used, p)
+                spent += cc
+                used += pts
+                lv[p] += 1
+        if label.startswith("combo "):
+            why[label] = why.get(label, 0) + 1
+    final = {c["name"]: c["strength"] for c in combo_status(lv, combos)}
+    notes = [f"{n.replace('combo ', '')} reaches {final.get(n.replace('combo ', ''), 0)}%" for n in why]
+    return {"targets": lv, "spent": spent, "budget": budget, "why": notes}
+
+
+# ---------------------------------------------------------------- card screenshot scanning
+SPONSOR_FIELDS = ["Placement Gains", "Flat Coins", "Point Bonus", "Race form"]
+
+
+def validate_scan(raw) -> list[dict]:
+    """Clean what the vision model returned. Keeps only known effect names with well-formed values.
+    Each card: Type, Name, Rarity, Uses (owned count if visible), effects {sheet column: raw text}, confidence, problems."""
+    out = []
+    for c in (raw if isinstance(raw, list) else []):
+        if not isinstance(c, dict):
+            continue
+        problems = []
+        kind = "Sponsor" if str(c.get("type", "")).strip().lower().startswith("spons") else "Skill"
+        name = str(c.get("name") or "").strip()
+        rar = str(c.get("rarity") or "").strip().title()
+        if rar not in RARITY_ORDER:
+            problems.append(f"rarity '{rar}' not recognised")
+        if not name:
+            problems.append("no card name read")
+        eff, allowed = {}, (SKILL_EFFECTS if kind == "Skill" else SPONSOR_FIELDS)
+        for k, v in (c.get("effects") or {}).items():
+            key = next((a for a in allowed if a.lower() == str(k).strip().lower()), None)
+            val = str(v).strip() if v is not None else ""
+            if not key or not val:
+                if key is None and val:
+                    problems.append(f"unknown effect '{k}' ignored")
+                continue
+            if kind == "Skill" and not parse_effect(val):
+                problems.append(f"{key} value '{val}' not understood")
+                continue
+            if kind == "Sponsor" and key in ("Flat Coins", "Point Bonus") and num(val, None) is None:
+                problems.append(f"{key} value '{val}' not understood")
+                continue
+            if kind == "Sponsor" and key == "Placement Gains":
+                m = val.upper().replace(" ", "")
+                if "XP" not in m or num(m.split("XP")[0], None) is None:
+                    problems.append(f"Placement Gains '{val}' should look like '4 X P'")
+                    continue
+                val = f"{int(num(m.split('XP')[0]))} X P"
+            eff[key] = val
+        uses = int(num(c.get("uses"), 0))
+        conf = str(c.get("confidence", "low")).lower()
+        out.append({"Type": kind, "Name": name, "Rarity": rar, "Uses": uses, "effects": eff,
+                    "confidence": conf if conf in ("high", "medium", "low") else "low", "problems": problems,
+                    "ok": bool(name) and rar in RARITY_ORDER and not problems and conf == "high"})
+    return out
+
+
+def chart_fills(existing: dict | None, card: dict) -> dict:
+    """Effect cells to write on the card chart. Only blank cells are filled; existing values are never changed."""
+    have = existing or {}
+    return {k: v for k, v in card["effects"].items() if str(have.get(k, "")).strip() == ""}

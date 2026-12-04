@@ -1,4 +1,5 @@
 """Pit Lane Legends assistant: password-locked Streamlit app on top of the PLLTrack / PLLStats Google Sheets."""
+import base64
 import datetime as dt
 import hashlib
 import hmac
@@ -283,6 +284,89 @@ def append_row(sheet_key, tab, row):
 
 
 # ---------------------------------------------------------------- sections
+def trends_for(d):
+    """League trends from the drivers that have data: what the better half run, plus what Ranked maps ask for."""
+    comp = {r["Driver"]: r["Composite"] for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}
+    rows = []
+    for drv in d["drivers"]["Driver"]:
+        if drv in comp:
+            stats, _ = driver_stats(d, drv)
+            rows.append({"composite": float(comp[drv]), "stats": stats, "car": car_levels(d, drv) or {}})
+    return L.league_trends(rows, d["ranked"].to_dict("records"))
+
+
+SCAN_PROMPT = (
+    "These are screenshots of cards from the racing game Pit Lane Legends. Read every card you can see, in order. "
+    "Return ONLY a JSON array, one object per card: "
+    '{"type": "skill" or "sponsor", "name": str, "rarity": one of ' + ", ".join(L.RARITY_ORDER) + ', "uses": the number of uses or the count shown on the card, or null, '
+    '"effects": {effect name: value text exactly as printed}, "confidence": "high" | "medium" | "low"}. '
+    "Skill effect names must be one of: " + ", ".join(L.SKILL_EFFECTS) + ". Sponsor effect names must be one of: " + ", ".join(L.SPONSOR_FIELDS) + ". "
+    "Write values exactly as printed: percentages like 3.5%, multipliers like 2.3*, counts like 3, sponsor placement gains like 4 X P. "
+    "Only report what is clearly visible. Never guess a number. Use confidence high only when name, rarity and every value are sharp and unambiguous. "
+    "If an image has no card, skip it. Output nothing but the JSON array."
+)
+
+
+def scan_cards(files):
+    key = st.secrets.get("anthropic", {}).get("api_key", "")
+    import anthropic
+
+    api = anthropic.Anthropic(api_key=key)
+    content = [{"type": "image", "source": {"type": "base64", "media_type": f.type or "image/png", "data": base64.b64encode(f.getvalue()).decode()}} for f in files]
+    content.append({"type": "text", "text": SCAN_PROMPT})
+    resp = api.messages.create(model=st.secrets["anthropic"].get("model", "claude-sonnet-5-5"), max_tokens=3000, messages=[{"role": "user", "content": content}])
+    text = "".join(b.text for b in resp.content if b.type == "text")
+    a, b = text.find("["), text.rfind("]")
+    return L.validate_scan(json.loads(text[a:b + 1]) if a >= 0 and b > a else [])
+
+
+def write_chart(driver, team, cards):
+    """Fill empty cells on the Skills / Sponsors chart from scanned cards that read cleanly. Never overwrites a value.
+    Every write is listed on the Scan Log tab. Returns the log rows."""
+    from gspread.utils import rowcol_to_a1
+
+    ss = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    today, log = str(dt.date.today()), []
+    for kind, tab, rng in (("Skill", "Skills", "A1:X400"), ("Sponsor", "Sponsors", "A1:H200")):
+        cs = [c for c in cards if c["Type"] == kind and c["ok"] and c["effects"]]
+        if not cs:
+            continue
+        ws = ss.worksheet(tab)
+        vals = ws.get_values(rng)
+        hdr = vals[0]
+        updates = []
+        for c in cs:
+            vals = [list(r) + [""] * (len(hdr) - len(r)) for r in vals]
+            hit = next((i for i, r in enumerate(vals) if i > 0 and r[0].strip().lower() == c["Name"].lower() and r[1].strip() == c["Rarity"]), None)
+            if hit is None:  # reuse an empty template row of this rarity, else add at the bottom
+                hit = next((i for i, r in enumerate(vals) if i > 0 and not r[0].strip() and r[1].strip() == c["Rarity"]), None)
+                if hit is not None:
+                    vals[hit][0] = c["Name"]
+                    updates.append({"range": rowcol_to_a1(hit + 1, 1), "values": [[c["Name"]]]})
+                    log.append([today, team, driver, kind, c["Name"], c["Rarity"], "new card row", "Name", c["Name"]])
+            existing = dict(zip(hdr, vals[hit])) if hit is not None else None
+            fills = L.chart_fills(existing, c)
+            if hit is None:
+                row = [""] * len(hdr)
+                row[0], row[1], row[2] = c["Name"], c["Rarity"], kind
+                for k, v in fills.items():
+                    row[hdr.index(k)] = v
+                ws.append_row(row, value_input_option="USER_ENTERED")
+                vals.append(row)
+                log += [[today, team, driver, kind, c["Name"], c["Rarity"], "new card row", k, v] for k, v in fills.items()]
+                continue
+            for k, v in fills.items():
+                updates.append({"range": rowcol_to_a1(hit + 1, hdr.index(k) + 1), "values": [[v]]})
+                vals[hit][hdr.index(k)] = v
+                log.append([today, team, driver, kind, c["Name"], c["Rarity"], "filled empty cell", k, v])
+        if updates:
+            ws.batch_update(updates, value_input_option="USER_ENTERED")
+    if log:
+        ss.worksheet("Scan Log").append_rows(log, value_input_option="USER_ENTERED")
+    load.clear()
+    return log
+
+
 def card_row(d, kind, name, rarity):
     df = d["skills"] if kind == "Skill" else d["sponsors"]
     m = df[(df["Name"] == name) & (df["Rarity"] == rarity)]
@@ -598,8 +682,25 @@ def tab_planner(d, name):
     elif src.startswith("Combo: "):
         r = rec[srcs.index(src) - 1]
         start = L.targets_for_combo(sheet_cur, r["_parts"], r["_target"])
+    auto_key = f"auto_{name}"
+    with st.expander("Auto build (assistant)"):
+        auto_on = st.checkbox("Let the assistant suggest targets for me", key=f"auto_on_{name}",
+                              help="Off by default. Uses what the better drivers run, what Ranked maps ask for, and your combos.")
+        if auto_on:
+            budget = int(st.number_input("Coins to spend", 0, 100_000_000, 100_000, 5_000, key=f"auto_budget_{name}"))
+            if st.button("Suggest a build", key=f"auto_go_{name}"):
+                tr = trends_for(d)
+                res = L.auto_car_plan(d["costs"], sheet_cur, d["costs"]["combos"], budget, tr)
+                st.session_state[auto_key] = {**res, "n": tr["drivers_with_data"]}
+            a = st.session_state.get(auto_key)
+            if a:
+                st.caption(f"Suggested targets are filled in below ({a['spent']:,.0f} of {a['budget']:,.0f} coins). " + ("; ".join(a["why"]) + ". " if a["why"] else "")
+                           + f"Trends come from {a['n']} drivers with data, so treat them as a starting point. Edit any target.")
+    auto_active = bool(st.session_state.get(f"auto_on_{name}")) and st.session_state.get(auto_key) is not None and reopened is None and src == srcs[0]
+    if auto_active:
+        start = {p: max(sheet_cur[p], st.session_state[auto_key]["targets"].get(p, sheet_cur[p])) for p in parts}
     base = pd.DataFrame({"Part": parts, "Group": [L.part_group(p) for p in parts], "Current": [sheet_cur[p] for p in parts], "Target": [start[p] for p in parts]})
-    ed = st.data_editor(base, hide_index=True, width="stretch", key=f"plan_{name}_{pick}_{src}", disabled=["Part", "Group"],
+    ed = st.data_editor(base, hide_index=True, width="stretch", key=f"plan_{name}_{pick}_{src}_{int(st.session_state[auto_key]["spent"]) if auto_active else 0}", disabled=["Part", "Group"],
                         column_config={"Current": st.column_config.NumberColumn(min_value=0, max_value=20, step=1),
                                        "Target": st.column_config.NumberColumn(min_value=0, max_value=20, step=1)})
     cur2 = dict(zip(ed["Part"], ed["Current"].fillna(0).astype(int)))
@@ -725,6 +826,20 @@ def tab_skills(d, name):
     else:
         m2.metric("Level", shown)
         st.caption(how + ".")
+    with st.expander("Auto-suggest stat points (assistant)"):
+        sk_on = st.checkbox("Let the assistant suggest where to spend stat points", key=f"sk_auto_on_{name}",
+                            help="Off by default. Uses what the better drivers carry and what Ranked maps ask for.")
+        if sk_on:
+            n_pts = int(st.number_input("Points to spend", 1, 54, 3, 1, key=f"sk_auto_pts_{name}"))
+            tr = trends_for(d)
+            res = L.auto_driver_build(new, n_pts, tr)
+            if res["added"]:
+                st.dataframe(pd.DataFrame({"Stat": STAT_COLS, "Now": [new[x] for x in STAT_COLS], "Suggested": [res["stats"][x] for x in STAT_COLS]}), hide_index=True, width="stretch")
+                st.caption(" · ".join(res["why"].values()) + f". Based on {tr['drivers_with_data']} drivers with data, so it is a guide, not a rule.")
+                st.button("Use these stats", key=f"sk_auto_use_{name}",
+                          on_click=lambda: st.session_state.update({f"sk_{name}_{x}": res["stats"][x] for x in STAT_COLS}))
+            else:
+                st.caption("Every stat is already at 10.")
     if st.button("Save driver skills", key=f"sk_save_{name}"):
         try:
             write_driver(name, new, shown)
@@ -811,6 +926,56 @@ def tab_stash(d, name):
                 st.rerun()
             except Exception as e:
                 save_error(e)
+
+    st.markdown("**Scan card screenshots (assistant)**")
+    on = st.checkbox("Let the assistant read my card screenshots", key=f"scan_on_{name}",
+                     help="Off by default. Screenshots are sent to Claude to read; nothing is kept except what you add below.")
+    if on:
+        if not st.secrets.get("anthropic", {}).get("api_key", ""):
+            st.info("Scanning needs the Anthropic API key in the app secrets.")
+        else:
+            files = st.file_uploader("Card screenshots (up to 6)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key=f"scan_files_{name}")
+            files = [f for f in (files or []) if f.size < 5_000_000][:6]
+            c1, c2 = st.columns(2)
+            to_chart = c1.checkbox("Also fill empty cells on the shared card chart", key=f"scan_chart_{name}",
+                                   help="Only blank cells are filled, only from cards that read with high confidence, and each write is listed on the Scan Log tab.")
+            auto = c2.checkbox("Apply automatically without asking me", key=f"scan_auto_{name}")
+            how = st.radio("The count on a card is", ["Total I own now", "Extra uses I just got"], horizontal=True, key=f"scan_how_{name}")
+            if files and st.button("Scan", key=f"scan_go_{name}"):
+                try:
+                    st.session_state[f"scan_res_{name}"] = scan_cards(files)
+                    st.session_state[f"scan_done_{name}"] = False
+                except Exception as e:
+                    save_error(e)
+            cards = st.session_state.get(f"scan_res_{name}")
+            if cards is not None:
+                if not cards:
+                    st.caption("No cards could be read from those images.")
+                else:
+                    st.dataframe(pd.DataFrame([{"Type": c["Type"], "Card": c["Name"], "Rarity": c["Rarity"], "Uses read": c["Uses"], "Confidence": c["confidence"],
+                                                "Effects read": ", ".join(f"{k} {v}" for k, v in c["effects"].items()),
+                                                "Notes": "; ".join(c["problems"])} for c in cards]), hide_index=True, width="stretch")
+                    if not st.session_state.get(f"scan_done_{name}") and (auto or st.button("Add these to my stash" + (" and the chart" if to_chart else ""), key=f"scan_add_{name}")):
+                        try:
+                            held_now = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, name)}
+                            add_ents, skipped = [], []
+                            for c in cards:
+                                if not c["Name"] or c["Rarity"] not in RARITIES:
+                                    skipped.append(c["Name"] or "unnamed card")
+                                elif c["Uses"] <= 0:
+                                    skipped.append(f"{c['Name']} (no count read)")
+                                else:
+                                    base = held_now.get((c["Type"], c["Name"], c["Rarity"]), 0) if how.startswith("Extra") else 0
+                                    add_ents.append((c["Type"], c["Name"], c["Rarity"], base + c["Uses"]))
+                            if add_ents:
+                                save_stash(team, name, add_ents)
+                            wrote = write_chart(name, team, cards) if to_chart else []
+                            st.session_state[f"scan_done_{name}"] = True
+                            st.success(f"Added {len(add_ents)} card(s) to your stash" + (f" and filled {len(wrote)} chart cell(s)." if to_chart else ".")
+                                       + (f" Skipped: {', '.join(skipped)}. Add those with the form above." if skipped else ""))
+                        except Exception as e:
+                            save_error(e)
+                    st.caption("The assistant can misread a screenshot. Check the table; cards with a note, or without high confidence, are never written to the chart.")
 
     st.markdown("**Recommended loadouts from your stash**")
     mode = st.radio("What do you want from your loadout?", L.MODES, horizontal=True, key=f"st_mode_{name}")
@@ -980,6 +1145,15 @@ ASSISTANT_TOOLS = [
      "input_schema": {"type": "object", "properties": {"driver": {"type": "string"},
                                                        "targets": {"type": "object", "description": "part name -> target level (subs max 10, Main parts max 20)",
                                                                    "additionalProperties": {"type": "integer"}}}, "required": ["driver", "targets"]}},
+    {"name": "league_trends", "description": "What the better half of drivers with data run (stats, car parts) and what Ranked maps ask for, with the sample size.",
+     "input_schema": {"type": "object", "properties": {}}},
+    {"name": "auto_car_build", "description": "Suggested car targets for a coin budget, using league trends and combos. Returns targets, cost and the ordered path.",
+     "input_schema": {"type": "object", "properties": {"driver": {"type": "string"}, "coins": {"type": "integer"}}, "required": ["driver", "coins"]}},
+    {"name": "auto_driver_build", "description": "Where to spend N stat points for a driver, using league trends.",
+     "input_schema": {"type": "object", "properties": {"driver": {"type": "string"}, "points": {"type": "integer"}}, "required": ["driver", "points"]}},
+    {"name": "compare_plans", "description": "Cost and combo result of several candidate car plans side by side.",
+     "input_schema": {"type": "object", "properties": {"driver": {"type": "string"}, "plans": {"type": "array", "items": {"type": "object", "properties": {
+         "name": {"type": "string"}, "targets": {"type": "object", "additionalProperties": {"type": "integer"}}}, "required": ["name", "targets"]}}}, "required": ["driver", "plans"]}},
     {"name": "recommend_loadouts", "description": "Best skill + sponsor loadouts from the cards in the driver's stash for a style.",
      "input_schema": {"type": "object", "properties": {"driver": {"type": "string"}, "mode": {"type": "string", "enum": L.MODES}}, "required": ["driver", "mode"]}},
 ]
@@ -988,6 +1162,8 @@ ASSISTANT_TOOLS = [
 def run_assistant_tool(d, scope, name, args):
     """Runs one assistant tool. Only drivers in scope are visible. Returns a JSON-able dict."""
     drv = str(args.get("driver", ""))
+    if name == "league_trends":
+        return trends_for(d)
     if drv not in scope:
         return {"error": f"No access to driver '{drv}'. Allowed: {', '.join(scope)}"}
     cur = car_levels(d, drv)
@@ -1015,6 +1191,31 @@ def run_assistant_tool(d, scope, name, args):
         steps, _, _, dev_after = L.upgrade_path(d["costs"], cur, tgt, d["costs"]["combos"])
         return {"total_coins": total, "by_group": by, "new_dev_points": pts, "dev_points_after": dev_after, "dev_cap": L.DEV_CAP,
                 "path": [{k: s_[k] for k in ("Step", "Part", "From", "To", "Coins", "Combo effect")} for s_ in steps]}
+    if name == "auto_car_build":
+        if not cur:
+            return {"error": "No car data on file for this driver."}
+        res = L.auto_car_plan(d["costs"], cur, d["costs"]["combos"], int(args.get("coins", 0)), trends_for(d))
+        by, total, pts = L.plan_cost(d["costs"], cur, res["targets"])
+        steps, _, _, after = L.upgrade_path(d["costs"], cur, res["targets"], d["costs"]["combos"])
+        return {"targets": {p: v for p, v in res["targets"].items() if v != cur[p]}, "total_coins": total, "by_group": by, "dev_points_after": after,
+                "combo_notes": res["why"], "path": [{k: s_[k] for k in ("Step", "Part", "From", "To", "Coins", "Combo effect")} for s_ in steps]}
+    if name == "auto_driver_build":
+        stats, _ = driver_stats(d, drv)
+        if len(stats) < len(STAT_COLS):
+            return {"error": "No driver stats on file for this driver."}
+        res = L.auto_driver_build(stats, int(args.get("points", 0)), trends_for(d))
+        return {"suggested_stats": res["stats"], "added": res["added"], "why": list(res["why"].values())}
+    if name == "compare_plans":
+        if not cur:
+            return {"error": "No car data on file for this driver."}
+        out = []
+        for pl in args.get("plans", [])[:4]:
+            tgt = dict(cur)
+            tgt.update({p: min(int(v), 20 if L.part_group(p) == "Main" else 10) for p, v in (pl.get("targets") or {}).items() if p in cur})
+            by, total, pts = L.plan_cost(d["costs"], cur, tgt)
+            out.append({"plan": pl.get("name"), "total_coins": total, "dev_points_added": pts,
+                        "combos": {c["name"]: c["strength"] for c in L.combo_status(tgt, d["costs"]["combos"])}})
+        return {"now": {c["name"]: c["strength"] for c in L.combo_status(cur, d["costs"]["combos"])}, "plans": out}
     if name == "recommend_loadouts":
         picks, note = L.recommend_loadouts(stash_entries(d, drv), d["skills"].to_dict("records"), d["sponsors"].to_dict("records"), str(args.get("mode")))
         return {"loadouts": [{k: v for k, v in p.items() if not k.startswith("_")} for p in picks], "note": note}
@@ -1030,6 +1231,9 @@ def assistant_system(d, scope_drivers, scope_label, pairs_text):
         "Data covers only a few days, so say when a conclusion rests on small samples. Never invent stats, prices or card values; "
         "if something is blank, say it is unknown. For ANY coin cost or upgrade order, call price_plan; for loadouts call recommend_loadouts; "
         "for a driver's current state call driver_overview. Do not do price arithmetic yourself. "
+        "You can run situations: use auto_car_build for 'what if I had N coins', auto_driver_build for stat points, compare_plans for side-by-side plans, "
+        "recommend_loadouts for each of the four styles, and league_trends for what better drivers do. Chain several tools when a question needs it, "
+        "then give a short recommendation with the numbers from the tools. Trends come from few drivers, so state the sample size (drivers_with_data) and keep claims modest. "
         "Rules: car parts level 1-10 for subs, Main parts (Engine, Handling, Aerodynamics, Reliability) go to 20; levels above 10 cost dev points "
         f"(shared, cap {L.DEV_CAP} per car). A combo needs all its parts at 5+ and its bonus is lowest part level x 10%. "
         "Each driver stat runs 1-10 and each stat point is one level. Ferrari and Carbon car/driver data is not public, so it is blank. "
@@ -1052,6 +1256,21 @@ def tab_assistant(d, scope_drivers, scope_label, pairs_text):
     quick = ["What should I upgrade next?", "Which combos are closest to unlocking?", "Best loadout from my stash for a safe run?", "Plan the cheapest path to unlock every combo"]
     cols = st.columns(len(quick))
     asked = next((q for c, q in zip(cols, quick) if c.button(q, key=f"as_q_{q}")), None)
+    with st.expander("Run a situation"):
+        sc = st.selectbox("Situation", ["I have this many coins to spend", "I have this many stat points to spend", "Compare my loadout styles",
+                                        "What do the better drivers do differently from me?"], key="as_sc")
+        amount = 0
+        if sc.startswith("I have this many coins"):
+            amount = int(st.number_input("Coins", 1000, 100_000_000, 100_000, 5_000, key="as_sc_n"))
+        elif sc.startswith("I have this many stat"):
+            amount = int(st.number_input("Stat points", 1, 54, 3, 1, key="as_sc_p"))
+        if st.button("Run it", key="as_sc_go"):
+            asked = {
+                "I have this many coins to spend": f"Situation: I have {amount:,} coins to spend on my car. Run it and tell me the best order to buy things and what I end up with.",
+                "I have this many stat points to spend": f"Situation: I have {amount} stat points to spend on my driver. Where should they go?",
+                "Compare my loadout styles": "Situation: compare what each loadout style (all four) would give me from my stash and tell me which fits best.",
+                "What do the better drivers do differently from me?": "Situation: compare my car and driver stats with what the better drivers run and tell me the biggest gaps.",
+            }[sc]
     for m in hist:
         st.chat_message(m["role"]).write(m["content"])
     q = st.chat_input("Ask about builds, combos, prices, loadouts...") or asked
