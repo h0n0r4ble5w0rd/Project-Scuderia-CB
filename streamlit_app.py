@@ -68,6 +68,13 @@ def css(role):
 .cchip{{font-size:.78rem;padding:3px 8px;border-radius:8px;border:1px solid;font-weight:600}}
 .cnext{{font-size:.78rem;opacity:.9}}
 .cboost{{font-size:.74rem;opacity:.7;margin-top:4px}}
+.ctags{{display:flex;gap:5px;margin:2px 0 6px}}
+.ctag{{font-size:.7rem;padding:1px 7px;border-radius:6px;font-weight:700;background:{t['border']};color:inherit}}
+.prow{{display:flex;align-items:center;gap:6px;font-size:.76rem;margin:2px 0}}
+.prow .pn{{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.prow .pb{{width:64px;height:6px;border-radius:4px;background:{t['border']};overflow:hidden}}
+.prow .pb div{{height:100%}}
+.csec{{font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;opacity:.65;margin-top:8px}}
 </style>"""
 
 
@@ -361,7 +368,7 @@ def save_plan(name, team, pname, total, pts, levels_txt, active, notes, status):
 
 
 def combo_board(d, levels, compare=None, title=None):
-    """Card grid: one card per car combo with its parts, strength bar, status and the cheapest next step."""
+    """Card grid: one card per car combo with status, strength, base upgrades of each part and the cheapest next step."""
     import html
 
     if title:
@@ -372,27 +379,45 @@ def combo_board(d, levels, compare=None, title=None):
         s = c["strength"]
         color = "#2E9E5B" if c["status"] == "Full" else "#E0A100" if c["status"].startswith("Active") else "#C0392B"
         label = {"Full": "FULL", "Locked": "LOCKED"}.get(c["status"], "ACTIVE")
-        chips = ""
+        cats = L.combo_categories(c["name"], c["parts"])
+        tags = "".join(f'<span class="ctag" title="{L.CATEGORY[x]}">{x}</span>' for x in cats)
+        # Base improvement of each part: its own level out of 10 (Mains can pass 10 with dev upgrades).
+        rows, by_cat = "", {}
         for pt in c["parts"]:
             lv = levels[pt]
             cc = "#2E9E5B" if lv >= 10 else "#E0A100" if lv >= 5 else "#C0392B"
-            chips += f'<span class="cchip" style="border-color:{cc};color:{cc}">{html.escape(pt)} {lv}</span>'
+            cat = L.PART_CAT.get(pt, "")
+            by_cat.setdefault(cat, []).append(min(lv, 10))
+            extra = f" +{lv - 10} dev" if lv > 10 else ""
+            was = ""
+            if compare and compare.get(pt, lv) != lv:
+                was = f" (was {compare[pt]})"
+            rows += (f'<div class="prow"><span class="pn">{html.escape(pt)} <span class="cpct">{L.CATEGORY.get(cat, "")}</span></span>'
+                     f'<span class="pb"><div style="width:{min(lv, 10) * 10}%;background:{cc}"></div></span>'
+                     f'<span style="color:{cc};font-weight:700">{lv}{extra}{was}</span></div>')
+        base = " · ".join(f"{L.CATEGORY.get(k, k)} base {sum(v) * 10 // len(v)}%" for k, v in by_cat.items())
         if c["lowest"] >= 10:
             nxt = "Complete: every part is at 10"
         else:
             tgt = 5 if c["lowest"] < 5 else c["lowest"] + 1
             low = [pt for pt in c["parts"] if levels[pt] < tgt]
-            cost = sum(L.coin_cost(d["costs"], L.part_group(pt), levels[pt], levels[pt] + 1) if tgt != 5 else L.coin_cost(d["costs"], L.part_group(pt), levels[pt], 5) for pt in low)
+            cost = sum(L.coin_cost(d["costs"], L.part_group(pt), levels[pt], tgt if tgt == 5 else levels[pt] + 1) for pt in low)
             nxt = ("Unlock: " if tgt == 5 else "Next: ") + ", ".join(f"{pt} {levels[pt]}→{tgt if tgt == 5 else levels[pt] + 1}" for pt in low) + f" · {cost:,.0f} coins"
+            nxt += f" → combo {min(100, tgt * 10)}%"
         delta = ""
         if c["name"] in now and now[c["name"]]["strength"] != s:
             delta = f' <span class="cpct">(was {now[c["name"]]["strength"]}%)</span>'
         cards.append(
             f'<div class="ccard"><div class="ctop"><span>{html.escape(c["name"])}</span><span class="cpill" style="background:{color}">{label}</span></div>'
-            f'<div class="cbar"><div style="width:{s}%;background:{color}"></div></div><div class="cpct">Strength {s}%{delta}</div>'
-            f'<div class="cchips">{chips}</div><div class="cnext">{html.escape(nxt)}</div><div class="cboost">{html.escape(str(c["boosts"]))}</div></div>')
+            f'<div class="cbar"><div style="width:{s}%;background:{color}"></div></div><div class="cpct">Combo bonus at {s}% of full{delta}</div>'
+            f'<div class="csec">Combo improves (guess)</div><div class="ctags">{tags}</div>'
+            f'<div class="cboost">{html.escape(str(c["boosts"]))}</div>'
+            f'<div class="csec">Base upgrades in this combo</div>{rows}<div class="cpct">{html.escape(base)}</div>'
+            f'<div class="csec">Next step</div><div class="cnext">{html.escape(nxt)}</div></div>')
     st.markdown('<div class="cgrid">' + "".join(cards) + "</div>", unsafe_allow_html=True)
-    st.caption("Strength = lowest part level x 10% (level 5 = 50%, level 10 = 100%). Parts below 5 keep a combo locked.")
+    st.caption("Each part's own upgrade gives a base improvement to its category whether or not the combo is active; the combo bonus is on top. "
+               "Combo bonus = lowest part level x 10% (level 5 = 50%, level 10 = 100%); a part under 5 keeps it locked. "
+               "E = Engine, H = Handling, A = Aero, R = Reliability. Which category a combo improves is a best guess, the game gives no numbers.")
 
 
 def stats_block(d, name):
@@ -536,10 +561,11 @@ def tab_planner(d, name):
             save_error(e)
             return
 
-    with st.expander("Dev upgrade count (advanced)"):
-        st.caption("Each Main level above 10 is a dev upgrade. Dev upgrades get more expensive in order: the sheet lists 5,400, 5,800, 6,200 and so on. "
-                   "This is how many the car has already bought, which sets where the next price starts.")
-        made = st.number_input("Dev upgrades already bought", 0, 60, L.dev_made_default(cur2), key=f"dev_made_{name}_{L.dev_made_default(cur2)}")
+    used_now = L.dev_used(d["costs"], cur2)
+    with st.expander("Dev points (advanced)"):
+        st.caption(f"Dev points are shared across the whole car (limit {L.DEV_CAP}). Each point costs the next price on the sheet's Dev list, "
+                   "starting at 5,000 and rising by 400 per point. This is how many points the car has already spent.")
+        made = st.number_input("Dev points already spent", 0, L.DEV_CAP, int(used_now), key=f"dev_made_{name}_{int(used_now)}")
     by_group, total, pts = L.plan_cost(d["costs"], cur2, tgt, dev_made=made)
     m1, m2, m3, m4, m5 = st.columns(5)
     m1.metric("Total coins", f"{total:,.0f}")
@@ -547,12 +573,24 @@ def tab_planner(d, name):
     m3.metric("Subs", f"{by_group['Sub']:,.0f}")
     m4.metric("Pit", f"{by_group['Pit']:,.0f}")
     m5.metric("Dev (11+)", f"{by_group['Dev']:,.0f}")
-    st.caption(f"Dev points needed for Main levels above 10: {pts:,.0f}")
+    st.caption(f"Dev points: {made:g} spent + {pts:g} in this plan = {made + pts:g} of {L.DEV_CAP}")
+    if made + pts > L.DEV_CAP:
+        st.error(f"This plan needs {made + pts:g} dev points but a car holds {L.DEV_CAP}. Lower a Main target.")
     br = L.plan_breakdown(d["costs"], cur2, tgt, dev_made=made)
     if br:
         st.markdown("**Cost of each upgrade in this plan**")
         st.dataframe(pd.DataFrame(br), hide_index=True, width="stretch", column_config={
             "Coins": st.column_config.NumberColumn("Coins", format="%d"), "of which dev": st.column_config.NumberColumn("of which dev", format="%d")})
+        steps, _, _, _ = L.upgrade_path(d["costs"], cur2, tgt, d["costs"]["combos"], dev_made=made)
+        st.markdown("**Upgrade path: do these in this order**")
+        st.caption("Unlock combos first (level 5), then fill out to 10, then dev upgrades. Parts that sit in more combos come first, cheaper ones before dearer ones.")
+        pdf = pd.DataFrame(steps)
+        pdf["Step"] = [f"{x['Step']}. {x['Part']} {x['From']}→{x['To']}" for x in steps]
+        pdf = pdf[["Step", "Phase", "Coins", "Total so far", "Dev points", "Combo effect"]]
+        st.dataframe(pdf, hide_index=True, width="stretch", column_config={
+            "Coins": st.column_config.NumberColumn(format="%d"), "Total so far": st.column_config.NumberColumn(format="%d")})
+        if any(x["Over cap"] for x in steps):
+            st.warning(f"Steps past {L.DEV_CAP} total dev points cannot be bought.")
     else:
         st.caption("No target is higher than the current level yet.")
     combo_board(d, tgt, compare=cur2, title="Combos at your target levels")
@@ -594,32 +632,38 @@ def tab_planner(d, name):
 
 def tab_skills(d, name):
     stats, level = driver_stats(d, name)
-    st.caption("Set the driver's six stats. The level is estimated from the stat total using the drivers already in the sheet; change it if you know the real one.")
+    have_level = str(level).strip() != ""
+    st.caption("Each of the six paths has 9 upgrade levels, so a stat runs from 1 to 10. "
+               + ("Your level is already on file, so it stays as it is." if have_level
+                  else "Your level is estimated from your stats and filled in for you; it cannot be edited."))
     cols = st.columns(6)
     new = {}
     for c, s in zip(cols, STAT_COLS):
-        cur = int(stats.get(s, 0))
-        new[s] = int(c.number_input(s, 0, max(10, cur), cur, 1, key=f"sk_{name}_{s}"))
+        cur = min(10, max(1, int(stats.get(s, 1))))
+        new[s] = int(c.number_input(s, 1, 10, cur, 1, key=f"sk_{name}_{s}"))
     total = sum(new.values())
+    # Every stat point is one level (stats start at 1, so level = total - 5). Drivers with all stats at 10 are excluded
+    # from the fit because their extra levels are not visible in the stats.
     pairs = []
     for _, r in d["drivers"].iterrows():
-        if all(str(r[s]).strip() != "" for s in STAT_COLS) and str(r["Level"]).strip() != "":
-            pairs.append((sum(L.num(r[s]) for s in STAT_COLS), L.num(r["Level"])))
+        vals = [str(r[x]).strip() for x in STAT_COLS]
+        if all(vals) and str(r["Level"]).strip() != "" and not all(L.num(v) >= 10 for v in vals):
+            pairs.append((sum(L.num(v) for v in vals), L.num(r["Level"])))
     est, off, n = L.estimate_level(pairs, total)
-    m1, m2 = st.columns(2)
-    m1.metric("Stat total", total)
-    m2.metric("Estimated level", est if est is not None else "-")
-    if est is not None:
-        note = f"Estimate = stat total - {off:g}, from {n} drivers with data. Most drivers in the sheet fit within 1 level."
+    shown = int(L.num(level)) if have_level else est
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Stat points used", f"{total - 6} of 54")
+    m2.metric("Level" if have_level else "Estimated level", shown)
+    m3.metric("Stat total", total)
+    if not have_level:
+        note = f"Estimate = stat total - {off:g}" + (f", checked against {n} drivers in the sheet." if n else ".")
         if all(v >= 10 for v in new.values()):
-            note += " With every stat at 10 the real level can be higher."
+            note += " With every stat at 10 the real level can be higher, so this is the minimum."
         st.caption(note)
-    default = int(est) if est is not None else int(L.num(level))
-    lvl = st.number_input("Level to save", 1, 300, max(1, default), 1, key=f"sk_lvl_{name}_{total}")
     if st.button("Save driver skills", key=f"sk_save_{name}"):
         try:
-            write_driver(name, new, lvl)
-            st.success(f"Saved: stats {total} total, level {lvl}.")
+            write_driver(name, new, shown)
+            st.success(f"Saved: stat total {total}, level {shown}.")
             st.rerun()
         except Exception as e:
             save_error(e)

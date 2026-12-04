@@ -79,14 +79,40 @@ def coin_cost(costs, group: str, cur: int, tgt: int) -> float:
     return sum(costs["level"].get(l, {}).get(col, 0.0) for l in range(int(cur) + 1, min(int(tgt), 10) + 1))
 
 
+DEV_CAP = 60  # a car can hold at most 60 dev points; the sheet lists one price for each of them
+
+CATEGORY = {"E": "Engine", "H": "Handling", "A": "Aero", "R": "Reliability", "P": "Pit"}
+# Which main category each part feeds. Matches the column order on the Car tab (four subs under each main).
+PART_CAT = {**{p: "E" for p in ["Engine", "Compressor", "Launch Map", "Injectors", "Variable Intake"]},
+            **{p: "H" for p in ["Handling", "Anti-Roll", "Brake Discs", "Steering Rack", "Ride Height"]},
+            **{p: "A" for p in ["Aerodynamics", "Dynamic Wing", "Diffuser", "Bodywork", "Front Wing"]},
+            **{p: "R" for p in ["Reliability", "Impact", "Chassis", "Cooling", "ECU"]},
+            **{p: "P" for p in PIT}}
+# Guesses (the game gives no numbers): what each combo's bonus most likely improves.
+COMBO_CAT_GUESS = {"Backbone": "R", "Big Turbo": "E", "Blanked Off": "A", "Full Send": "EA", "Holeshot": "ER",
+                   "Limp Home": "R", "Rotation": "H", "Sealed Floor": "AH", "Stalled Wing": "A",
+                   "Survival Cell": "RH", "The Dive": "H"}
+
+
+def combo_categories(name: str, parts: list[str]) -> str:
+    if name in COMBO_CAT_GUESS:
+        return COMBO_CAT_GUESS[name]
+    out = ""
+    for p in parts:
+        c = PART_CAT.get(p, "")
+        if c and c not in out and c != "P":
+            out += c
+    return out
+
+
 def dev_points(costs, cur: int, tgt: int) -> float:
     """Dev points to push a Main part from cur to tgt above level 10."""
     return sum(costs["dev_points"].get(l, 0.0) for l in range(max(int(cur), 10) + 1, int(tgt) + 1))
 
 
 def dev_sequence(costs, n=80):
-    """The sheet's six Dev columns (10 levels each) form one straight-line price list: 5400, 5800, ... 29000.
-    The nth dev upgrade bought on a car (a Main level above 10) costs the nth price."""
+    """The sheet's Dev columns (10 levels each, six columns) form ONE price list of 60 prices, one per dev point:
+    5000, 5400, ... 28600. Dev points are shared across the whole car, so the nth point ever spent costs the nth price."""
     seq = [costs["level"].get(l, {}).get(f"Dev {k}", 0.0) for k in range(1, 7) for l in range(1, 11)]
     step = (seq[-1] - seq[-2]) if len(seq) > 1 and seq[-1] and seq[-2] else 400.0
     while len(seq) < n:
@@ -94,14 +120,26 @@ def dev_sequence(costs, n=80):
     return seq
 
 
-def dev_made_default(current: dict) -> int:
+def dev_used(costs, current: dict) -> float:
+    """Dev points already spent by the car's current Main levels."""
+    return sum(dev_points(costs, 10, v) for p, v in current.items() if p in MAIN and v > 10)
+
+
+def dev_made_default(current: dict, costs=None) -> int:
+    if costs is not None:
+        return int(dev_used(costs, current))
     return sum(max(0, int(v) - 10) for p, v in current.items() if p in MAIN)
 
 
+def _dev_coins(seq, used: float, pts: float) -> float:
+    return sum(seq[int(used):int(used + pts)])
+
+
 def plan_cost(costs, current: dict, target: dict, dev_made=None):
-    """Returns (coins by group incl. 'Dev', total coins, dev points). Levels 11-20 on Mains are dev upgrades."""
+    """Returns (coins by group incl. 'Dev', total coins, new dev points). Levels 11-20 on Mains cost dev points;
+    every dev point is priced from the shared list in the order points are spent."""
     by = {"Main": 0.0, "Sub": 0.0, "Pit": 0.0, "Dev": 0.0}
-    pts, steps = 0.0, 0
+    pts = 0.0
     for part, tgt in target.items():
         cur = current.get(part, 0)
         if tgt <= cur:
@@ -110,30 +148,73 @@ def plan_cost(costs, current: dict, target: dict, dev_made=None):
         by[g] += coin_cost(costs, g, cur, tgt)
         if g == "Main":
             pts += dev_points(costs, cur, tgt)
-            steps += max(0, int(tgt) - max(int(cur), 10))
-    made = dev_made_default(current) if dev_made is None else int(dev_made)
-    seq = dev_sequence(costs, made + steps + 5)
-    by["Dev"] = sum(seq[made:made + steps])
+    used = dev_used(costs, current) if dev_made is None else dev_made
+    by["Dev"] = _dev_coins(dev_sequence(costs, int(used + pts) + 5), used, pts)
     return by, sum(by.values()), pts
 
 
 def plan_breakdown(costs, current: dict, target: dict, dev_made=None):
-    """Per-part rows for parts being raised. Dev upgrades are priced in the order the parts are listed."""
-    made = dev_made_default(current) if dev_made is None else int(dev_made)
-    seq = dev_sequence(costs, made + 200)
-    used, rows = 0, []
+    """Per-part rows for parts being raised. Dev points are priced in the order the parts are listed."""
+    used = dev_used(costs, current) if dev_made is None else dev_made
+    seq = dev_sequence(costs, int(used) + 300)
+    spent, rows = 0.0, []
     for part, tgt in target.items():
         cur = current.get(part, 0)
         if tgt <= cur:
             continue
         g = part_group(part)
         coins = coin_cost(costs, g, cur, tgt)
-        steps = max(0, int(tgt) - max(int(cur), 10)) if g == "Main" else 0
-        dev = sum(seq[made + used: made + used + steps])
-        used += steps
-        rows.append({"Part": part, "From": int(cur), "To": int(tgt), "Coins": coins + dev,
-                     "of which dev": dev, "Dev points": dev_points(costs, cur, tgt) if g == "Main" else 0.0})
+        pts = dev_points(costs, cur, tgt) if g == "Main" else 0.0
+        dev = _dev_coins(seq, used + spent, pts)
+        spent += pts
+        rows.append({"Part": part, "From": int(cur), "To": int(tgt), "Coins": coins + dev, "of which dev": dev, "Dev points": pts})
     return rows
+
+
+def upgrade_path(costs, current: dict, target: dict, combos: list[dict], dev_made=None):
+    """Ordered list of upgrades that takes the car from current to target.
+
+    Order: 1) bring parts to 5 (unlocks combos), 2) bring parts to 10, 3) dev upgrades above 10.
+    Inside a phase, parts that sit in more combos go first, then the cheaper ones. Each step says which combos it moves.
+    Returns (steps, total coins, total new dev points, dev points after the plan)."""
+    used0 = dev_used(costs, current) if dev_made is None else dev_made
+    seq = dev_sequence(costs, int(used0) + 300)
+    lv = dict(current)
+    in_combo = {p: 0 for p in target}
+    for c in combo_status({p: 10 for p in target}, combos):
+        for p in c["parts"]:
+            in_combo[p] = in_combo.get(p, 0) + 1
+    phases = [(5, "Unlock combos (level 5)"), (10, "Fill out (level 10)"), (20, "Dev upgrades (11+)")]
+    steps, cum, spent = [], 0.0, 0.0
+    for limit, label in phases:
+        cand = []
+        for p, t in target.items():
+            lo = lv.get(p, 0)
+            hi = min(int(t), limit)
+            if limit == 20 and part_group(p) != "Main":
+                continue
+            if hi > lo:
+                g = part_group(p)
+                cost = coin_cost(costs, g, lo, hi) if limit < 20 else 0.0
+                cand.append((-in_combo.get(p, 0), cost, p, lo, hi))
+        for _, _, p, lo, hi in sorted(cand):
+            g = part_group(p)
+            coins = coin_cost(costs, g, lo, hi)
+            pts = dev_points(costs, lo, hi) if g == "Main" else 0.0
+            dev = _dev_coins(seq, used0 + spent, pts)
+            spent += pts
+            before = {c["name"]: c["strength"] for c in combo_status(lv, combos)}
+            lv[p] = hi
+            notes = []
+            for c in combo_status(lv, combos):
+                b = before.get(c["name"], 0)
+                if c["strength"] != b:
+                    notes.append(f"{c['name']} unlocked at {c['strength']}%" if b == 0 else f"{c['name']} {b}%→{c['strength']}%")
+            cum += coins + dev
+            steps.append({"Step": len(steps) + 1, "Phase": label, "Part": p, "From": int(lo), "To": int(hi),
+                          "Coins": coins + dev, "Total so far": cum, "Dev points": pts, "Combo effect": ", ".join(notes) or "base stat gain only",
+                          "Over cap": used0 + spent > DEV_CAP})
+    return steps, cum, spent, used0 + spent
 
 
 def parse_levels(text: str) -> dict:
@@ -150,8 +231,8 @@ def estimate_level(pairs, stats_sum):
     """pairs = [(sum of six stats, level)] from drivers with data. Level is about stat total minus a constant;
     the constant is the median gap seen in the sheet (it adapts as more drivers are filled in)."""
     gaps = sorted(s - l for s, l in pairs)
-    if not gaps:
-        return None, None, 0
+    if not gaps:  # six stats start at 1 and every level is one stat point, so level = total - 5
+        return round(stats_sum - 5), 5, 0
     mid = len(gaps) // 2
     offset = gaps[mid] if len(gaps) % 2 else (gaps[mid - 1] + gaps[mid]) / 2
     return round(stats_sum - offset), offset, len(gaps)
