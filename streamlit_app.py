@@ -243,21 +243,26 @@ def load():
     car = to_df(stats.worksheet("Car").get_values("A1:Z60"))
     car = car[car["Driver"].astype(str).str.strip() != ""]
     costs = L.parse_costs(stats.worksheet("Car").get_values("AA1:AJ60"))
-    skills = to_df(stats.worksheet("Skills").get_values("A1:W400"))
+    skills = to_df(stats.worksheet("Skills").get_values("A1:X400"))
     skills = skills[skills["Name"].astype(str).str.strip() != ""]
-    sponsors = to_df(stats.worksheet("Sponsors").get_values("A1:G200"))
+    sponsors = to_df(stats.worksheet("Sponsors").get_values("A1:H200"))
     sponsors = sponsors[sponsors["Name"].astype(str).str.strip() != ""]
     ranked = to_df(stats.worksheet("Ranked").get_values("A1:V60"))
     ranked = ranked[ranked["Map"].astype(str).str.strip() != ""]
-    log = to_df(stats.worksheet("Loadout Log").get_values("A1:J2000"))
+    log = to_df(stats.worksheet("Loadout Log").get_values("A1:L2000"))
     log = log[log["Driver"].astype(str).str.strip() != ""] if not log.empty else log
+    try:
+        stash = to_df(stats.worksheet("Stash").get_values("A1:G3000"))
+        stash = stash[stash["Driver"].astype(str).str.strip() != ""]
+    except Exception:
+        stash = pd.DataFrame(columns=["Team", "Driver", "Type", "Name", "Rarity", "Uses", "Updated"])
     try:  # which of E/H/A/R each combo improves, kept in the sheet so it can be edited there
         assign = {r[0].strip(): "".join(ch for ch in r[1].upper() if ch in "EHAR")
                   for r in stats.worksheet("Combo Assignments").get_values("A2:B60") if len(r) > 1 and r[0].strip()}
     except Exception:
         assign = {}
     return dict(ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
-                skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign)
+                skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign, stash=stash)
 
 
 def pairs_for(team, raw):
@@ -278,6 +283,55 @@ def append_row(sheet_key, tab, row):
 
 
 # ---------------------------------------------------------------- sections
+def card_row(d, kind, name, rarity):
+    df = d["skills"] if kind == "Skill" else d["sponsors"]
+    m = df[(df["Name"] == name) & (df["Rarity"] == rarity)]
+    return m.iloc[0].to_dict() if not m.empty else {}
+
+
+def stash_entries(d, driver):
+    """Cards this driver holds, as dicts with Type, Name, Rarity and total Uses (> 0 only)."""
+    s = d["stash"]
+    s = s[s["Driver"] == driver] if not s.empty else s
+    out = [{"Type": r["Type"], "Name": r["Name"], "Rarity": r["Rarity"], "Uses": int(L.num(r["Uses"]))} for _, r in s.iterrows()]
+    return [e for e in out if e["Uses"] > 0]
+
+
+def save_stash(team, driver, entries):
+    """entries = [(Type, Name, Rarity, total uses)]. Updates the matching row or adds one; 0 uses keeps the row at 0."""
+    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Stash")
+    vals = ws.get_values("A1:G3000")
+    index = {(r[1], r[2], r[3], r[4]): i + 1 for i, r in enumerate(vals) if i > 0 and len(r) > 4}
+    today, updates, new = str(dt.date.today()), [], []
+    for t, n, rar, u in entries:
+        row = [team, driver, t, n, rar, int(u), today]
+        key = (driver, t, n, rar)
+        if key in index:
+            updates.append({"range": f"A{index[key]}:G{index[key]}", "values": [row]})
+        else:
+            new.append(row)
+    if updates:
+        ws.batch_update(updates, value_input_option="USER_ENTERED")
+    if new:
+        ws.append_rows(new, value_input_option="USER_ENTERED")
+    load.clear()
+
+
+def uses_inputs(label, row, held, key):
+    """Ask how many uses of a card: full stacks + loose uses. Overflow past a full stack counts as another stack."""
+    size = L.stack_size(row)
+    if size > 0:
+        s0, l0 = L.uses_split(held, size)
+        c1, c2 = st.columns(2)
+        stacks = int(c1.number_input(f"{label}: full stacks (1 stack = {size} uses)", 0, 999, s0, 1, key=f"{key}_s"))
+        loose = int(c2.number_input(f"{label}: loose uses", 0, 9999, l0, 1, key=f"{key}_l"))
+        total = L.uses_total(stacks, loose, size)
+        st.caption(f"{label}: {L.uses_text(total, size)} ({total} uses in total)")
+        return total
+    total = int(st.number_input(f"{label}: uses you hold (stack size is not in the sheet for this card)", 0, 9999, held, 1, key=f"{key}_l"))
+    return total
+
+
 def is_admin() -> bool:
     return st.session_state.get("role") == "admin"
 
@@ -682,23 +736,31 @@ def tab_skills(d, name):
 
 def tab_loadout(d, name):
     sk, sp = d["skills"], d["sponsors"]
+    held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, name)}
+    c4, c5, c6, c7 = st.columns(4)
+    skill = c4.selectbox("Skill", sorted(sk["Name"].unique()), key=f"lo_sk_{name}")
+    srar = c5.selectbox("Skill rarity", RARITIES, index=2, key=f"lo_sr_{name}")
+    spon = c6.selectbox("Sponsor", sorted(sp["Name"].unique()), key=f"lo_sp_{name}")
+    sprar = c7.selectbox("Sponsor rarity", RARITIES, index=2, key=f"lo_pr_{name}")
+    sk_uses = uses_inputs("Skill uses", card_row(d, "Skill", skill, srar), held.get(("Skill", skill, srar), 0), f"lo_{name}_sk_{skill}_{srar}")
+    sp_uses = uses_inputs("Sponsor uses", card_row(d, "Sponsor", spon, sprar), held.get(("Sponsor", spon, sprar), 0), f"lo_{name}_sp_{spon}_{sprar}")
     with st.form("log_loadout"):
         c1, c2 = st.columns(2)
         mode = c1.selectbox("Mode", MODES)
         place = c2.text_input("Placement (leave blank to just record the loadout)")
-        c4, c5, c6, c7 = st.columns(4)
-        skill = c4.selectbox("Skill", sorted(sk["Name"].unique()))
-        srar = c5.selectbox("Skill rarity", RARITIES, index=2)
-        spon = c6.selectbox("Sponsor", sorted(sp["Name"].unique()))
-        sprar = c7.selectbox("Sponsor rarity", RARITIES, index=2)
         notes = st.text_input("Notes")
         if st.form_submit_button("Save loadout"):
             if place.strip() and not place.strip().isdigit():
                 st.error("Placement must be a whole number.")
             else:
                 try:
-                    append_row("PLLSTATS_ID", "Loadout Log", [str(dt.date.today()), team_of(d, name), name, mode, skill, srar, spon, sprar, place.strip(), notes])
-                    st.success("Saved.")
+                    append_row("PLLSTATS_ID", "Loadout Log", [str(dt.date.today()), team_of(d, name), name, mode, skill, srar, spon, sprar,
+                                                              place.strip(), notes, sk_uses, sp_uses])
+                    ents = [(t, n, r, u) for t, n, r, u in [("Skill", skill, srar, sk_uses), ("Sponsor", spon, sprar, sp_uses)]
+                            if u > 0 or (t, n, r) in held]
+                    if ents:
+                        save_stash(team_of(d, name), name, ents)
+                    st.success("Saved. Your stash now shows these use counts.")
                 except Exception as e:
                     save_error(e)
     lg = d["log"]
@@ -708,12 +770,73 @@ def tab_loadout(d, name):
         st.dataframe(mine.drop(columns=["Team", "Driver"]).tail(15).iloc[::-1], hide_index=True, width="stretch")
 
 
+def tab_stash(d, name):
+    team = team_of(d, name)
+    st.caption("List every card you own and how many uses you have. A full stack holds the number of uses the sheet lists for that card; "
+               "uses past a full stack become loose uses or another stack.")
+    c1, c2, c3 = st.columns(3)
+    kind = c1.radio("Card type", ["Skill", "Sponsor"], horizontal=True, key=f"st_kind_{name}")
+    df = d["skills"] if kind == "Skill" else d["sponsors"]
+    cname = c2.selectbox("Card", sorted(df["Name"].unique()), key=f"st_card_{name}_{kind}")
+    rars = [r for r in RARITIES if r in set(df[df["Name"] == cname]["Rarity"])] or RARITIES
+    rar = c3.selectbox("Rarity", rars, key=f"st_rar_{name}_{kind}_{cname}")
+    held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, name)}
+    total = uses_inputs("Uses", card_row(d, kind, cname, rar), held.get((kind, cname, rar), 0), f"st_{name}_{kind}_{cname}_{rar}")
+    if st.button("Add or update this card", key=f"st_add_{name}"):
+        try:
+            save_stash(team, name, [(kind, cname, rar, total)])
+            st.toast(f"{cname} {rar}: {total} uses saved")
+            st.rerun()
+        except Exception as e:
+            save_error(e)
+
+    ents = stash_entries(d, name)
+    st.markdown("**Your stash**")
+    if not ents:
+        st.caption("Nothing in your stash yet.")
+    else:
+        rows = []
+        for e in ents:
+            row = card_row(d, e["Type"], e["Name"], e["Rarity"])
+            rows.append({"Type": e["Type"], "Card": e["Name"], "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Uses": e["Uses"],
+                         "Holding": L.uses_text(e["Uses"], L.stack_size(row))})
+        ed = st.data_editor(pd.DataFrame(rows), hide_index=True, width="stretch", key=f"stash_ed_{name}_{len(ents)}",
+                            disabled=["Type", "Card", "Rarity", "Holding"],
+                            column_config={"Uses": st.column_config.NumberColumn(min_value=0, step=1)})
+        st.caption("Change a number in Uses and press Save. Set Uses to 0 to take a card out of the stash.")
+        changed = [(e["Type"], e["Name"], e["Rarity"], int(u)) for e, u in zip(ents, ed["Uses"].fillna(0).astype(int)) if int(u) != e["Uses"]]
+        if changed and st.button("Save stash changes", key=f"stash_save_{name}"):
+            try:
+                save_stash(team, name, changed)
+                st.rerun()
+            except Exception as e:
+                save_error(e)
+
+    st.markdown("**Recommended loadouts from your stash**")
+    mode = st.radio("What do you want from your loadout?", L.MODES, horizontal=True, key=f"st_mode_{name}")
+    st.caption(L.MODE_HELP[mode])
+    lg = d["log"]
+    logv = lg[lg["Team"] == team] if (lg is not None and not lg.empty) else lg
+    stats = {(r["Skill"], r["Skill rarity"], r["Sponsor"], r["Sponsor rarity"]): r["Avg placement"]
+             for r in (L.combos_from_log(logv.to_dict("records")) if logv is not None and not logv.empty else [])}
+    picks, note = L.recommend_loadouts(ents, d["skills"].to_dict("records"), d["sponsors"].to_dict("records"), mode, stats)
+    if picks:
+        show = pd.DataFrame(picks).drop(columns=["_nodata"])
+        show["Skill rarity"] = show["Skill rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
+        show["Sponsor rarity"] = show["Sponsor rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
+        st.dataframe(show, hide_index=True, width="stretch", column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d")})
+    if note:
+        st.caption(note)
+    st.caption("Scores compare only your own cards within the chosen style. Card effect data in the sheet is still being filled in. "
+               "Logged avg placement is lower-is-better and comes from loadouts your team has logged.")
+
+
 def tab_profile(d, mine_drivers, pairs):
     if not mine_drivers:
         st.info("No drivers found for this login.")
         return
     name = st.selectbox("Driver", mine_drivers, key="prof_driver")
-    t1, t2, t3, t4 = st.tabs(["Overview", "Car Planner", "Driver Skills", "Loadout"])
+    t1, t2, t3, t4, t5 = st.tabs(["Overview", "Car Planner", "Driver Skills", "Loadout", "Stash"])
     with t1:
         profile_overview(d, name, pairs)
     with t2:
@@ -722,6 +845,8 @@ def tab_profile(d, mine_drivers, pairs):
         tab_skills(d, name)
     with t4:
         tab_loadout(d, name)
+    with t5:
+        tab_stash(d, name)
 
 
 def tab_ranked(d):
@@ -760,31 +885,50 @@ def tab_standings(d, pairs, admin, role):
         st.dataframe(pairs[cols], hide_index=True, width="stretch", column_config=NUM_CFG)
 
 
-def tab_knowledge(d, role):
+def tab_knowledge(d, role, mine_drivers):
     t1, t2, t3 = st.tabs(["Cards", "Combos", "Prices"])
     with t1:
         tab_cards(d)
     with t2:
-        tab_combos(d, role)
+        tab_combos(d, role, mine_drivers)
     with t3:
         tab_prices(d)
 
 
-def tab_combos(d, role):
-    st.markdown("**Skill + sponsor results logged by drivers**")
-    cols = ["Skill", "Skill rarity", "Sponsor", "Sponsor rarity", "Runs", "Avg placement", "Best", "Worst"]
+def tab_combos(d, role, mine_drivers):
+    import streamlit.components.v1 as components
+    import combo_visual
+
+    st.caption("Parts on the left feed the combos on the right. Click a part or a combo to follow its links, and use − and + to try levels.")
+    opts = ["All parts at 5"] + list(mine_drivers)
+    pick = st.selectbox("Start from", opts, key="cv_driver")
+    car = car_parts(d)
+    levels = (car_levels(d, pick) if pick != opts[0] else None) or {p: 5 for p in car}
+    assign = d.get("assign") or {}
+    combos, used = [], []
+    for c in d["costs"]["combos"]:
+        req = L.resolve_parts(c["requires"], car)
+        if req:
+            combos.append({"n": c["name"], "b": str(c["boosts"]), "p": req, "cats": L.combo_categories(c["name"], req, assign) or "E"})
+            used += [p for p in req if p not in used]
+    order = {"E": 0, "H": 1, "A": 2, "R": 3, "P": 4}
+    used.sort(key=lambda p: (order.get(L.PART_CAT.get(p, "P"), 4), car.index(p)))
+    parts = [{"n": p, "c": L.PART_CAT.get(p, "P"), "top": 20 if L.part_group(p) == "Main" else 10} for p in used]
+    if not combos:
+        st.info("No car combos found in the sheet yet.")
+    else:
+        t = THEMES.get(role, THEMES["admin"])
+        components.html(combo_visual.build_html(parts, combos, levels, t), height=max(560, 42 * len(parts) + 190), scrolling=True)
+        st.caption("E = Engine, H = Handling, A = Aero, R = Reliability. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
+                   "Which category a combo improves comes from the Combo Assignments tab.")
     lg = d["log"]
-    res = []
-    if lg is not None and not lg.empty:
-        view = lg if role == "admin" else lg[lg["Team"] == role]
-        res = L.combos_from_log(view.to_dict("records"))
-    mn = st.slider("Minimum runs", 1, 10, 1)
-    st.dataframe(pd.DataFrame([r for r in res if r["Runs"] >= mn], columns=cols), hide_index=True, width="stretch")
-    st.caption("Lower average placement is better. Small run counts are not reliable."
-               + ("" if res else " No results logged yet: log a loadout with a placement in your Profile and this fills in."))
-    st.markdown("**Car combos**")
-    st.dataframe(pd.DataFrame(d["costs"]["combos"], columns=["name", "boosts", "requires"]).rename(columns={"name": "Combo", "boosts": "Boost", "requires": "Needs"}),
-                 hide_index=True, width="stretch")
+    view = (lg if role == "admin" else lg[lg["Team"] == role]) if (lg is not None and not lg.empty) else None
+    res = L.combos_from_log(view.to_dict("records")) if view is not None else []
+    with st.expander("Logged loadout results"):
+        cols = ["Skill", "Skill rarity", "Sponsor", "Sponsor rarity", "Runs", "Avg placement", "Best", "Worst"]
+        mn = st.slider("Minimum runs", 1, 10, 1)
+        st.dataframe(pd.DataFrame([r for r in res if r["Runs"] >= mn], columns=cols), hide_index=True, width="stretch")
+        st.caption("Lower average placement is better. Small run counts are not reliable.")
 
 
 def tab_cards(d):
@@ -828,6 +972,71 @@ def tab_prices(d):
         st.dataframe(pd.DataFrame({"Main level": list(c["dev_points"]), "Point cost": list(c["dev_points"].values())}), hide_index=True, width="stretch")
 
 
+ASSISTANT_TOOLS = [
+    {"name": "driver_overview", "description": "Driver stats, level, car part levels, combo strengths and how many stash cards they hold. Use before advising on a driver.",
+     "input_schema": {"type": "object", "properties": {"driver": {"type": "string"}}, "required": ["driver"]}},
+    {"name": "price_plan", "description": "Exact coin cost, dev points and ordered upgrade path to take a driver's car from its current levels to target levels. "
+     "Always use this for costs; never add prices up yourself.",
+     "input_schema": {"type": "object", "properties": {"driver": {"type": "string"},
+                                                       "targets": {"type": "object", "description": "part name -> target level (subs max 10, Main parts max 20)",
+                                                                   "additionalProperties": {"type": "integer"}}}, "required": ["driver", "targets"]}},
+    {"name": "recommend_loadouts", "description": "Best skill + sponsor loadouts from the cards in the driver's stash for a style.",
+     "input_schema": {"type": "object", "properties": {"driver": {"type": "string"}, "mode": {"type": "string", "enum": L.MODES}}, "required": ["driver", "mode"]}},
+]
+
+
+def run_assistant_tool(d, scope, name, args):
+    """Runs one assistant tool. Only drivers in scope are visible. Returns a JSON-able dict."""
+    drv = str(args.get("driver", ""))
+    if drv not in scope:
+        return {"error": f"No access to driver '{drv}'. Allowed: {', '.join(scope)}"}
+    cur = car_levels(d, drv)
+    if name == "driver_overview":
+        stats, level = driver_stats(d, drv)
+        combos = ([{"combo": c["name"], "status": c["status"], "strength_pct": c["strength"], "parts": c["parts"], "lowest_part_level": c["lowest"]}
+                   for c in L.combo_status(cur, d["costs"]["combos"])] if cur else [])
+        return {"driver": drv, "team": team_of(d, drv), "stats": stats or "unknown", "level": level or "unknown",
+                "car_levels": cur or "no car data on file", "combos": combos, "stash_cards": len(stash_entries(d, drv))}
+    if name == "price_plan":
+        if not cur:
+            return {"error": "No car data on file for this driver."}
+        tgt, bad = dict(cur), []
+        for p, v in (args.get("targets") or {}).items():
+            top = 20 if L.part_group(p) == "Main" else 10
+            if p not in cur:
+                bad.append(f"unknown part {p}")
+            elif not 0 <= int(v) <= top:
+                bad.append(f"{p} must be 0-{top}")
+            else:
+                tgt[p] = int(v)
+        if bad:
+            return {"error": "; ".join(bad)}
+        by, total, pts = L.plan_cost(d["costs"], cur, tgt)
+        steps, _, _, dev_after = L.upgrade_path(d["costs"], cur, tgt, d["costs"]["combos"])
+        return {"total_coins": total, "by_group": by, "new_dev_points": pts, "dev_points_after": dev_after, "dev_cap": L.DEV_CAP,
+                "path": [{k: s_[k] for k in ("Step", "Part", "From", "To", "Coins", "Combo effect")} for s_ in steps]}
+    if name == "recommend_loadouts":
+        picks, note = L.recommend_loadouts(stash_entries(d, drv), d["skills"].to_dict("records"), d["sponsors"].to_dict("records"), str(args.get("mode")))
+        return {"loadouts": [{k: v for k, v in p.items() if not k.startswith("_")} for p in picks], "note": note}
+    return {"error": f"unknown tool {name}"}
+
+
+def assistant_system(d, scope_drivers, scope_label, pairs_text):
+    ovr = d["ovr"][d["ovr"]["Driver"].isin(scope_drivers)]
+    combos = [{"combo": c["name"], "needs": c["requires"], "boost": c["boosts"],
+               "improves": L.combo_categories(c["name"], [], d.get("assign"))} for c in d["costs"]["combos"]]
+    return (
+        "You are the race-league assistant for the game Pit Lane Legends. Lower placement and composite are better. "
+        "Data covers only a few days, so say when a conclusion rests on small samples. Never invent stats, prices or card values; "
+        "if something is blank, say it is unknown. For ANY coin cost or upgrade order, call price_plan; for loadouts call recommend_loadouts; "
+        "for a driver's current state call driver_overview. Do not do price arithmetic yourself. "
+        "Rules: car parts level 1-10 for subs, Main parts (Engine, Handling, Aerodynamics, Reliability) go to 20; levels above 10 cost dev points "
+        f"(shared, cap {L.DEV_CAP} per car). A combo needs all its parts at 5+ and its bonus is lowest part level x 10%. "
+        "Each driver stat runs 1-10 and each stat point is one level. Ferrari and Carbon car/driver data is not public, so it is blank. "
+        f"You are talking to: {scope_label}. Drivers you can look up: {', '.join(scope_drivers)}.\n\nRANKINGS:\n{ovr.to_csv(index=False)}"
+        f"\n\nCOMBOS:\n{pd.DataFrame(combos).to_csv(index=False)}\n\nPAIRS:\n{pairs_text}")
+
+
 def tab_assistant(d, scope_drivers, scope_label, pairs_text):
     key = st.secrets.get("anthropic", {}).get("api_key", "")
     if not key:
@@ -837,32 +1046,39 @@ def tab_assistant(d, scope_drivers, scope_label, pairs_text):
 
     api = anthropic.Anthropic(api_key=key)
     model = st.secrets["anthropic"].get("model", "claude-sonnet-5-5")
-    ovr = d["ovr"][d["ovr"]["Driver"].isin(scope_drivers)]
-    stats = d["drivers"][d["drivers"]["Driver"].isin(scope_drivers)]
-    car = d["car"][d["car"]["Driver"].isin(scope_drivers)]
-    combos = pd.DataFrame(d["costs"]["combos"])
-    system = (
-        "You are the race-league assistant for the game Pit Lane Legends. Lower placement and composite are better. "
-        "Data covers only a few days, so say when a conclusion rests on small samples. Never invent stats, prices or card values; "
-        "if something is blank, say it is unknown. Car part levels cost coins as given in the price table. Combos need all listed parts at 5+. "
-        f"You are talking to: {scope_label}. Use only the data below.\n\nRANKINGS:\n{ovr.to_csv(index=False)}\n\nDRIVER STATS:\n{stats.to_csv(index=False)}"
-        f"\n\nCAR LEVELS:\n{car.to_csv(index=False)}\n\nCAR COMBOS:\n{combos.to_csv(index=False)}\n\nPRICES (level: Main/Pit, Sub, Dev):\n"
-        f"{pd.DataFrame(d['costs']['level']).T.to_csv()}\n\nPAIRS:\n{pairs_text}"
-    )
+    system = assistant_system(d, scope_drivers, scope_label, pairs_text)
+    focus = st.selectbox("Talking about", scope_drivers, key="as_driver")
     hist = st.session_state.setdefault("chat", [])
+    quick = ["What should I upgrade next?", "Which combos are closest to unlocking?", "Best loadout from my stash for a safe run?", "Plan the cheapest path to unlock every combo"]
+    cols = st.columns(len(quick))
+    asked = next((q for c, q in zip(cols, quick) if c.button(q, key=f"as_q_{q}")), None)
     for m in hist:
         st.chat_message(m["role"]).write(m["content"])
-    q = st.chat_input("Ask about builds, combos, prices, pairs...")
+    q = st.chat_input("Ask about builds, combos, prices, loadouts...") or asked
     if q:
         if len(hist) >= 40:
             st.warning("Chat is long; press Clear chat.")
             return
         hist.append({"role": "user", "content": q})
         st.chat_message("user").write(q)
-        resp = api.messages.create(model=model, max_tokens=900, system=system, messages=hist)
-        a = resp.content[0].text
-        hist.append({"role": "assistant", "content": a})
-        st.chat_message("assistant").write(a)
+        msgs = [{"role": m["role"], "content": m["content"]} for m in hist[:-1]] + [{"role": "user", "content": f"[Driver in focus: {focus}] {q}"}]
+        answer = ""
+        try:
+            for _ in range(6):
+                resp = api.messages.create(model=model, max_tokens=1200, system=system, tools=ASSISTANT_TOOLS, messages=msgs)
+                if resp.stop_reason != "tool_use":
+                    answer = "".join(b.text for b in resp.content if b.type == "text")
+                    break
+                msgs.append({"role": "assistant", "content": resp.content})
+                results = [{"type": "tool_result", "tool_use_id": b.id,
+                            "content": json.dumps(run_assistant_tool(d, scope_drivers, b.name, b.input), default=str)}
+                           for b in resp.content if b.type == "tool_use"]
+                msgs.append({"role": "user", "content": results})
+            answer = answer or "I could not finish that. Try a narrower question."
+        except Exception as e:
+            answer = f"The assistant hit an error: {e}" if is_admin() else "The assistant is unavailable right now."
+        hist.append({"role": "assistant", "content": answer})
+        st.chat_message("assistant").write(answer)
     if hist and st.button("Clear chat"):
         st.session_state["chat"] = []
         st.rerun()
@@ -897,14 +1113,17 @@ def main():
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
               "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Assistant": "🤖 Assistant"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
+    drivers_assistant = str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "")).lower() in ("1", "true", "yes")
     if admin:
         names += ["Teams", "Synergy", "Assistant"]
+    elif drivers_assistant:
+        names += ["Assistant"]
     tabs = dict(zip(names, st.tabs([labels[n] for n in names])))
 
     with tabs["Profile"]:
         tab_profile(d, mine_drivers, pairs)
     with tabs["Knowledge"]:
-        tab_knowledge(d, role)
+        tab_knowledge(d, role, mine_drivers)
     with tabs["Ranked"]:
         tab_ranked(d)
     with tabs["Standings"]:
@@ -917,6 +1136,9 @@ def main():
         with tabs["Assistant"]:
             pairs_text = pairs.to_csv(index=False) if not pairs.empty else ""
             tab_assistant(d, mine_drivers, "admin (all teams)", pairs_text)
+    elif drivers_assistant:
+        with tabs["Assistant"]:
+            tab_assistant(d, mine_drivers, f"a driver on team {role}", pairs[pairs["Team"] == role].to_csv(index=False) if not pairs.empty else "")
 
 
 main()

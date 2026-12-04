@@ -1,0 +1,153 @@
+"""Interactive part -> combo map rendered as one self-contained HTML page (no Streamlit imports, so it can be tested)."""
+from __future__ import annotations
+
+import json
+
+TEMPLATE = r"""
+<div id="root"></div>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:__TEXT__}
+  #wrap{position:relative;display:grid;grid-template-columns:minmax(210px,1fr) 70px minmax(230px,1.1fr);gap:0;padding:4px 2px}
+  svg{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+  .col{display:flex;flex-direction:column;gap:6px;z-index:1}
+  .hd{font-size:11px;letter-spacing:.07em;text-transform:uppercase;opacity:.65;margin:0 0 2px}
+  .part{display:flex;align-items:center;gap:6px;background:__CARD__;border:1px solid __BORDER__;border-radius:10px;padding:5px 8px;cursor:pointer;transition:opacity .15s,border-color .15s}
+  .part .cat{font-size:10px;font-weight:700;border-radius:5px;padding:1px 5px;background:__BORDER__}
+  .part .nm{flex:1;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .part .lv{font-weight:800;font-size:14px;min-width:26px;text-align:center}
+  .part button{width:22px;height:22px;border-radius:6px;border:1px solid __BORDER__;background:transparent;color:inherit;cursor:pointer;font-size:14px;line-height:1;padding:0}
+  .part button:hover{background:__BORDER__}
+  .combo{background:__CARD__;border:1px solid __BORDER__;border-radius:12px;padding:8px 10px;cursor:pointer;transition:opacity .15s,border-color .15s}
+  .combo .top{display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:700}
+  .pill{font-size:10px;color:#fff;border-radius:999px;padding:2px 8px}
+  .bar{height:6px;border-radius:4px;background:__BORDER__;margin:6px 0 2px;overflow:hidden}
+  .bar div{height:100%;transition:width .25s}
+  .sub{font-size:11px;opacity:.75}
+  .dim{opacity:.25}
+  .sel{border-color:__ACCENT__ !important;box-shadow:0 0 0 1px __ACCENT__}
+  #detail{margin-top:10px;background:__CARD__;border:1px solid __BORDER__;border-radius:12px;padding:10px 12px;font-size:13px;min-height:74px}
+  #detail b{font-size:14px}
+  #bar2{display:flex;gap:8px;align-items:center;margin-bottom:8px;font-size:12px;opacity:.9;flex-wrap:wrap}
+  #bar2 button{border:1px solid __BORDER__;background:transparent;color:inherit;border-radius:8px;padding:3px 10px;cursor:pointer}
+</style>
+<script>
+const DATA = __DATA__;
+const LV0 = Object.assign({}, DATA.levels);
+let lv = Object.assign({}, DATA.levels);
+let sel = null;   // {kind:'part'|'combo', id:string}
+const CAT = {E:'Engine',H:'Handling',A:'Aero',R:'Reliability',P:'Pit'};
+const col = v => v >= 10 ? '#2E9E5B' : v >= 5 ? '#E0A100' : '#C0392B';
+function comboState(c){
+  const low = Math.min(...c.p.map(n => lv[n] || 0));
+  const strength = low >= 5 ? Math.min(100, low * 10) : 0;
+  const status = low >= 10 ? 'FULL' : low >= 5 ? 'ACTIVE' : 'LOCKED';
+  return {low, strength, status};
+}
+function build(){
+  const root = document.getElementById('root');
+  const partRows = DATA.parts.map(p => `
+    <div class="part" data-part="${p.n}">
+      <span class="cat">${p.c}</span><span class="nm" title="${CAT[p.c]||''}">${p.n}</span>
+      <button data-d="-1" title="Lower">−</button><span class="lv"></span><button data-d="1" title="Raise">+</button>
+    </div>`).join('');
+  const comboRows = DATA.combos.map(c => `
+    <div class="combo" data-combo="${c.n}">
+      <div class="top"><span>${c.n}</span><span class="pill"></span></div>
+      <div class="bar"><div></div></div>
+      <div class="sub"></div>
+    </div>`).join('');
+  root.innerHTML = `
+    <div id="bar2"><span>Click a part or combo to follow its links. Use − and + to try levels.</span><button id="reset">Reset levels</button></div>
+    <div id="wrap">
+      <svg id="lines"></svg>
+      <div class="col" id="pcol"><div class="hd">Parts</div>${partRows}</div>
+      <div></div>
+      <div class="col" id="ccol"><div class="hd">Combos</div>${comboRows}</div>
+    </div>
+    <div id="detail">Pick a combo to see what it needs.</div>`;
+  root.querySelectorAll('.part').forEach(el => {
+    el.addEventListener('click', e => {
+      const b = e.target.closest('button');
+      const n = el.dataset.part, p = DATA.parts.find(x => x.n === n);
+      if (b){ lv[n] = Math.max(0, Math.min(p.top, (lv[n]||0) + Number(b.dataset.d))); render(); return; }
+      sel = (sel && sel.kind === 'part' && sel.id === n) ? null : {kind:'part', id:n}; render();
+    });
+  });
+  root.querySelectorAll('.combo').forEach(el => el.addEventListener('click', () => {
+    const n = el.dataset.combo;
+    sel = (sel && sel.kind === 'combo' && sel.id === n) ? null : {kind:'combo', id:n}; render();
+  }));
+  document.getElementById('reset').addEventListener('click', () => { lv = Object.assign({}, LV0); render(); });
+  window.addEventListener('resize', drawLines);
+}
+function related(){
+  if (!sel) return {parts:null, combos:null};
+  if (sel.kind === 'combo'){ const c = DATA.combos.find(x => x.n === sel.id); return {parts:new Set(c.p), combos:new Set([c.n])}; }
+  const cs = DATA.combos.filter(c => c.p.includes(sel.id));
+  return {parts:new Set([sel.id].concat(...cs.map(c => c.p))), combos:new Set(cs.map(c => c.n))};
+}
+function render(){
+  const rel = related();
+  document.querySelectorAll('.part').forEach(el => {
+    const n = el.dataset.part, v = lv[n] || 0;
+    el.querySelector('.lv').textContent = v; el.querySelector('.lv').style.color = col(v);
+    el.classList.toggle('dim', !!rel.parts && !rel.parts.has(n));
+    el.classList.toggle('sel', !!sel && sel.kind === 'part' && sel.id === n);
+  });
+  document.querySelectorAll('.combo').forEach(el => {
+    const c = DATA.combos.find(x => x.n === el.dataset.combo), s = comboState(c), k = s.status === 'FULL' ? '#2E9E5B' : s.status === 'ACTIVE' ? '#E0A100' : '#C0392B';
+    const pill = el.querySelector('.pill'); pill.textContent = s.status; pill.style.background = k;
+    const bar = el.querySelector('.bar div'); bar.style.width = s.strength + '%'; bar.style.background = k;
+    el.querySelector('.sub').textContent = `${s.strength}% · improves ${c.cats.split('').map(x => CAT[x]).join(' + ')}`;
+    el.classList.toggle('dim', !!rel.combos && !rel.combos.has(c.n));
+    el.classList.toggle('sel', !!sel && sel.kind === 'combo' && sel.id === c.n);
+  });
+  detail(); drawLines();
+}
+function detail(){
+  const d = document.getElementById('detail');
+  if (!sel){ d.innerHTML = 'Pick a combo to see what it needs, or a part to see which combos it feeds.'; return; }
+  if (sel.kind === 'combo'){
+    const c = DATA.combos.find(x => x.n === sel.id), s = comboState(c);
+    const tgt = s.low < 5 ? 5 : Math.min(10, s.low + 1);
+    const need = c.p.filter(n => (lv[n]||0) < tgt).map(n => `${n} ${lv[n]||0}→${tgt}`);
+    d.innerHTML = `<b>${c.n}</b> — ${s.strength}% of full bonus<br>${c.b}<br>` +
+      `<span class="sub">Base: each part also improves its own category (${c.p.map(n => `${n} = ${CAT[DATA.parts.find(x => x.n === n).c]}`).join(', ')}).</span><br>` +
+      (s.low >= 10 ? 'Every part is at 10: full bonus.' : `Next: ${need.join(', ')} → ${tgt === 5 ? 'unlocks at 50%' : (tgt * 10) + '%'}`);
+  } else {
+    const p = DATA.parts.find(x => x.n === sel.id), cs = DATA.combos.filter(c => c.p.includes(p.n));
+    d.innerHTML = `<b>${p.n}</b> (${CAT[p.c]}) at level ${lv[p.n]||0}<br>` +
+      (cs.length ? 'Feeds: ' + cs.map(c => `${c.n} (${comboState(c).strength}%)`).join(', ') : 'Not part of any combo.');
+  }
+}
+function drawLines(){
+  const svg = document.getElementById('lines'), wrap = document.getElementById('wrap');
+  if (!svg || !wrap) return;
+  const w = wrap.getBoundingClientRect(); svg.setAttribute('viewBox', `0 0 ${w.width} ${w.height}`);
+  const rel = related(); let out = '';
+  DATA.combos.forEach(c => {
+    const ce = document.querySelector(`.combo[data-combo="${c.n}"]`).getBoundingClientRect(), s = comboState(c);
+    const k = s.status === 'FULL' ? '#2E9E5B' : s.status === 'ACTIVE' ? '#E0A100' : '#C0392B';
+    c.p.forEach(n => {
+      const pe = document.querySelector(`.part[data-part="${n}"]`).getBoundingClientRect();
+      const x1 = pe.right - w.left, y1 = pe.top + pe.height/2 - w.top, x2 = ce.left - w.left, y2 = ce.top + ce.height/2 - w.top, mx = (x1 + x2) / 2;
+      const on = !rel.combos || (rel.combos.has(c.n) && rel.parts.has(n));
+      out += `<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" fill="none" stroke="${k}" stroke-width="${on ? 2.4 : 1}" opacity="${on ? 0.95 : 0.12}"/>`;
+    });
+  });
+  svg.innerHTML = out;
+}
+build(); render();
+setTimeout(drawLines, 60);
+</script>
+"""
+
+
+def build_html(parts, combos, levels, theme):
+    """parts = [{'n','c','top'}], combos = [{'n','b','p':[part names],'cats':'ER'}], levels = {part: level}."""
+    data = {"parts": parts, "combos": combos, "levels": {p["n"]: int(levels.get(p["n"], 0)) for p in parts}}
+    html = TEMPLATE
+    for k, v in {"__TEXT__": theme["text"], "__CARD__": theme["card"], "__BORDER__": theme["border"], "__ACCENT__": theme["accent"]}.items():
+        html = html.replace(k, v)
+    return html.replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
