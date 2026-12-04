@@ -703,3 +703,112 @@ def chart_fills(existing: dict | None, card: dict) -> dict:
     """Effect cells to write on the card chart. Only blank cells are filled; existing values are never changed."""
     have = existing or {}
     return {k: v for k, v in card["effects"].items() if str(have.get(k, "")).strip() == ""}
+
+
+# ---------------------------------------------------------------- loadout edits and combo insights
+def loadout_change_kind(old: dict, new: dict) -> str:
+    """Decide whether saving an edited loadout updates the existing log entry or adds another one.
+    Same four cards and same mode = the same loadout, so only uses (and notes) change -> 'update'.
+    A new placement on an entry that already has a different placement is a new run -> 'new'.
+    Different cards or mode = a different loadout -> 'new'."""
+    same_cards = all(str(old.get(k, "")).strip().lower() == str(new.get(k, "")).strip().lower()
+                     for k in ("Skill", "Skill rarity", "Sponsor", "Sponsor rarity", "Mode"))
+    if not same_cards:
+        return "new"
+    po, pn = str(old.get("Placement", "")).strip(), str(new.get("Placement", "")).strip()
+    if po and pn and po != pn:
+        return "new"
+    return "update"
+
+
+def effects_text(row: dict, kind: str) -> str:
+    """Known effect values of a card as one line; '*' multipliers that hurt are marked as drawbacks."""
+    cols = SKILL_EFFECTS if kind == "Skill" else SPONSOR_FIELDS
+    bits = []
+    for c in cols:
+        v = str(row.get(c, "")).strip()
+        if not v:
+            continue
+        p = parse_effect(v) if kind == "Skill" else None
+        bad = bool(p and p[0] == "mult" and c not in HELPFUL_MULT)
+        bits.append(f"{c} {v}" + (" (drawback)" if bad else ""))
+    return ", ".join(bits) if bits else "no effect values in the sheet yet"
+
+
+def _ranks(vals):
+    order = sorted(range(len(vals)), key=lambda i: vals[i])
+    r = [0.0] * len(vals)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and vals[order[j + 1]] == vals[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            r[order[k]] = (i + j) / 2 + 1
+        i = j + 1
+    return r
+
+
+def spearman(xs, ys):
+    if len(xs) < 3 or len(set(xs)) < 2 or len(set(ys)) < 2:
+        return None
+    rx, ry = _ranks(xs), _ranks(ys)
+    mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
+    sx = sum((a - mx) ** 2 for a in rx) ** 0.5
+    sy = sum((b - my) ** 2 for b in ry) ** 0.5
+    return sum((a - mx) * (b - my) for a, b in zip(rx, ry)) / (sx * sy) if sx and sy else None
+
+
+def combo_table(costs, combos, driver_levels: dict, assign: dict | None = None):
+    """One row per combo: what it improves, what it costs to unlock and to max, and how the league runs it.
+    driver_levels = {driver: {part: level}} for drivers that have car data."""
+    rows = []
+    for c in combos:
+        parts = resolve_parts(c["requires"], sorted({p for lv in driver_levels.values() for p in lv}) or list(PART_CAT))
+        if not parts:
+            continue
+        unlock = sum(coin_cost(costs, part_group(p), 0, 5) for p in parts)
+        full = sum(coin_cost(costs, part_group(p), 0, 10) for p in parts)
+        strengths, bottleneck = [], {}
+        for drv, lv in driver_levels.items():
+            if not all(p in lv for p in parts):
+                continue
+            low = min(lv[p] for p in parts)
+            strengths.append((drv, 0 if low < 5 else min(100, low * 10)))
+            if low < 10:
+                for p in parts:
+                    if lv[p] == low:
+                        bottleneck[p] = bottleneck.get(p, 0) + 1
+        n = len(strengths)
+        rows.append({"Combo": c["name"], "Improves": combo_categories(c["name"], parts, assign), "Parts": " + ".join(parts),
+                     "Cost to unlock (all to 5)": unlock, "Cost to max (all to 10)": full,
+                     "Drivers active": sum(1 for _, s in strengths if s > 0), "Drivers full": sum(1 for _, s in strengths if s >= 100),
+                     "Avg strength %": round(sum(s for _, s in strengths) / n) if n else None, "Drivers counted": n,
+                     "Usual bottleneck": max(bottleneck, key=bottleneck.get) if bottleneck else "",
+                     "Boost": str(c.get("boosts", ""))})
+    return rows
+
+
+def part_leverage(costs, combos, parts_known: list[str], assign: dict | None = None):
+    """Which parts feed the most combos, and what a part costs to take to 10. Best value first."""
+    fed: dict = {}
+    for c in combos:
+        for p in resolve_parts(c["requires"], parts_known or list(PART_CAT)):
+            fed.setdefault(p, []).append(c["name"])
+    rows = []
+    for p, names in fed.items():
+        cost = coin_cost(costs, part_group(p), 0, 10)
+        rows.append({"Part": p, "Category": CATEGORY.get(PART_CAT.get(p, ""), ""), "Combos fed": len(names), "Feeds": ", ".join(names),
+                     "Cost to 10": cost, "Cost per combo": round(cost / len(names))})
+    return sorted(rows, key=lambda r: (-r["Combos fed"], r["Cost per combo"]))
+
+
+def combo_vs_composite(driver_levels: dict, composites: dict, combos):
+    """Rank correlation between how many combos a car has active and the driver's composite (lower is better).
+    Negative = more combos go with better results. Returns (n drivers, correlation) or (n, None)."""
+    xs, ys = [], []
+    for drv, lv in driver_levels.items():
+        if drv in composites and lv:
+            xs.append(sum(1 for c in combo_status(lv, combos) if c["strength"] > 0))
+            ys.append(composites[drv])
+    return len(xs), spearman(xs, ys)

@@ -61,3 +61,9 @@ PLLTrack: **Synergy** and **Teams** tabs, and a Known synergy column on Pairs.
 
 ## Paused (built, hidden)
 Assistant tab, card screenshot scanning, and auto car and driver builds. The code is in the repo behind one switch. To bring them back, add `AI_FEATURES = "true"` under `[app]` in the Streamlit secrets, and an Anthropic key under `[anthropic]`. 
+
+
+## v1.1 changes
+- Loadout edit rule (pll_logic.loadout_change_kind): same four cards and same mode = update the log row in place; different cards, mode, or a different placement on an entry that already has one = new row. The row is checked to belong to the driver before overwriting.
+- Combos tab is car combos only; the logged skill/sponsor results moved to the Loadout tab.
+- Combo insights (scoreboard, best-value parts, combo vs composite rank correlation) are computed from the Car and OVR tabs; the correlation needs 5 drivers with data.

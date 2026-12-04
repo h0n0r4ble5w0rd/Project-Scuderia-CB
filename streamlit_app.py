@@ -259,6 +259,8 @@ def load():
     ranked = to_df(stats.worksheet("Ranked").get_values("A1:V60"))
     ranked = ranked[ranked["Map"].astype(str).str.strip() != ""]
     log = to_df(stats.worksheet("Loadout Log").get_values("A1:L2000"))
+    if not log.empty:
+        log["_row"] = range(2, len(log) + 2)  # sheet row, so an edited loadout can be updated in place
     log = log[log["Driver"].astype(str).str.strip() != ""] if not log.empty else log
     try:
         stash = to_df(stats.worksheet("Stash").get_values("A1:G3000"))
@@ -859,40 +861,127 @@ def tab_skills(d, name):
             save_error(e)
 
 
+NEW_LOADOUT = 0
+
+
+def update_loadout_row(row, values, driver):
+    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Loadout Log")
+    who = ws.get_values(f"C{row}")
+    if not who or not who[0] or who[0][0] != driver:
+        raise RuntimeError("That log row has moved. Reload the page and try again.")
+    ws.batch_update([{"range": f"A{row}:L{row}", "values": [values]}], value_input_option="USER_ENTERED")
+    load.clear()
+
+
+def loadout_label(r):
+    pl = f" · P{r['Placement']}" if str(r.get("Placement", "")).strip() else ""
+    return f"{r['Date']} · {r['Skill']} {r['Skill rarity']} + {r['Sponsor']} {r['Sponsor rarity']} · {r['Mode']}{pl}"
+
+
+def load_pick(name, pick):
+    """Callback for the Stash tab: open a recommended loadout as a new entry in the Loadout tab."""
+    n = st.session_state.get(f"lo_pf_n_{name}", 0) + 1
+    st.session_state[f"lo_pf_n_{name}"] = n
+    st.session_state[f"lo_pf_{name}"] = {"Skill": pick["Skill"], "Skill rarity": pick["Skill rarity"], "Sponsor": pick["Sponsor"],
+                                         "Sponsor rarity": pick["Sponsor rarity"], "n": n}
+    st.session_state[f"lo_force_{name}"] = NEW_LOADOUT
+    st.toast("Loaded into your Loadout tab")
+
+
 def tab_loadout(d, name):
     sk, sp = d["skills"], d["sponsors"]
     held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, name)}
-    c4, c5, c6, c7 = st.columns(4)
-    skill = c4.selectbox("Skill", sorted(sk["Name"].unique()), key=f"lo_sk_{name}")
-    srar = c5.selectbox("Skill rarity", RARITIES, index=2, key=f"lo_sr_{name}")
-    spon = c6.selectbox("Sponsor", sorted(sp["Name"].unique()), key=f"lo_sp_{name}")
-    sprar = c7.selectbox("Sponsor rarity", RARITIES, index=2, key=f"lo_pr_{name}")
-    sk_uses = uses_inputs("Skill uses", card_row(d, "Skill", skill, srar), held.get(("Skill", skill, srar), 0), f"lo_{name}_sk_{skill}_{srar}")
-    sp_uses = uses_inputs("Sponsor uses", card_row(d, "Sponsor", spon, sprar), held.get(("Sponsor", spon, sprar), 0), f"lo_{name}_sp_{spon}_{sprar}")
-    with st.form("log_loadout"):
-        c1, c2 = st.columns(2)
-        mode = c1.selectbox("Mode", MODES)
-        place = c2.text_input("Placement (leave blank to just record the loadout)")
-        notes = st.text_input("Notes")
-        if st.form_submit_button("Save loadout"):
-            if place.strip() and not place.strip().isdigit():
-                st.error("Placement must be a whole number.")
-            else:
-                try:
-                    append_row("PLLSTATS_ID", "Loadout Log", [str(dt.date.today()), team_of(d, name), name, mode, skill, srar, spon, sprar,
-                                                              place.strip(), notes, sk_uses, sp_uses])
-                    ents = [(t, n, r, u) for t, n, r, u in [("Skill", skill, srar, sk_uses), ("Sponsor", spon, sprar, sp_uses)]
-                            if u > 0 or (t, n, r) in held]
-                    if ents:
-                        save_stash(team_of(d, name), name, ents)
-                    st.success("Saved. Your stash now shows these use counts.")
-                except Exception as e:
-                    save_error(e)
     lg = d["log"]
-    mine = lg[lg["Driver"] == name] if not lg.empty else lg
-    if mine is not None and not mine.empty:
-        st.markdown("**This driver's loadout history**")
-        st.dataframe(mine.drop(columns=["Team", "Driver"]).tail(15).iloc[::-1], hide_index=True, width="stretch")
+    mine = lg[lg["Driver"] == name].sort_values("_row", ascending=False) if not lg.empty else lg
+    recs = mine.head(8).to_dict("records") if not mine.empty else []
+    byrow = {int(r["_row"]): r for r in recs}
+    opts = list(byrow) + [NEW_LOADOUT]
+    force = st.session_state.pop(f"lo_force_{name}", None)
+    if force is not None:
+        st.session_state[f"lo_sel_{name}"] = force if force in opts else opts[0]
+    sel = st.selectbox("Loadout to edit", opts, key=f"lo_sel_{name}",
+                       format_func=lambda v: "Start a new loadout" if v == NEW_LOADOUT else ("Current: " if v == opts[0] else "") + loadout_label(byrow[v]))
+    cur = byrow.get(sel)
+    if sel != NEW_LOADOUT:
+        st.session_state.pop(f"lo_pf_{name}", None)
+    pf = st.session_state.get(f"lo_pf_{name}") if sel == NEW_LOADOUT else None
+    base = cur or pf or {}
+    sid = str(sel) if cur else f"new{(pf or {}).get('n', 0)}"
+
+    def picker(col, kind, df, label, dname, drar, key):
+        owned = sorted({n for (t, n, r) in held if t == kind})
+        names = owned + [n for n in sorted(df["Name"].unique()) if n and n not in owned]
+        n = col.selectbox(label, names, index=names.index(dname) if dname in names else 0, key=f"{key}_{name}_{sid}",
+                          format_func=lambda x: ("★ " if x in owned else "") + x)
+        rars = [r for r in RARITIES if r in set(df[df["Name"] == n]["Rarity"])] or RARITIES
+        mine_r = sorted((r for (t, nn, r) in held if t == kind and nn == n), key=L.rarity_index, reverse=True)
+        default = drar if (n == dname and drar in rars) else (mine_r[0] if mine_r and mine_r[0] in rars else ("Gold" if "Gold" in rars else rars[0]))
+        r = col.selectbox(f"{label} rarity", rars, index=rars.index(default), key=f"{key}r_{name}_{sid}_{n}",
+                          format_func=lambda x: f"{RARITY_ICON.get(x, '')} {x}" + (f" · {held[(kind, n, x)]} uses" if (kind, n, x) in held else ""))
+        return n, r
+
+    c4, c5 = st.columns(2)
+    skill, srar = picker(c4, "Skill", sk, "Skill", base.get("Skill"), base.get("Skill rarity"), "lo_sk")
+    spon, sprar = picker(c5, "Sponsor", sp, "Sponsor", base.get("Sponsor"), base.get("Sponsor rarity"), "lo_sp")
+    skrow, sprow = card_row(d, "Skill", skill, srar), card_row(d, "Sponsor", spon, sprar)
+    st.caption(f"**{skill} {srar}:** {L.effects_text(skrow, 'Skill')}  \n**{spon} {sprar}:** {L.effects_text(sprow, 'Sponsor')}")
+
+    def start_uses(kind, nm, rar, colname):
+        if cur and nm == cur.get(kind) and rar == cur.get(f"{kind} rarity") and str(cur.get(colname, "")).strip():
+            return int(L.num(cur[colname]))
+        return held.get((kind, nm, rar), 0)
+
+    sk_uses = uses_inputs("Skill uses", skrow, start_uses("Skill", skill, srar, "Skill uses held"), f"lo_{name}_{sid}_sk_{skill}_{srar}")
+    sp_uses = uses_inputs("Sponsor uses", sprow, start_uses("Sponsor", spon, sprar, "Sponsor uses held"), f"lo_{name}_{sid}_sp_{spon}_{sprar}")
+    for lab, u, nm in (("skill", sk_uses, skill), ("sponsor", sp_uses, spon)):
+        if u == 0:
+            st.warning(f"You have 0 uses of {nm}. Raise the number above or add more in your Stash.")
+        elif u == 1:
+            st.caption(f"Only 1 use of {nm} left.")
+    c1, c2 = st.columns(2)
+    mode = c1.selectbox("Mode", MODES, index=MODES.index(base["Mode"]) if base.get("Mode") in MODES else 0, key=f"lo_mode_{name}_{sid}")
+    place = c2.text_input("Placement (leave blank to just record the loadout)", value=str(base.get("Placement", "")) if cur else "", key=f"lo_pl_{name}_{sid}")
+    notes = st.text_input("Notes", value=str(base.get("Notes", "")) if cur else "", key=f"lo_nt_{name}_{sid}")
+    newd = {"Skill": skill, "Skill rarity": srar, "Sponsor": spon, "Sponsor rarity": sprar, "Mode": mode, "Placement": place.strip()}
+    kind = L.loadout_change_kind(cur, newd) if cur else "new"
+    if cur and kind == "update":
+        st.info("Same cards and mode, so saving **updates this entry**. Only uses, placement and notes change.")
+    elif cur:
+        st.info("The cards, mode or placement changed, so saving **adds a new entry** and keeps the old one.")
+    if st.button("Update this loadout" if kind == "update" else "Save as a new entry", key=f"lo_save_{name}_{sid}", type="primary"):
+        if place.strip() and not place.strip().isdigit():
+            st.error("Placement must be a whole number.")
+        else:
+            try:
+                row = [str(dt.date.today()), team_of(d, name), name, mode, skill, srar, spon, sprar, place.strip(), notes, sk_uses, sp_uses]
+                if kind == "update":
+                    row[0] = str(cur["Date"])
+                    update_loadout_row(int(cur["_row"]), row, name)
+                    st.session_state[f"lo_force_{name}"] = int(cur["_row"])
+                else:
+                    append_row("PLLSTATS_ID", "Loadout Log", row)
+                    st.session_state[f"lo_force_{name}"] = (int(lg["_row"].max()) + 1) if not lg.empty else 2
+                ents = [(t, n, r, u) for t, n, r, u in [("Skill", skill, srar, sk_uses), ("Sponsor", spon, sprar, sp_uses)] if u > 0 or (t, n, r) in held]
+                if ents:
+                    save_stash(team_of(d, name), name, ents)
+                st.toast("Loadout updated" if kind == "update" else "New loadout saved")
+                st.rerun()
+            except Exception as e:
+                save_error(e)
+    if recs:
+        st.markdown("**Your loadout history**")
+        st.dataframe(mine.drop(columns=["Team", "Driver", "_row"]).head(15), hide_index=True, width="stretch")
+    team = team_of(d, name)
+    view = lg[lg["Team"] == team] if not lg.empty else lg
+    res = L.combos_from_log(view.to_dict("records")) if view is not None and not view.empty else []
+    with st.expander("What has worked for your team"):
+        if not res:
+            st.caption("No loadouts with a placement logged yet.")
+        else:
+            mn = st.slider("Minimum runs", 1, 10, 1, key=f"lo_min_{name}")
+            cols = ["Skill", "Skill rarity", "Sponsor", "Sponsor rarity", "Runs", "Avg placement", "Best", "Worst"]
+            st.dataframe(pd.DataFrame([r for r in res if r["Runs"] >= mn], columns=cols), hide_index=True, width="stretch")
+            st.caption("Lower average placement is better. Small run counts are not reliable.")
 
 
 def tab_stash(d, name):
@@ -916,26 +1005,44 @@ def tab_stash(d, name):
             save_error(e)
 
     ents = stash_entries(d, name)
+    lg = d["log"]
+    latest = lg[lg["Driver"] == name].sort_values("_row", ascending=False).head(1).to_dict("records") if not lg.empty else []
+    in_lo = ({("Skill", latest[0]["Skill"], latest[0]["Skill rarity"]), ("Sponsor", latest[0]["Sponsor"], latest[0]["Sponsor rarity"])} if latest else set())
     st.markdown("**Your stash**")
     if not ents:
         st.caption("Nothing in your stash yet.")
     else:
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Cards", len(ents))
+        m2.metric("Total uses", sum(e["Uses"] for e in ents))
+        m3.metric("Skills / Sponsors", f"{sum(e['Type'] == 'Skill' for e in ents)} / {sum(e['Type'] == 'Sponsor' for e in ents)}")
+        m4.metric("Running low (1 use)", sum(e["Uses"] <= 1 for e in ents))
+        f1, f2 = st.columns(2)
+        tf = f1.radio("Show", ["All", "Skill", "Sponsor"], horizontal=True, key=f"stash_tf_{name}")
+        so = f2.selectbox("Sort", ["Rarity (best first)", "Name", "Most uses", "Fewest uses"], key=f"stash_so_{name}")
+        view = [e for e in ents if tf == "All" or e["Type"] == tf]
+        view.sort(key={"Rarity (best first)": lambda e: (-L.rarity_index(e["Rarity"]), e["Name"]), "Name": lambda e: (e["Name"], L.rarity_index(e["Rarity"])),
+                       "Most uses": lambda e: -e["Uses"], "Fewest uses": lambda e: e["Uses"]}[so])
         rows = []
-        for e in ents:
+        for e in view:
             row = card_row(d, e["Type"], e["Name"], e["Rarity"])
+            known = L.skill_profile(row) if e["Type"] == "Skill" else L.sponsor_profile(row)
             rows.append({"Type": e["Type"], "Card": e["Name"], "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Uses": e["Uses"],
-                         "Holding": L.uses_text(e["Uses"], L.stack_size(row))})
-        ed = st.data_editor(pd.DataFrame(rows), hide_index=True, width="stretch", key=f"stash_ed_{name}_{len(ents)}",
-                            disabled=["Type", "Card", "Rarity", "Holding"],
-                            column_config={"Uses": st.column_config.NumberColumn(min_value=0, step=1)})
-        st.caption("Change a number in Uses and press Save. Set Uses to 0 to take a card out of the stash.")
-        changed = [(e["Type"], e["Name"], e["Rarity"], int(u)) for e, u in zip(ents, ed["Uses"].fillna(0).astype(int)) if int(u) != e["Uses"]]
-        if changed and st.button("Save stash changes", key=f"stash_save_{name}"):
-            try:
-                save_stash(team, name, changed)
-                st.rerun()
-            except Exception as e:
-                save_error(e)
+                         "Holding": L.uses_text(e["Uses"], L.stack_size(row)), "Status": ("⚠ low" if e["Uses"] <= 1 else ""),
+                         "In loadout": "✔" if (e["Type"], e["Name"], e["Rarity"]) in in_lo else "", "Card data": "✔" if known else "—"})
+        if rows:
+            ed = st.data_editor(pd.DataFrame(rows), hide_index=True, width="stretch", key=f"stash_ed_{name}_{len(ents)}_{tf}_{so}",
+                                disabled=["Type", "Card", "Rarity", "Holding", "Status", "In loadout", "Card data"],
+                                column_config={"Uses": st.column_config.NumberColumn(min_value=0, step=1)})
+            st.caption("Change a number in Uses and press Save. Set Uses to 0 to take a card out of the stash. "
+                       "Card data shows whether the sheet knows what the card does yet.")
+            changed = [(e["Type"], e["Name"], e["Rarity"], int(u)) for e, u in zip(view, ed["Uses"].fillna(0).astype(int)) if int(u) != e["Uses"]]
+            if changed and st.button("Save stash changes", key=f"stash_save_{name}"):
+                try:
+                    save_stash(team, name, changed)
+                    st.rerun()
+                except Exception as e:
+                    save_error(e)
 
     if ai_on():
         st.markdown("**Scan card screenshots (assistant)**")
@@ -1001,6 +1108,9 @@ def tab_stash(d, name):
         show["Skill rarity"] = show["Skill rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
         show["Sponsor rarity"] = show["Sponsor rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
         st.dataframe(show, hide_index=True, width="stretch", column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d")})
+        p1, p2 = st.columns([1, 2])
+        which = p1.selectbox("Pick", list(range(1, len(picks) + 1)), key=f"st_pick_{name}")
+        p2.button("Load this pick into my Loadout tab", key=f"st_pickgo_{name}", on_click=load_pick, args=(name, picks[which - 1]))
     if note:
         st.caption(note)
     st.caption("Scores compare only your own cards within the chosen style. Card effect data in the sheet is still being filled in. "
@@ -1097,38 +1207,79 @@ def tab_combos(d, role, mine_drivers):
         components.html(combo_visual.build_html(parts, combos, levels, t), height=max(560, 42 * len(parts) + 190), scrolling=True)
         st.caption("E = Engine, H = Handling, A = Aero, R = Reliability. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
                    "Which category a combo improves comes from the Combo Assignments tab.")
-    lg = d["log"]
-    view = (lg if role == "admin" else lg[lg["Team"] == role]) if (lg is not None and not lg.empty) else None
-    res = L.combos_from_log(view.to_dict("records")) if view is not None else []
-    with st.expander("Logged loadout results"):
-        cols = ["Skill", "Skill rarity", "Sponsor", "Sponsor rarity", "Runs", "Avg placement", "Best", "Worst"]
-        mn = st.slider("Minimum runs", 1, 10, 1)
-        st.dataframe(pd.DataFrame([r for r in res if r["Runs"] >= mn], columns=cols), hide_index=True, width="stretch")
-        st.caption("Lower average placement is better. Small run counts are not reliable.")
+    comp = {r["Driver"]: float(r["Composite"]) for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}
+    all_levels = {}
+    for drv in d["drivers"]["Driver"]:
+        lv = car_levels(d, drv)
+        if lv and any(v for v in lv.values()):
+            all_levels[drv] = lv
+    rows = L.combo_table(d["costs"], d["costs"]["combos"], all_levels, assign)
+    if rows:
+        cheap = min(rows, key=lambda r: r["Cost to unlock (all to 5)"])
+        counted = [r for r in rows if r["Drivers counted"]]
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Cheapest to unlock", cheap["Combo"], f"{cheap['Cost to unlock (all to 5)']:,.0f} coins", delta_color="off")
+        if counted:
+            top = max(counted, key=lambda r: (r["Drivers active"], r["Avg strength %"] or 0))
+            low = min(counted, key=lambda r: (r["Drivers active"], r["Avg strength %"] or 0))
+            m2.metric("Most run combo", top["Combo"], f"{top['Drivers active']} of {top['Drivers counted']} drivers", delta_color="off")
+            m3.metric("Least run combo", low["Combo"], f"{low['Drivers active']} of {low['Drivers counted']} drivers", delta_color="off")
+        st.markdown("**Combo scoreboard**")
+        st.dataframe(pd.DataFrame(rows).drop(columns=["Drivers counted"]), hide_index=True, width="stretch", column_config={
+            "Cost to unlock (all to 5)": st.column_config.NumberColumn(format="%d"), "Cost to max (all to 10)": st.column_config.NumberColumn(format="%d"),
+            "Avg strength %": st.column_config.ProgressColumn("Avg strength", min_value=0, max_value=100, format="%d%%")})
+        st.caption("Costs are from level 0 using the sheet's prices. Strength is across every driver with car data. Usual bottleneck is the part that most often holds the combo back.")
+    lev = L.part_leverage(d["costs"], d["costs"]["combos"], car_parts(d))
+    if lev:
+        st.markdown("**Best-value parts**: parts that feed more than one combo give more for the coins")
+        st.dataframe(pd.DataFrame(lev), hide_index=True, width="stretch", column_config={
+            "Cost to 10": st.column_config.NumberColumn(format="%d"), "Cost per combo": st.column_config.NumberColumn(format="%d")})
+    grid = []
+    for drv in mine_drivers:
+        lv = all_levels.get(drv)
+        if lv:
+            st_ = {c["name"]: c["strength"] for c in L.combo_status(lv, d["costs"]["combos"])}
+            grid.append({"Driver": drv, **st_})
+    if grid:
+        st.markdown("**Your drivers, combo by combo**")
+        gdf = pd.DataFrame(grid)
+        st.dataframe(gdf, hide_index=True, width="stretch", column_config={
+            c: st.column_config.ProgressColumn(c, min_value=0, max_value=100, format="%d%%") for c in gdf.columns if c != "Driver"})
+    n, rho = L.combo_vs_composite(all_levels, comp, d["costs"]["combos"])
+    if rho is None or n < 5:
+        st.caption(f"Link to results: needs 5 drivers with both a car and a composite (have {n}).")
+    else:
+        claim = ("there is no clear link between active combos and results" if abs(rho) < 0.3
+                 else f"cars with more active combos {'tend to place better' if rho < 0 else 'tend to place worse'}")
+        st.caption(f"Link to results: across {n} drivers, {claim} (rank correlation {rho:+.2f}). Small sample, and a link is not proof of cause.")
 
 
 def tab_cards(d):
     st.subheader("Cards")
     kind = st.radio("Show", ["Skills", "Sponsors"], horizontal=True)
     df = d["skills"] if kind == "Skills" else d["sponsors"]
-    f1, f2 = st.columns(2)
-    names = f1.multiselect("Name", sorted(df["Name"].unique()))
-    rar = f2.multiselect("Rarity", [r for r in RARITIES if r in set(df["Rarity"])])
+    df = df[df["Name"].astype(str).str.strip() != ""]
+    want = "Any effect"
     if kind == "Skills":
-        eff = [c for c in df.columns if c not in ("Name", "Rarity", "Type")]
-        want = st.multiselect("Has effect", eff)
-    out = df.copy()
-    if names:
-        out = out[out["Name"].isin(names)]
-    if rar:
-        out = out[out["Rarity"].isin(rar)]
-    if kind == "Skills" and want:
-        for w in want:
-            out = out[out[w].astype(str).str.strip() != ""]
-    keep = [c for c in out.columns if c in ("Name", "Rarity", "Type") or (out[c].astype(str).str.strip() != "").any()]
-    shown = out[keep].copy()
+        eff = [c for c in df.columns if c not in ("Name", "Rarity", "Type", "Use Count") and (df[c].astype(str).str.strip() != "").any()]
+        want = st.selectbox("Only cards with this effect", ["Any effect"] + eff)
+        if want != "Any effect":
+            df = df[df[want].astype(str).str.strip() != ""]
+    names = sorted(df["Name"].unique())
+    if not names:
+        st.info("No cards match.")
+        return
+    pick = st.selectbox("Card", names, key=f"cards_pick_{kind}_{want}")  # the first card is selected for you
+    sub = df[df["Name"] == pick].copy()
+    sub["_o"] = sub["Rarity"].map(L.rarity_index)
+    sub = sub.sort_values("_o").drop(columns="_o")
+    keep = [c for c in sub.columns if c in ("Name", "Rarity") or (c not in ("Type",) and (sub[c].astype(str).str.strip() != "").any())]
+    shown = sub[keep].drop(columns="Name").rename(columns={"Use Count": "Uses per stack"})
     shown["Rarity"] = shown["Rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
+    st.markdown(f"**{pick}**: {len(sub)} rarit{'y' if len(sub) == 1 else 'ies'} in the sheet")
     st.dataframe(shown, hide_index=True, width="stretch")
+    if shown.shape[1] <= 2:
+        st.caption("No effect values for this card in the sheet yet.")
     st.caption("A * is a multiplier and is usually a drawback (for example Mistake rate or Form Swing). Card data is still being filled in.")
 
 

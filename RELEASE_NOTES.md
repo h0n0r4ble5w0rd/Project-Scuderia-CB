@@ -1,4 +1,4 @@
-# 🏁 PLL Assistant v1 is live
+# 🏁 PLL Assistant v1.1
 
 Your garage, your stash and your game plan, all in one place. Log in with your team password and go.
 
@@ -11,16 +11,16 @@ Your garage, your stash and your game plan, all in one place. Log in with your t
   - 💾 Save plans as *In progress* or *Completed*, then reopen them any time.
   - ✅ Change your Current levels and your car updates by itself.
 - **Driver Skills:** upgrade your six stats (1 to 10). Your level climbs with every point. Hit all 10s and you can push your level higher yourself.
-- **Loadout:** log your skill + sponsor, your placement, and how many uses you have left (stacks and loose uses).
-- **Stash:** add every card you own, then get loadout picks in four styles:
+- **Loadout:** your current loadout opens ready to edit. Change only the uses and it **updates** the entry. Swap a card, the mode or log a new placement and it adds a **new entry**. Cards you own are starred ★, with your uses shown, and each card's effects show up as you pick it. Past results for your team are one tap away.
+- **Stash:** add every card you own. Sort and filter, spot cards running low, see what's in your current loadout, then get picks in four styles (and load one straight into your Loadout tab):
   - 🤝 **Complimentary:** speed + payout, no overlap
   - ➕ **Supplementary:** stack the payout
   - 🎲 **High Risk High Reward:** biggest effects, drawbacks included
   - 📦 **Stockpile:** burn the low-tier cards, keep your best
 
 **📚 Knowledge**
-- **Cards:** every skill and sponsor, filter by rarity and effect.
-- **Combos:** an interactive map. Tap a part, see the combos it feeds. Hit **+** and **−** to try levels and watch the power change.
+- **Cards:** pick a card and see every rarity side by side. One is always selected for you.
+- **Combos:** all about car combos. An interactive map (tap a part, hit **+** and **−**), a scoreboard with unlock and max costs, which combos the league runs most, the best-value parts, your drivers combo by combo, and whether more combos really mean better results.
 - **Prices:** every upgrade cost in one spot.
 
 **🏁 Ranked:** all maps, with search.
