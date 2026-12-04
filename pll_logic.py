@@ -1,0 +1,145 @@
+"""Pure logic for the PLL assistant (no Streamlit imports, so it can be tested on its own)."""
+from __future__ import annotations
+
+MAIN = ["Engine", "Handling", "Aerodynamics", "Reliability"]
+PIT = ["Tyre", "Fuel", "Mechanic", "Composure"]
+
+
+def num(x, default=0.0):
+    try:
+        return float(str(x).replace(",", "").strip())
+    except (ValueError, TypeError):
+        return default
+
+
+def cell(row, i):
+    return row[i] if i < len(row) else ""
+
+
+def part_group(part: str) -> str:
+    return "Main" if part in MAIN else "Pit" if part in PIT else "Sub"
+
+
+def parse_costs(grid):
+    """grid = Car!AA1:AJ60 as rows of strings (column AA is index 0).
+
+    Returns dict with level_cost (level -> {Main/Pit, Sub, Dev1..Dev6}), totals, dev_points, combos.
+    Blank prices count as 0 (the sheet leaves them empty).
+    """
+    out = {"level": {}, "totals": {}, "dev_points": {}, "combos": [], "sheet_level_totals": {}}
+    for r in grid[1:11]:  # sheet rows 2-11 = levels 1-10
+        lvl = int(num(cell(r, 1)))
+        if not lvl:
+            continue
+        out["level"][lvl] = {
+            "Main/Pit": num(cell(r, 2)),
+            "Sub": num(cell(r, 3)),
+            **{f"Dev {k}": num(cell(r, 3 + k)) for k in range(1, 7)},
+        }
+    if len(grid) > 11:  # row 12 holds the sheet's own per-column totals
+        r = grid[11]
+        out["sheet_level_totals"] = {
+            "Main/Pit": num(cell(r, 2)),
+            "Sub": num(cell(r, 3)),
+            **{f"Dev {k}": num(cell(r, 3 + k)) for k in range(1, 7)},
+        }
+    in_combo = False
+    in_total = False
+    in_dev = False
+    for r in grid:
+        if cell(r, 1) == "Combo":
+            in_combo = True
+            continue
+        if in_combo:
+            if cell(r, 1) and cell(r, 3):
+                out["combos"].append({"name": cell(r, 1), "boosts": cell(r, 2), "requires": cell(r, 3)})
+            elif out["combos"]:
+                in_combo = False
+        if cell(r, 6) == "Section":
+            in_total = True
+            continue
+        if in_total and cell(r, 6):
+            out["totals"][cell(r, 6)] = num(cell(r, 7))
+            if cell(r, 6) == "Total":
+                in_total = False
+        if cell(r, 4) == "Main Level":
+            in_dev = True
+            continue
+        if in_dev:
+            if cell(r, 4) and cell(r, 5):
+                out["dev_points"][int(num(cell(r, 4)))] = num(cell(r, 5))
+            else:
+                in_dev = False
+    return out
+
+
+def coin_cost(costs, group: str, cur: int, tgt: int) -> float:
+    """Coins to take a part from level cur to tgt (levels above 10 use dev points, not coins)."""
+    col = "Sub" if group == "Sub" else "Main/Pit"
+    return sum(costs["level"].get(l, {}).get(col, 0.0) for l in range(int(cur) + 1, min(int(tgt), 10) + 1))
+
+
+def dev_points(costs, cur: int, tgt: int) -> float:
+    """Dev points to push a Main part from cur to tgt above level 10."""
+    return sum(costs["dev_points"].get(l, 0.0) for l in range(max(int(cur), 10) + 1, int(tgt) + 1))
+
+
+def plan_cost(costs, current: dict, target: dict):
+    """current/target = {part: level}. Returns (coins by group, total coins, dev points)."""
+    by_group = {"Main": 0.0, "Sub": 0.0, "Pit": 0.0}
+    pts = 0.0
+    for part, tgt in target.items():
+        cur = current.get(part, 0)
+        if tgt <= cur:
+            continue
+        g = part_group(part)
+        by_group[g] += coin_cost(costs, g, cur, tgt)
+        if g == "Main":
+            pts += dev_points(costs, cur, tgt)
+    return by_group, sum(by_group.values()), pts
+
+
+def resolve_parts(requires: str, parts: list[str]) -> list[str]:
+    """'Brake + Steering' -> ['Brake Discs', 'Steering Rack'] by matching the start of each part name."""
+    found = []
+    for tok in [t.strip() for t in requires.split("+") if t.strip()]:
+        hit = next((p for p in parts if p.lower().startswith(tok.lower())), None)
+        if hit is None:
+            hit = next((p for p in parts if tok.lower() in p.lower()), None)
+        if hit:
+            found.append(hit)
+    return found
+
+
+def combo_status(levels: dict, combos: list[dict]):
+    """Status per combo: Locked (<5), Active (min>=5), Full (all >=10). Strength between is not stated by the sheet."""
+    rows = []
+    parts = list(levels)
+    for c in combos:
+        req = resolve_parts(c["requires"], parts)
+        if not req:
+            continue
+        lows = min(levels[p] for p in req)
+        status = "Full" if lows >= 10 else "Active (part strength)" if lows >= 5 else "Locked"
+        rows.append({**c, "parts": req, "lowest": lows, "status": status})
+    return rows
+
+
+def unlock_cost(costs, levels: dict, combo_parts: list[str], target: int) -> float:
+    return sum(coin_cost(costs, part_group(p), levels.get(p, 0), target) for p in combo_parts if levels.get(p, 0) < target)
+
+
+def combos_from_log(rows):
+    """rows = list of dicts with Skill, Skill rarity, Sponsor, Sponsor rarity, Placement. Empirical stats only."""
+    agg: dict = {}
+    for r in rows:
+        p = num(r.get("Placement"), None) if str(r.get("Placement", "")).strip() else None
+        if p is None or not (r.get("Skill") and r.get("Sponsor")):
+            continue
+        k = (r["Skill"], r.get("Skill rarity", ""), r["Sponsor"], r.get("Sponsor rarity", ""))
+        agg.setdefault(k, []).append(p)
+    out = []
+    for (s, sr, sp, spr), v in agg.items():
+        out.append({"Skill": s, "Skill rarity": sr, "Sponsor": sp, "Sponsor rarity": spr,
+                    "Runs": len(v), "Avg placement": round(sum(v) / len(v), 1), "Best": min(v), "Worst": max(v)})
+    return sorted(out, key=lambda d: (d["Avg placement"], -d["Runs"]))
