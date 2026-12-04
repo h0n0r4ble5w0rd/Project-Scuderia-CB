@@ -1,0 +1,63 @@
+# PLL Hub: Version 1
+
+Release log for the password-locked Streamlit site on top of the PLLTrack and PLLStats Google Sheets.
+Status: **paused**. The AI features are built but hidden (see "Paused" at the end).
+
+## Access and security
+- One password per team (Edge, BMW, Carbon, Ferrari) plus an admin password. Passwords are stored as salted PBKDF2-SHA256 hashes in the Streamlit secrets, never in the repo.
+- 5 wrong attempts lock the login for that session.
+- A team login sees only its own team's detail. Admin sees everything.
+- Owner-only information (composite internals, Teams, Synergy, error details) is hidden from drivers.
+- Ferrari and Carbon driver and car stats stay blank, because they are not publicly visible.
+- Data is read through a Google service account and cached for 5 minutes. "Refresh data" in the sidebar forces a reload.
+
+## Look and feel
+- Per-team themes and logos: Edge green on dark green, BMW gold on blue, Ferrari yellow on red, Carbon red on black, admin keeps the dark red scheme.
+- Driver car image on the profile when an image is added to `assets/cars/<Driver>.png`.
+
+## Tabs
+**Profile** (pick a driver, five sub-tabs)
+- **Overview:** rank, composite, daily average, partner and pair rank, last loadout, driver stats, full car build and combo cards.
+- **Car Planner:** see below.
+- **Driver Skills:** six stats from 1 to 10 (9 upgrade levels per path), every stat point is one level. The level follows stat changes and can only be raised by hand once all six stats are 10. Drivers without a level get an estimate (stat total minus 5).
+- **Loadout:** log a skill and sponsor with the mode, placement and notes, and say how many uses you hold of each (full stacks plus loose uses, stack size from the sheet). Overflow becomes another stack.
+- **Stash:** list every card with its uses, edit counts, and get recommended loadouts in four styles: Complimentary, Supplementary, High Risk High Reward, Stockpile (lowest tiers first).
+
+**Knowledge**
+- **Cards:** skills and sponsors with filters by name, rarity and effect.
+- **Combos:** interactive map of parts to combos. Click to follow links, use - and + to try levels, start from a driver's real car.
+- **Prices:** upgrade prices, dev points per level, and the sheet's totals.
+
+**Ranked:** map list with a search box, fully separate from the rest.
+
+**Standings:** league ranking with medals, partner and pair rank, and the pair ranking table.
+
+**Admin only:** Teams and Synergy.
+
+## Car Planner
+- Edit **Current** to match the real car: changes are written to the Car tab automatically.
+- Edit **Target** to plan; every upgrade above the current level is priced.
+- Main parts (Engine, Handling, Aerodynamics, Reliability) go to 20. Levels above 10 use dev points, shared across the car, capped at 60. Each dev point costs the next price on the sheet's Dev list (5,000 rising 400 per point).
+- Totals for Main, Subs, Pit and Dev, plus a per-part breakdown.
+- **Upgrade path:** an ordered list of steps (unlock combos at 5, fill to 10, then dev upgrades), with coins, running total, dev points and the combo effect of each step.
+- **Recommended upgrades:** cheapest next step per combo.
+- **Plans:** save as In progress or Completed, reopen later, update under the same name, and "Mark targets as bought" writes the targets to the Car tab.
+
+## Combo cards
+- Status (Locked, Active, Full), bonus strength (lowest part level x 10%, unlocks at 5, full at 10).
+- Each part's base improvement and category (E Engine, H Handling, A Aero, R Reliability).
+- Which categories a combo improves, read from the **Combo Assignments** tab (editable in the sheet; assignments are best readings of the combo text, the game gives no numbers).
+- Cheapest next step with cost.
+
+## Sheet changes
+PLLStats: **Loadout Log** (plus Skill/Sponsor uses columns), **Car Plans**, **Combo Assignments**, **Stash**, **Scan Log** (used only when AI features are on).
+PLLTrack: **Synergy** and **Teams** tabs, and a Known synergy column on Pairs.
+
+## Assumptions to check against the game
+- Dev points are priced one price per point from the shared list (it totals 1,008,000, matching the sheet's own Dev total).
+- Blank prices in the sheet count as 0 coins.
+- Combo categories on the Combo Assignments tab.
+- Loadout recommendation scores use invented weights (counts = 3 points, drawback multiplier = 5 points per x, sponsor per-placement value assumes 10 placements). Many cards still have no effect values.
+
+## Paused (built, hidden)
+Assistant tab, card screenshot scanning, and auto car and driver builds. The code is in the repo behind one switch. To bring them back, add `AI_FEATURES = "true"` under `[app]` in the Streamlit secrets, and an Anthropic key under `[anthropic]`. The site name shows as "PLL Hub".

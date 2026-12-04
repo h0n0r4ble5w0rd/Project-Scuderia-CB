@@ -1,4 +1,4 @@
-"""Pit Lane Legends assistant: password-locked Streamlit app on top of the PLLTrack / PLLStats Google Sheets."""
+"""Pit Lane Legends team hub: password-locked Streamlit app on top of the PLLTrack / PLLStats Google Sheets."""
 import base64
 import datetime as dt
 import hashlib
@@ -11,7 +11,7 @@ import streamlit as st
 
 import pll_logic as L
 
-st.set_page_config(page_title="PLL Assistant", page_icon="🏁", layout="wide")
+st.set_page_config(page_title="PLL Hub", page_icon="🏁", layout="wide")
 
 TEAMS = ["Edge", "BMW", "Carbon", "Ferrari"]
 PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": (40, 47)}  # 1-based data rows on Pairs
@@ -151,6 +151,14 @@ def level_cfg(top):
     return {"Level": st.column_config.ProgressColumn("Level", min_value=0, max_value=top, format="%d")}
 
 
+def ai_on() -> bool:
+    """AI features (assistant tab, card screenshot scan, auto builds) are paused. Set AI_FEATURES = "true" under [app] to bring them back."""
+    try:
+        return str(st.secrets.get("app", {}).get("AI_FEATURES", "false")).lower() in ("1", "true", "yes")
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------- secrets + login
 def secrets_ok() -> bool:
     """Show a plain-language diagnosis (never any values) if required secrets are missing."""
@@ -182,7 +190,7 @@ def login():
     st.markdown(css("admin"), unsafe_allow_html=True)
     _, mid, _ = st.columns([1, 1.4, 1])
     with mid:
-        st.markdown('<div class="hero"><h1>🏁 PLL Assistant</h1><p>Pit Lane Legends team hub</p></div>', unsafe_allow_html=True)
+        st.markdown('<div class="hero"><h1>🏁 PLL Hub</h1><p>Pit Lane Legends team hub</p></div>', unsafe_allow_html=True)
         with st.form("login"):
             role = st.selectbox("Team", TEAMS + ["admin"])
             pw = st.text_input("Password", type="password")
@@ -683,20 +691,21 @@ def tab_planner(d, name):
         r = rec[srcs.index(src) - 1]
         start = L.targets_for_combo(sheet_cur, r["_parts"], r["_target"])
     auto_key = f"auto_{name}"
-    with st.expander("Auto build (assistant)"):
-        auto_on = st.checkbox("Let the assistant suggest targets for me", key=f"auto_on_{name}",
-                              help="Off by default. Uses what the better drivers run, what Ranked maps ask for, and your combos.")
-        if auto_on:
-            budget = int(st.number_input("Coins to spend", 0, 100_000_000, 100_000, 5_000, key=f"auto_budget_{name}"))
-            if st.button("Suggest a build", key=f"auto_go_{name}"):
-                tr = trends_for(d)
-                res = L.auto_car_plan(d["costs"], sheet_cur, d["costs"]["combos"], budget, tr)
-                st.session_state[auto_key] = {**res, "n": tr["drivers_with_data"]}
-            a = st.session_state.get(auto_key)
-            if a:
-                st.caption(f"Suggested targets are filled in below ({a['spent']:,.0f} of {a['budget']:,.0f} coins). " + ("; ".join(a["why"]) + ". " if a["why"] else "")
-                           + f"Trends come from {a['n']} drivers with data, so treat them as a starting point. Edit any target.")
-    auto_active = bool(st.session_state.get(f"auto_on_{name}")) and st.session_state.get(auto_key) is not None and reopened is None and src == srcs[0]
+    if ai_on():
+        with st.expander("Auto build (assistant)"):
+            auto_on = st.checkbox("Let the assistant suggest targets for me", key=f"auto_on_{name}",
+                                  help="Off by default. Uses what the better drivers run, what Ranked maps ask for, and your combos.")
+            if auto_on:
+                budget = int(st.number_input("Coins to spend", 0, 100_000_000, 100_000, 5_000, key=f"auto_budget_{name}"))
+                if st.button("Suggest a build", key=f"auto_go_{name}"):
+                    tr = trends_for(d)
+                    res = L.auto_car_plan(d["costs"], sheet_cur, d["costs"]["combos"], budget, tr)
+                    st.session_state[auto_key] = {**res, "n": tr["drivers_with_data"]}
+                a = st.session_state.get(auto_key)
+                if a:
+                    st.caption(f"Suggested targets are filled in below ({a['spent']:,.0f} of {a['budget']:,.0f} coins). " + ("; ".join(a["why"]) + ". " if a["why"] else "")
+                               + f"Trends come from {a['n']} drivers with data, so treat them as a starting point. Edit any target.")
+    auto_active = ai_on() and bool(st.session_state.get(f"auto_on_{name}")) and st.session_state.get(auto_key) is not None and reopened is None and src == srcs[0]
     if auto_active:
         start = {p: max(sheet_cur[p], st.session_state[auto_key]["targets"].get(p, sheet_cur[p])) for p in parts}
     base = pd.DataFrame({"Part": parts, "Group": [L.part_group(p) for p in parts], "Current": [sheet_cur[p] for p in parts], "Target": [start[p] for p in parts]})
@@ -826,20 +835,21 @@ def tab_skills(d, name):
     else:
         m2.metric("Level", shown)
         st.caption(how + ".")
-    with st.expander("Auto-suggest stat points (assistant)"):
-        sk_on = st.checkbox("Let the assistant suggest where to spend stat points", key=f"sk_auto_on_{name}",
-                            help="Off by default. Uses what the better drivers carry and what Ranked maps ask for.")
-        if sk_on:
-            n_pts = int(st.number_input("Points to spend", 1, 54, 3, 1, key=f"sk_auto_pts_{name}"))
-            tr = trends_for(d)
-            res = L.auto_driver_build(new, n_pts, tr)
-            if res["added"]:
-                st.dataframe(pd.DataFrame({"Stat": STAT_COLS, "Now": [new[x] for x in STAT_COLS], "Suggested": [res["stats"][x] for x in STAT_COLS]}), hide_index=True, width="stretch")
-                st.caption(" · ".join(res["why"].values()) + f". Based on {tr['drivers_with_data']} drivers with data, so it is a guide, not a rule.")
-                st.button("Use these stats", key=f"sk_auto_use_{name}",
-                          on_click=lambda: st.session_state.update({f"sk_{name}_{x}": res["stats"][x] for x in STAT_COLS}))
-            else:
-                st.caption("Every stat is already at 10.")
+    if ai_on():
+        with st.expander("Auto-suggest stat points (assistant)"):
+            sk_on = st.checkbox("Let the assistant suggest where to spend stat points", key=f"sk_auto_on_{name}",
+                                help="Off by default. Uses what the better drivers carry and what Ranked maps ask for.")
+            if sk_on:
+                n_pts = int(st.number_input("Points to spend", 1, 54, 3, 1, key=f"sk_auto_pts_{name}"))
+                tr = trends_for(d)
+                res = L.auto_driver_build(new, n_pts, tr)
+                if res["added"]:
+                    st.dataframe(pd.DataFrame({"Stat": STAT_COLS, "Now": [new[x] for x in STAT_COLS], "Suggested": [res["stats"][x] for x in STAT_COLS]}), hide_index=True, width="stretch")
+                    st.caption(" · ".join(res["why"].values()) + f". Based on {tr['drivers_with_data']} drivers with data, so it is a guide, not a rule.")
+                    st.button("Use these stats", key=f"sk_auto_use_{name}",
+                              on_click=lambda: st.session_state.update({f"sk_{name}_{x}": res["stats"][x] for x in STAT_COLS}))
+                else:
+                    st.caption("Every stat is already at 10.")
     if st.button("Save driver skills", key=f"sk_save_{name}"):
         try:
             write_driver(name, new, shown)
@@ -927,55 +937,56 @@ def tab_stash(d, name):
             except Exception as e:
                 save_error(e)
 
-    st.markdown("**Scan card screenshots (assistant)**")
-    on = st.checkbox("Let the assistant read my card screenshots", key=f"scan_on_{name}",
-                     help="Off by default. Screenshots are sent to Claude to read; nothing is kept except what you add below.")
-    if on:
-        if not st.secrets.get("anthropic", {}).get("api_key", ""):
-            st.info("Scanning needs the Anthropic API key in the app secrets.")
-        else:
-            files = st.file_uploader("Card screenshots (up to 6)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key=f"scan_files_{name}")
-            files = [f for f in (files or []) if f.size < 5_000_000][:6]
-            c1, c2 = st.columns(2)
-            to_chart = c1.checkbox("Also fill empty cells on the shared card chart", key=f"scan_chart_{name}",
-                                   help="Only blank cells are filled, only from cards that read with high confidence, and each write is listed on the Scan Log tab.")
-            auto = c2.checkbox("Apply automatically without asking me", key=f"scan_auto_{name}")
-            how = st.radio("The count on a card is", ["Total I own now", "Extra uses I just got"], horizontal=True, key=f"scan_how_{name}")
-            if files and st.button("Scan", key=f"scan_go_{name}"):
-                try:
-                    st.session_state[f"scan_res_{name}"] = scan_cards(files)
-                    st.session_state[f"scan_done_{name}"] = False
-                except Exception as e:
-                    save_error(e)
-            cards = st.session_state.get(f"scan_res_{name}")
-            if cards is not None:
-                if not cards:
-                    st.caption("No cards could be read from those images.")
-                else:
-                    st.dataframe(pd.DataFrame([{"Type": c["Type"], "Card": c["Name"], "Rarity": c["Rarity"], "Uses read": c["Uses"], "Confidence": c["confidence"],
-                                                "Effects read": ", ".join(f"{k} {v}" for k, v in c["effects"].items()),
-                                                "Notes": "; ".join(c["problems"])} for c in cards]), hide_index=True, width="stretch")
-                    if not st.session_state.get(f"scan_done_{name}") and (auto or st.button("Add these to my stash" + (" and the chart" if to_chart else ""), key=f"scan_add_{name}")):
-                        try:
-                            held_now = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, name)}
-                            add_ents, skipped = [], []
-                            for c in cards:
-                                if not c["Name"] or c["Rarity"] not in RARITIES:
-                                    skipped.append(c["Name"] or "unnamed card")
-                                elif c["Uses"] <= 0:
-                                    skipped.append(f"{c['Name']} (no count read)")
-                                else:
-                                    base = held_now.get((c["Type"], c["Name"], c["Rarity"]), 0) if how.startswith("Extra") else 0
-                                    add_ents.append((c["Type"], c["Name"], c["Rarity"], base + c["Uses"]))
-                            if add_ents:
-                                save_stash(team, name, add_ents)
-                            wrote = write_chart(name, team, cards) if to_chart else []
-                            st.session_state[f"scan_done_{name}"] = True
-                            st.success(f"Added {len(add_ents)} card(s) to your stash" + (f" and filled {len(wrote)} chart cell(s)." if to_chart else ".")
-                                       + (f" Skipped: {', '.join(skipped)}. Add those with the form above." if skipped else ""))
-                        except Exception as e:
-                            save_error(e)
-                    st.caption("The assistant can misread a screenshot. Check the table; cards with a note, or without high confidence, are never written to the chart.")
+    if ai_on():
+        st.markdown("**Scan card screenshots (assistant)**")
+        on = st.checkbox("Let the assistant read my card screenshots", key=f"scan_on_{name}",
+                         help="Off by default. Screenshots are sent to Claude to read; nothing is kept except what you add below.")
+        if on:
+            if not st.secrets.get("anthropic", {}).get("api_key", ""):
+                st.info("Scanning needs the Anthropic API key in the app secrets.")
+            else:
+                files = st.file_uploader("Card screenshots (up to 6)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key=f"scan_files_{name}")
+                files = [f for f in (files or []) if f.size < 5_000_000][:6]
+                c1, c2 = st.columns(2)
+                to_chart = c1.checkbox("Also fill empty cells on the shared card chart", key=f"scan_chart_{name}",
+                                       help="Only blank cells are filled, only from cards that read with high confidence, and each write is listed on the Scan Log tab.")
+                auto = c2.checkbox("Apply automatically without asking me", key=f"scan_auto_{name}")
+                how = st.radio("The count on a card is", ["Total I own now", "Extra uses I just got"], horizontal=True, key=f"scan_how_{name}")
+                if files and st.button("Scan", key=f"scan_go_{name}"):
+                    try:
+                        st.session_state[f"scan_res_{name}"] = scan_cards(files)
+                        st.session_state[f"scan_done_{name}"] = False
+                    except Exception as e:
+                        save_error(e)
+                cards = st.session_state.get(f"scan_res_{name}")
+                if cards is not None:
+                    if not cards:
+                        st.caption("No cards could be read from those images.")
+                    else:
+                        st.dataframe(pd.DataFrame([{"Type": c["Type"], "Card": c["Name"], "Rarity": c["Rarity"], "Uses read": c["Uses"], "Confidence": c["confidence"],
+                                                    "Effects read": ", ".join(f"{k} {v}" for k, v in c["effects"].items()),
+                                                    "Notes": "; ".join(c["problems"])} for c in cards]), hide_index=True, width="stretch")
+                        if not st.session_state.get(f"scan_done_{name}") and (auto or st.button("Add these to my stash" + (" and the chart" if to_chart else ""), key=f"scan_add_{name}")):
+                            try:
+                                held_now = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, name)}
+                                add_ents, skipped = [], []
+                                for c in cards:
+                                    if not c["Name"] or c["Rarity"] not in RARITIES:
+                                        skipped.append(c["Name"] or "unnamed card")
+                                    elif c["Uses"] <= 0:
+                                        skipped.append(f"{c['Name']} (no count read)")
+                                    else:
+                                        base = held_now.get((c["Type"], c["Name"], c["Rarity"]), 0) if how.startswith("Extra") else 0
+                                        add_ents.append((c["Type"], c["Name"], c["Rarity"], base + c["Uses"]))
+                                if add_ents:
+                                    save_stash(team, name, add_ents)
+                                wrote = write_chart(name, team, cards) if to_chart else []
+                                st.session_state[f"scan_done_{name}"] = True
+                                st.success(f"Added {len(add_ents)} card(s) to your stash" + (f" and filled {len(wrote)} chart cell(s)." if to_chart else ".")
+                                           + (f" Skipped: {', '.join(skipped)}. Add those with the form above." if skipped else ""))
+                            except Exception as e:
+                                save_error(e)
+                        st.caption("The assistant can misread a screenshot. Check the table; cards with a note, or without high confidence, are never written to the chart.")
 
     st.markdown("**Recommended loadouts from your stash**")
     mode = st.radio("What do you want from your loadout?", L.MODES, horizontal=True, key=f"st_mode_{name}")
@@ -1331,14 +1342,14 @@ def main():
         st.caption("Data refreshes every 5 minutes.")
 
     st.markdown(css(role), unsafe_allow_html=True)
-    st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><h1>PLL Assistant</h1>'
+    st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><h1>PLL Hub</h1>'
                 f'<p>{"Admin view: all teams" if admin else role + " team hub"}</p></div></div>', unsafe_allow_html=True)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
               "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Assistant": "🤖 Assistant"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
-    drivers_assistant = str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
+    drivers_assistant = ai_on() and str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
     if admin:
-        names += ["Teams", "Synergy", "Assistant"]
+        names += ["Teams", "Synergy"] + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
     tabs = dict(zip(names, st.tabs([labels[n] for n in names])))
@@ -1356,9 +1367,10 @@ def main():
             st.dataframe(d["teams"], hide_index=True, width="stretch")
         with tabs["Synergy"]:
             st.dataframe(d["syn"], hide_index=True, width="stretch")
-        with tabs["Assistant"]:
-            pairs_text = pairs.to_csv(index=False) if not pairs.empty else ""
-            tab_assistant(d, mine_drivers, "admin (all teams)", pairs_text)
+        if ai_on():
+            with tabs["Assistant"]:
+                pairs_text = pairs.to_csv(index=False) if not pairs.empty else ""
+                tab_assistant(d, mine_drivers, "admin (all teams)", pairs_text)
     elif drivers_assistant:
         with tabs["Assistant"]:
             tab_assistant(d, mine_drivers, f"a driver on team {role}", pairs[pairs["Team"] == role].to_csv(index=False) if not pairs.empty else "")
