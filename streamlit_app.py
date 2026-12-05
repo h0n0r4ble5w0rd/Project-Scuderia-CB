@@ -507,6 +507,7 @@ def login():
             pw = st.text_input("Password", type="password")
             keep = st.checkbox("Keep me signed in on this device", value=True)
             go = st.form_submit_button("Log in", type="primary", width="stretch")
+        st.caption("Forgot your password? Ask an admin to reset it.")
         with st.expander("New here? Claim your profile"):
             claim_flow("login")
     if go:
@@ -992,6 +993,33 @@ def partner_map(pairs):
         m[r["Driver A"]] = (r["Driver B"], r["Pair rank"], r["Known synergy"])
         m[r["Driver B"]] = (r["Driver A"], r["Pair rank"], r["Known synergy"])
     return m
+
+
+def change_password_panel():
+    """Personal accounts can change their own password; this device stays signed in."""
+    user = st.session_state.get("user")
+    if not user:
+        return
+    with st.expander("🔑 Change my password"):
+        cur = st.text_input("Current password", type="password", key="cp_cur")
+        n1 = st.text_input("New password (8+ characters)", type="password", key="cp_new")
+        n2 = st.text_input("New password again", type="password", key="cp_new2")
+        if st.button("Change password", key="cp_go"):
+            links = AC.user_links(accounts_rows(), user)
+            msg = AC.check_password(n1, n2)
+            if not links or not AC.verify_password(cur, links[0]["Credential"]):
+                st.error("Your current password is not right.")
+            elif msg:
+                st.error(msg)
+            else:
+                try:
+                    cred = AC.hash_password(n1)
+                    accounts_ws().batch_update([{"range": f"B{x['_row']}", "values": [[cred]]} for x in links], value_input_option="RAW")
+                    accounts_rows.clear()
+                    remember("u", user, SS.fingerprint(cred))
+                    st.success("Password changed. Other devices will ask you to log in again.")
+                except Exception as e:
+                    save_error(e)
 
 
 def patch_notes_panel():
@@ -1755,8 +1783,11 @@ def ballast_save(d, driver, value, read_on, before_daily=False):
 def ballast_panel(d, drivers, default):
     st.markdown("**Current ballast**")
     drv = default if len(drivers) < 2 else st.selectbox("Driver", drivers, index=drivers.index(default) if default in drivers else 0, key=f"bal_drv_{default}")
+    rec = d.get("ballast_rec", {}).get(drv)
+    if rec:
+        st.caption(f"Last reading: {rec[0]:g}, applied from {rec[1]:%-m-%-d}.")
     c1, c2 = st.columns(2)
-    val = c1.number_input("Current ballast", 0.0, 100.0, 0.0, 0.1, key=f"bal_val_{drv}", help="Enter 0 if you carry none.")
+    val = c1.number_input("Current ballast", 0.0, 100.0, float(rec[0]) if rec else 0.0, 0.1, key=f"bal_val_{drv}", help="Enter 0 if you carry none. Starts at your last reading.")
     day = c2.date_input("Reading taken on", dt.date.today(), key=f"bal_day_{drv}", max_value=dt.date.today())
     when = st.radio("Was the reading taken before or after that day's Daily?", ["After the Daily", "Before the Daily"], horizontal=True, key=f"bal_when_{drv}")
     before = when.startswith("Before")
@@ -1795,6 +1826,20 @@ def tab_scan_driver(d, name):
             save_error(e)
     if info.get("last"):
         st.caption(f"Last scan: {info['last']}")
+        try:
+            age = (dt.datetime.now() - dt.datetime.strptime(info["last"][:16], "%Y-%m-%d %H:%M")).days
+            if age >= 4:
+                st.warning(f"It has been {age} days since your last scan. The site only lists your last 10 races, so scan now to avoid gaps.")
+        except Exception:
+            pass
+    own_h = [x for x in st.session_state.get("own", {}) if d["handles"].get(x, {}).get("handle")]
+    if len(own_h) > 1 and st.button(f"Scan all my accounts ({len(own_h)})", key=f"scan_all_{name}"):
+        try:
+            with st.spinner("Reading your profiles..."):
+                res = scan_profiles(d, own_h, write=True)
+            st.success(f"Success! Scanned {sum(r['Status'] == 'Scanned' for r in res)} of {len(res)} accounts, {sum(r['Filled'] for r in res)} value(s) updated.")
+        except Exception as e:
+            save_error(e)
     if st.button("Scan my results", type="primary", key=f"scan_one_{name}", disabled=not info.get("handle")):
         try:
             with st.spinner("Reading your profile..."):
@@ -1913,7 +1958,10 @@ def tab_standings(d, pairs, admin, role):
     medal = {1: "🥇", 2: "🥈", 3: "🥉"}
     ovr["#"] = ovr["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
     podium(ovr)
-    st.caption("Lower is better. Pair rank orders all pairs by their average composite.")
+    own = set(st.session_state.get("own", {}))
+    if own:
+        ovr["Driver"] = ovr["Driver"].map(lambda n: f"{n} ⭐" if n in own else n)
+    st.caption("Lower is better. Pair rank orders all pairs by their average composite." + (" ⭐ marks your drivers." if own else ""))
     if admin:
         st.dataframe(ovr.sort_values("Rank"), hide_index=True, width="stretch", column_config=NUM_CFG)
         st.bar_chart(ovr.set_index("Driver")["Composite"].sort_values().head(15), color="#E10600")
@@ -2265,6 +2313,7 @@ def main():
         _u = str(st.session_state.get("user") or role)
         st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
                     f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
+        change_password_panel()
         patch_notes_panel()
         if st.button("Refresh data"):
             load.clear()

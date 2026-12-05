@@ -3,6 +3,10 @@ VERSION = "2.0"
 PATCHES = [
     ("2.0", "NEW", "Dec 5", [
         "🔒 **Stay signed in:** tick the box at login and you stay in for 30 days on that device. Log out any time from the side menu.",
+        "🔑 **Change your own password** from the side menu. Your other devices will ask you to log in again.",
+        "⭐ Your drivers are marked in Standings.",
+        "⏰ A reminder when your last scan is 4+ days old, and one button to scan all your linked accounts.",
+        "⚖️ Ballast starts from your last reading and shows when it applied.",
         "🔗 Quick links to the game leaderboard and your own game profile in the side menu, plus a note on how fresh the data is.",
         "🔑 **Claim your profile:** make your own login, and link more than one game account if you play with several.",
         "🔄 **Race data scan:** pull your Daily and Vej results straight from the game. The game's numbers win over the sheet.",
