@@ -74,3 +74,13 @@ def claimed_by(rows, driver=None, handle=None):
             if (driver and x["Driver"].lower() == driver.strip().lower()) or (handle and x["Handle"].lower() == handle.strip().lstrip("@").lower()):
                 return {**x, "_row": i + 1}
     return None
+
+
+def active_claim(rows, driver):
+    """The Active account row that owns this driver, else None. A pending claim does not lock the driver."""
+    for i, r in enumerate(rows):
+        if i and r:
+            x = _row(r)
+            if x["Driver"].strip().lower() == str(driver).strip().lower() and x["Status"] == "Active":
+                return {**x, "_row": i + 1}
+    return None

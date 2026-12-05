@@ -9,7 +9,7 @@ Your garage, your stash and your game plan, all in one place. Now with your own 
 - Play on more than one account? Link them all to one login.
 - Tick **Keep me signed in** and you stay in for 30 days on that device.
 - Change your password any time from the side menu.
-- Team logins still work the same.
+- Team logins still work, but once a driver is claimed the team login can only **view** it. Only the owner (or an admin) can make changes.
 
 **🔄 Race data scan**
 - Hit **Scan my results** on your profile (Race data tab) and the site fills in your Daily, Vej and league tier for you.

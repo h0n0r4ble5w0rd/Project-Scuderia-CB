@@ -777,6 +777,7 @@ def stash_entries(d, driver):
 
 def save_stash(team, driver, entries):
     """entries = [(Type, Name, Rarity, total uses)]. Updates the matching row or adds one; 0 uses keeps the row at 0."""
+    need_edit(driver)
     ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Stash")
     vals = ws.get_values("A1:G3000")
     index = {(r[1], r[2], r[3], r[4]): i + 1 for i, r in enumerate(vals) if i > 0 and len(r) > 4}
@@ -810,6 +811,24 @@ def stars_for(d, kind, name):
 
 def is_admin() -> bool:
     return st.session_state.get("role") == "admin"
+
+
+def locked(name) -> bool:
+    """True when this login may look at the driver but not change it.
+    Admins can change anyone. A personal login changes only the drivers it claimed. A team login changes a driver only until somebody claims it."""
+    if is_admin():
+        return False
+    if st.session_state.get("user"):
+        return name not in st.session_state.get("own", {})
+    try:
+        return AC.active_claim(accounts_rows(), name) is not None
+    except Exception:
+        return False
+
+
+def need_edit(name):
+    if locked(name):
+        raise PermissionError("This driver has been claimed. Only the owner or an admin can change it.")
 
 
 def car_parts(d):
@@ -857,6 +876,7 @@ def _row_for(ws_vals, name, what):
 
 def write_car(name, levels):
     """Write part levels into the driver's row on the Car tab (columns C:Z only). Pass only parts that changed."""
+    need_edit(name)
     from gspread.utils import rowcol_to_a1
 
     ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Car")
@@ -871,6 +891,7 @@ def write_car(name, levels):
 
 def write_driver(name, stats, level):
     """Write the six driver stats and level into the driver's row on the Driver tab (columns C:I)."""
+    need_edit(name)
     ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Driver")
     vals = ws.get_values("A1:I80")
     r = _row_for(vals, name, "Driver")
@@ -894,6 +915,7 @@ def plans_for(name):
 
 def save_plan(name, team, pname, total, pts, levels_txt, active, notes, status):
     """Update the driver's plan with this name in place, or add a new row."""
+    need_edit(name)
     ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Car Plans")
     today = str(dt.date.today())
     row = [today, team, name, pname, total, pts, levels_txt, active, notes, status, today]
@@ -1348,6 +1370,7 @@ NEW_LOADOUT = 0
 
 
 def update_loadout_row(row, values, driver):
+    need_edit(driver)
     ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Loadout Log")
     who = ws.get_values(f"C{row}")
     if not who or not who[0] or who[0][0] != driver:
@@ -1436,6 +1459,7 @@ def tab_loadout(d, name):
                     update_loadout_row(int(cur["_row"]), row, name)
                     st.session_state[f"lo_force_{name}"] = int(cur["_row"])
                 else:
+                    need_edit(name)
                     append_row("PLLSTATS_ID", "Loadout Log", row)
                     st.session_state[f"lo_force_{name}"] = (int(lg["_row"].max()) + 1) if not lg.empty else 2
                 st.toast("Loadout updated" if kind == "update" else "New loadout saved")
@@ -1620,6 +1644,8 @@ def save_handles(d, changes):
     """changes = {driver: handle}. Writes the Settings tab (driver list in K, handle in L)."""
     ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Settings")
     ups, new = [], []
+    for drv in changes:
+        need_edit(drv)
     for drv, h in changes.items():
         h = h.strip().lstrip("@")
         if h and not SC.HANDLE_OK.match(h):
@@ -1638,6 +1664,9 @@ def save_handles(d, changes):
 
 def scan_profiles(d, drivers, write):
     """Read each driver's profile and fill empty cells on the Daily, Vej and Ladder tabs. Returns one result dict per driver."""
+    if write:
+        for x in drivers:
+            need_edit(x)
     import time
     from gspread.utils import rowcol_to_a1
     sh = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
@@ -1761,6 +1790,7 @@ def ballast_catchup(d, drivers):
 
 def ballast_save(d, driver, value, read_on, before_daily=False):
     """A reading taken after the Daily goes in the next day's column; one taken before the Daily counts for the same day. Later blank days are eased or zeroed."""
+    need_edit(driver)
     from gspread.utils import rowcol_to_a1
     sh = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
     ws = sh.worksheet("Ballast")
@@ -1910,6 +1940,29 @@ def tab_accounts_admin(d):
                 save_error(e)
 
 
+def view_loadout(d, name):
+    lg = d["log"]
+    mine = lg[lg["Driver"] == name].sort_values("_row", ascending=False) if not lg.empty else lg
+    if mine is None or mine.empty:
+        st.caption("No loadout logged yet.")
+        return
+    last = mine.iloc[0]
+    st.markdown(f"**Current loadout**  \n{RARITY_ICON.get(last['Skill rarity'], '')} **{last['Skill']}** {last['Skill rarity']}  \n"
+                f"{RARITY_ICON.get(last['Sponsor rarity'], '')} **{last['Sponsor']}** {last['Sponsor rarity']}")
+    st.markdown("**Loadout history**")
+    st.dataframe(mine.drop(columns=["Team", "Driver", "_row"]).head(15), hide_index=True, width="stretch")
+
+
+def view_stash(d, name):
+    ents = stash_entries(d, name)
+    if not ents:
+        st.caption("Nothing in the stash yet.")
+        return
+    rows = [{"Type": e["Type"], "Card": e["Name"], "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"]), "Count": e["Uses"]}
+            for e in sorted(ents, key=lambda e: (-L.rarity_index(e["Rarity"]), e["Name"]))]
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+
 def tab_profile(d, mine_drivers, pairs):
     if not mine_drivers:
         st.info("No drivers found for this login.")
@@ -1922,6 +1975,16 @@ def tab_profile(d, mine_drivers, pairs):
     if st.session_state.get("user"):
         with st.expander("Link another game account"):
             claim_flow("in", user=st.session_state["user"])
+    if locked(name):
+        st.info("🔒 This driver has been claimed, so you can look but not change anything. The owner (or an admin) can edit it.")
+        v1, v2, v3 = st.tabs(["📊 Overview", "🎯 Loadout", "📦 Stash"])
+        with v1:
+            profile_overview(d, name, pairs)
+        with v2:
+            view_loadout(d, name)
+        with v3:
+            view_stash(d, name)
+        return
     t1, t2, t3, t4, t5, t6 = st.tabs(["📊 Overview", "🔧 Car Planner", "🧠 Driver Skills", "🎯 Loadout", "📦 Stash", "🔄 Race data"])
     with t1:
         profile_overview(d, name, pairs)

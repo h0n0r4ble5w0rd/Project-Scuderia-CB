@@ -3,6 +3,7 @@ VERSION = "2.0"
 PATCHES = [
     ("2.0", "NEW", "Dec 5", [
         "🔒 **Stay signed in:** tick the box at login and you stay in for 30 days on that device. Log out any time from the side menu.",
+        "🔒 **Claimed drivers are protected:** once a driver is claimed, team logins can still look at it but can't change anything. Only the owner or an admin can edit.",
         "🔑 **Change your own password** from the side menu. Your other devices will ask you to log in again.",
         "⭐ Your drivers are marked in Standings.",
         "⏰ A reminder when your last scan is 4+ days old, and one button to scan all your linked accounts.",
