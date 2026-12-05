@@ -58,7 +58,7 @@ def css(role):
 @import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Inter:wght@400;500;600&display=swap');
 html,body,.stApp{{font-family:'Inter',system-ui,sans-serif}}
 .stApp{{background:radial-gradient(1200px 500px at 85% -10%,{t['accent']}33 0%,transparent 60%),
-        {t['bg']};color:{t['text']}}}
+        repeating-linear-gradient(135deg,transparent 0 22px,rgba(255,255,255,.018) 22px 44px),{t['bg']};color:{t['text']}}}
 [data-testid="stHeader"]{{background:transparent}}
 [data-testid="stSidebar"]{{background:linear-gradient(180deg,{t['card']},{t['bg']});border-right:1px solid {t['border']}}}
 .block-container{{padding-top:1.4rem;max-width:1240px}}
