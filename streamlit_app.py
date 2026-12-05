@@ -254,7 +254,7 @@ def set_handle_in_settings(driver, handle):
 
 
 def claim_flow(p, user=None):
-    """Claim a driver profile: handle, proof that the handle is yours (a code in your game display name) and then a login.
+    """Claim a driver profile: handle, team password and a consent tick, then a login. Turns on at once only if the handle matches the one on file; otherwise an admin approves it.
     user is set when an already logged-in personal account links another game account."""
     key = f"claim_{p}"
     S = st.session_state.setdefault(key, {"step": "start"})
@@ -267,50 +267,35 @@ def claim_flow(p, user=None):
         pre = ros.get(canon, {}).get("handle", "") if canon else ""
         handle = st.text_input("Your handle on the game site (the part after /racers/ in your profile link)", value=pre, key=f"{key}_hd_{canon}",
                                help="Filled in for you if your team already added it.")
-        if st.button("Next", key=f"{key}_next", type="primary"):
+        tpw = st.text_input("Your team password (the one your team uses to log in)", type="password", key=f"{key}_tpw",
+                            help="Shows you are on that team. Ask your team lead if you do not have it.")
+        ok = st.checkbox("This game account is mine, and I allow PLL Assistant to read its public profile page to fill in my race results.", key=f"{key}_ok")
+        if st.button("Next", key=f"{key}_next", type="primary", disabled=not ok):
             h = handle.strip().lstrip("@")
             rows = accounts_rows()
-            if not canon:
+            fails = st.session_state.get("fails", 0)
+            if fails >= 5:
+                st.error("Too many attempts. Reload the page in a few minutes.")
+            elif not canon:
                 st.error("No driver with that name. Use your name exactly as it appears in the league tables.")
             elif not SC.HANDLE_OK.match(h):
                 st.error("The handle can only use letters, numbers, dots, dashes and underscores.")
+            elif not check_password(ros[canon]["team"], tpw):
+                st.session_state["fails"] = fails + 1
+                st.error("That is not the team password for this driver's team.")
             elif AC.claimed_by(rows, driver=canon):
                 st.error("That driver is already claimed. Ask your team lead if it needs to be released.")
             elif AC.claimed_by(rows, handle=h):
                 st.error("That handle is already linked to another driver.")
             else:
-                S.update({"step": "verify", "driver": canon, "team": ros[canon]["team"], "handle": h, "auto": ros[canon]["handle"].lower() == h.lower(),
-                          "code": AC.new_code(), "tries": 0})
+                S.update({"step": "creds", "driver": canon, "team": ros[canon]["team"], "handle": h, "auto": ros[canon]["handle"].lower() == h.lower()})
                 st.rerun()
-    elif S["step"] == "verify":
-        st.markdown(f"**Step 2: show that @{S['handle']} is yours.** The helper can only link to a game account its owner agrees to link.")
-        st.markdown(f"1. In the game, set your **display name** to this code: `{S['code']}`  \n2. Come back here and press **Verify**  \n3. Change your display name back afterwards.")
-        c1, c2, c3 = st.columns(3)
-        if c1.button("Verify", key=f"{key}_ver", type="primary"):
-            S["tries"] += 1
-            if S["tries"] > 6:
-                st.error("Too many tries. Start again in a few minutes.")
-            else:
-                try:
-                    ok = AC.code_in_page(S["code"], SC.fetch_profile(S["handle"]))
-                except Exception:
-                    ok = False
-                if ok:
-                    S.update({"step": "creds", "verified": True})
-                    st.rerun()
-                st.error("The code was not found on that profile yet. Check the handle and the display name, then try again.")
-        if c2.button("I can't change my name", key=f"{key}_ask"):
-            S.update({"step": "creds", "verified": False})
-            st.rerun()
-        if c3.button("Back", key=f"{key}_back"):
-            st.session_state.pop(key, None)
-            st.rerun()
     elif S["step"] == "creds":
-        status = "Active" if (S.get("verified") and S.get("auto")) else "Pending"
+        status = "Active" if S.get("auto") else "Pending"
         if status == "Pending":
-            st.info("An admin will check this link before it turns on" + ("" if S.get("verified") else " because the handle was not verified") + ".")
+            st.info("Your team has no handle on file for this driver yet, so an admin will check @" + S["handle"] + " before the link turns on.")
         else:
-            st.success(f"Verified. @{S['handle']} is linked to {S['driver']}.")
+            st.success(f"Team password accepted and @{S['handle']} matches the one on file for {S['driver']}.")
         username = pw = pw2 = ""
         if not user:
             rows = accounts_rows()
