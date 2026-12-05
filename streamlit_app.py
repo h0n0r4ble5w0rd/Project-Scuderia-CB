@@ -237,6 +237,21 @@ def to_df(grid, header_row=0):
 
 @st.cache_data(ttl=300, show_spinner="Reading sheets...")
 def load():
+    """Read both workbooks. Google sometimes answers 429/5xx under load, so those are retried a few times before giving up."""
+    import time
+    import gspread
+    for attempt in range(4):
+        try:
+            return _load_once()
+        except gspread.exceptions.APIError as e:
+            code = getattr(e.response, "status_code", 0)
+            if code in (429, 500, 502, 503) and attempt < 3:
+                time.sleep(3 * (attempt + 1))
+                continue
+            raise
+
+
+def _load_once():
     gc = client()
     track = gc.open_by_key(st.secrets["app"]["PLLTRACK_ID"])
     stats = gc.open_by_key(st.secrets["app"]["PLLSTATS_ID"])
@@ -270,13 +285,14 @@ def load():
         stash = stash[stash["Driver"].astype(str).str.strip() != ""]
     except Exception:
         stash = pd.DataFrame(columns=["Team", "Driver", "Type", "Name", "Rarity", "Uses", "Updated"])
-    try:  # which of E/H/A/R each combo improves, kept in the sheet so it can be edited there
-        assign = {r[0].strip(): "".join(ch for ch in r[1].upper() if ch in "EHAR")
-                  for r in stats.worksheet("Settings").get_values("A2:B60") if len(r) > 1 and r[0].strip()}
+    try:  # one read of the Settings tab: combos A:B, effect map G:I, handles K:M
+        cfg = stats.worksheet("Settings").get_values("A1:M60")
     except Exception:
-        assign = {}
+        cfg = []
+    pick = lambda lo, hi: [(list(r) + [""] * 13)[lo:hi] for r in cfg]
+    assign = {r[0].strip(): "".join(ch for ch in r[1].upper() if ch in "EHAR") for r in pick(0, 2)[1:] if r[0].strip()}
     try:  # which car area each card effect helps (editable in the sheet)
-        emap = L.parse_effect_map(to_df(stats.worksheet("Settings").get_values("G1:I60")).to_dict("records"))
+        emap = L.parse_effect_map(to_df(pick(6, 9)).to_dict("records"))
     except Exception:
         emap = dict(L.DEFAULT_EFFECT_CAT)
     try:  # coins a card sells for, by rarity (table on the Driver tab)
@@ -285,7 +301,7 @@ def load():
         sells = {}
     try:  # driver -> site handle for profile scans
         handles = {}
-        for i, r in enumerate(stats.worksheet("Settings").get_values("K1:M60")):
+        for i, r in enumerate(pick(10, 13)):
             if i and r and r[0].strip():
                 handles[r[0].strip()] = {"handle": (r[1].strip() if len(r) > 1 else ""), "last": (r[2].strip() if len(r) > 2 else ""), "row": i + 1}
     except Exception:
@@ -1666,7 +1682,17 @@ def main():
         return
     role = st.session_state["role"]
     admin = role == "admin"
-    d = load()
+    try:
+        d = load()
+    except Exception as e:
+        code = getattr(getattr(e, "response", None), "status_code", 0)
+        hint = {403: "A sheet is not shared with the app's service account (or sharing was changed).", 404: "A sheet ID in the app settings is wrong or the sheet was deleted.",
+                429: "Google is limiting reads right now. Wait a minute and press Refresh data."}.get(code, "")
+        st.error("Could not read the sheets right now. " + (hint if is_admin() or code == 429 else "Tell your team lead.") + (f" (status {code})" if is_admin() and code else ""))
+        if st.button("Try again"):
+            load.clear()
+            st.rerun()
+        return
     pairs = all_pairs(d["pairs"])
     mine = TEAMS if admin else [role]
     mine_drivers = sorted(d["drivers"][d["drivers"]["Team"].isin(mine)]["Driver"].unique())
