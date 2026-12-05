@@ -85,3 +85,6 @@ Assistant tab, card screenshot scanning, and auto car and driver builds. The cod
 
 ## UI
 Styling lives in `css(role)` (per-team theme from THEMES): pill tabs, gradient hero with a checkered strip, accent-bordered metric cards, styled buttons/expanders/tables, a driver header card (avatar, level and rank pills, six stat bars) on Profile > Overview, and a feature strip on the login page. Button/tab text colour is picked automatically for contrast (`_on`). Fonts (Rajdhani, Inter) load from Google Fonts and fall back to system fonts if blocked.
+
+## Google quota
+The Sheets API allows about 60 read requests per minute for the whole app. `load()` now reads each workbook with one batch request (about 5 requests instead of 20+; note gspread's `worksheet()` itself costs a request), the Accounts tab is cached for 20 seconds, and a 429 shows "wait a minute" instead of an error. Avoid adding per-rerun `worksheet(...).get_values(...)` calls.

@@ -258,7 +258,9 @@ def accounts_ws(create=False):
         return ws
 
 
+@st.cache_data(ttl=20, show_spinner=False)
 def accounts_rows():
+    """The Accounts tab, kept for 20 seconds so a screen redraw does not read the sheet again. Cleared after every write."""
     ws = accounts_ws()
     return ws.get_values("A1:J500") if ws else []
 
@@ -268,15 +270,13 @@ def roster():
     """driver -> {team, handle}. Used before login, so it holds only names, teams and handles."""
     sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
     out = {}
-    for r in sh.worksheet("Driver").get_values("A2:B60"):
+    drv, hnd = _vals(sh, ["Driver!A2:B60", "Settings!K2:L60"])
+    for r in drv:
         if r and r[0].strip():
             out[r[0].strip()] = {"team": (r[1].strip() if len(r) > 1 else ""), "handle": ""}
-    try:
-        for r in sh.worksheet("Settings").get_values("K2:L60"):
-            if r and r[0].strip() in out and len(r) > 1:
-                out[r[0].strip()]["handle"] = r[1].strip().lstrip("@")
-    except Exception:
-        pass
+    for r in hnd:
+        if r and r[0].strip() in out and len(r) > 1:
+            out[r[0].strip()]["handle"] = r[1].strip().lstrip("@")
     return out
 
 
@@ -372,6 +372,7 @@ def claim_flow(p, user=None):
                     ws = accounts_ws(create=True)
                     cred = AC.hash_password(pw) if not user else AC.user_links(accounts_rows(), user)[0]["Credential"]
                     ws.append_row([user or username.strip(), cred, S["driver"], S["team"], S["handle"], status, f"{dt.date.today()}", "", "", S.get("discord", S["driver"])], value_input_option="RAW")
+                    accounts_rows.clear()
                     if status == "Active" and not roster().get(S["driver"], {}).get("handle"):
                         set_handle_in_settings(S["driver"], S["handle"])
                     st.session_state.pop(key, None)
@@ -464,54 +465,65 @@ def load():
             raise
 
 
+def _vals(sh, ranges, render=None):
+    """Several ranges of one workbook in a single request (Google allows about 60 read requests a minute, so this matters)."""
+    res = sh.values_batch_get(ranges, params={"valueRenderOption": render} if render else None)
+    return [vr.get("values", []) for vr in res.get("valueRanges", [])]
+
+
 def _load_once():
+    import gspread
     gc = client()
     track = gc.open_by_key(st.secrets["app"]["PLLTRACK_ID"])
     stats = gc.open_by_key(st.secrets["app"]["PLLSTATS_ID"])
 
-    ovr = to_df(track.worksheet("OVR").get_values("A1:K100", value_render_option="UNFORMATTED_VALUE"))
+    ovr_g = _vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0]
+    teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I8", "Pairs!F1:O47", "Synergy!A4:E100"])
+    core = ["Driver!A1:I60", "Car!A1:Z60", "Car!AA1:AJ60", "Skills!A1:AD400", "Sponsors!A1:AD200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
+    opt = ["Stash!A1:G3000", "Settings!A1:M60"]
+    try:
+        got = _vals(stats, core + opt)
+    except gspread.exceptions.APIError as e:
+        if getattr(e.response, "status_code", 0) != 400:  # 400 = an optional tab is missing: read without them
+            raise
+        got = _vals(stats, core) + [[], []]
+    drv_g, car_g, cost_g, sk_g, sp_g, rk_g, lg_g, sell_g, stash_g, cfg = got
+
+    ovr = to_df(ovr_g)
     ovr = ovr[ovr["Driver"].astype(str).str.strip() != ""].copy()
     for c in ["Daily AVG", "Ballast", "Daily Skill", "Ladder Skill", "Vej", "Composite", "Rank", "Tier"]:
         ovr[c] = pd.to_numeric(ovr[c], errors="coerce")
-    teams = to_df(track.worksheet("Teams").get_values("A4:I8"))
-    pairs_raw = track.worksheet("Pairs").get_values("F1:O47")
-    syn = to_df(track.worksheet("Synergy").get_values("A4:E100"))
+    teams = to_df(teams_g)
+    syn = to_df(syn_g)
     syn = syn[syn["Driver 1"].astype(str).str.strip() != ""]
 
-    drivers = to_df(stats.worksheet("Driver").get_values("A1:I60"))
+    drivers = to_df(drv_g)
     drivers = drivers[drivers["Driver"].astype(str).str.strip() != ""]
-    car = to_df(stats.worksheet("Car").get_values("A1:Z60"))
+    car = to_df(car_g)
     car = car[car["Driver"].astype(str).str.strip() != ""]
-    costs = L.parse_costs(stats.worksheet("Car").get_values("AA1:AJ60"))
-    skills = to_df(stats.worksheet("Skills").get_values("A1:AD400"))
+    costs = L.parse_costs(cost_g)
+    skills = to_df(sk_g)
     skills = skills[skills["Name"].astype(str).str.strip() != ""]
-    sponsors = to_df(stats.worksheet("Sponsors").get_values("A1:AD200"))
+    sponsors = to_df(sp_g)
     sponsors = sponsors[sponsors["Name"].astype(str).str.strip() != ""]
-    ranked = to_df(stats.worksheet("Ranked").get_values("A1:V60"))
+    ranked = to_df(rk_g)
     ranked = ranked[ranked["Map"].astype(str).str.strip() != ""]
-    log = to_df(stats.worksheet("Loadout Log").get_values("A1:L2000"))
+    log = to_df(lg_g)
     if not log.empty:
         log["_row"] = range(2, len(log) + 2)  # sheet row, so an edited loadout can be updated in place
     log = log[log["Driver"].astype(str).str.strip() != ""] if not log.empty else log
-    try:
-        stash = to_df(stats.worksheet("Stash").get_values("A1:G3000"))
+    if stash_g:
+        stash = to_df(stash_g)
         stash = stash[stash["Driver"].astype(str).str.strip() != ""]
-    except Exception:
+    else:
         stash = pd.DataFrame(columns=["Team", "Driver", "Type", "Name", "Rarity", "Uses", "Updated"])
-    try:  # one read of the Settings tab: combos A:B, effect map G:I, handles K:M
-        cfg = stats.worksheet("Settings").get_values("A1:M60")
-    except Exception:
-        cfg = []
     pick = lambda lo, hi: [(list(r) + [""] * 13)[lo:hi] for r in cfg]
     assign = {r[0].strip(): "".join(ch for ch in r[1].upper() if ch in "EHAR") for r in pick(0, 2)[1:] if r[0].strip()}
     try:  # which car area each card effect helps (editable in the sheet)
         emap = L.parse_effect_map(to_df(pick(6, 9)).to_dict("records"))
     except Exception:
         emap = dict(L.DEFAULT_EFFECT_CAT)
-    try:  # coins a card sells for, by rarity (table on the Driver tab)
-        sells = L.sell_values(stats.worksheet("Driver").get_values("J1:O60"))
-    except Exception:
-        sells = {}
+    sells = L.sell_values(sell_g)
     try:  # driver -> site handle for profile scans
         handles = {}
         for i, r in enumerate(pick(10, 13)):
@@ -711,6 +723,9 @@ def team_of(d, name):
 
 
 def save_error(e):
+    if "429" in str(e) or "Quota" in str(e):
+        st.warning("Google is limiting how fast the app can use the sheets. Wait about a minute and try again.")
+        return
     st.error(f"Could not save: {e}" if is_admin() else "Could not save right now. Tell your team lead.")
 
 
@@ -1557,6 +1572,7 @@ def tab_accounts_admin(d):
         try:
             ws = accounts_ws()
             ws.batch_update([{"range": f"F{r}", "values": [["Active"]]} for r in pick], value_input_option="RAW")
+            accounts_rows.clear()
             for r in pick:
                 x = next(x for x in links if x["_row"] == r)
                 if not roster().get(x["Driver"], {}).get("handle") or roster()[x["Driver"]]["handle"].lower() != x["Handle"].lower():
@@ -1569,6 +1585,7 @@ def tab_accounts_admin(d):
             ws = accounts_ws()
             for r in sorted(pick, reverse=True):
                 ws.delete_rows(r)
+            accounts_rows.clear()
             st.rerun()
         except Exception as e:
             save_error(e)
@@ -1582,6 +1599,7 @@ def tab_accounts_admin(d):
             try:
                 cred = AC.hash_password(np)
                 accounts_ws().batch_update([{"range": f"B{x['_row']}", "values": [[cred]]} for x in links if x["Username"] == u], value_input_option="RAW")
+                accounts_rows.clear()
                 st.success("Password changed.")
             except Exception as e:
                 save_error(e)
