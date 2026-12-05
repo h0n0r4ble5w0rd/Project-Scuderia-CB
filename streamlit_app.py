@@ -15,10 +15,19 @@ import pll_logic as L
 import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
+import pll_trends as TR
 if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
-st.set_page_config(page_title="PLL Assistant", page_icon="🏁", layout="wide")
+def beta_on() -> bool:
+    """Closed beta build: only admins get in, and the beta-only tabs show. Set BETA = "true" under [app] on the beta deployment."""
+    try:
+        return str(st.secrets.get("app", {}).get("BETA", "false")).lower() in ("1", "true", "yes")
+    except Exception:
+        return False
+
+
+st.set_page_config(page_title="PLL Assistant (beta)" if beta_on() else "PLL Assistant", page_icon="🧪" if beta_on() else "🏁", layout="wide")
 
 TEAMS = ["Edge", "BMW", "Carbon", "Ferrari"]
 PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": (40, 47)}  # 1-based data rows on Pairs
@@ -502,6 +511,8 @@ def login():
         st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🏁 PLL Assistant</h1><p>Your Pit Lane Legends pit wall</p></div></div>'
                     '<div class="flagbar"></div><div class="lfeat"><div>🔧 Plan car upgrades and see what they cost</div><div>🃏 Build loadouts from your stash</div>'
                     '<div>📈 Track your results and rank</div><div>🔗 Find combos worth chasing</div></div>', unsafe_allow_html=True)
+        if beta_on():
+            st.warning("🧪 Closed beta. Admins only. The live app is somewhere else.")
         with st.form("login"):
             user = st.text_input("Username")
             pw = st.text_input("Password", type="password")
@@ -2003,6 +2014,77 @@ def tab_profile(d, mine_drivers, pairs):
             tab_scan_driver(d, name)
 
 
+@st.cache_data(ttl=300, show_spinner="Reading trends...")
+def trend_data():
+    track = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
+    v, l = _vals(track, ["Vej!A1:Z60", "Ladder!A1:Z60"], "UNFORMATTED_VALUE")
+    return TR.parse_series(v, 3), TR.parse_series(l, 5)
+
+
+def _trend_block(series, what, key):
+    if not series:
+        st.info(f"No {what} results yet.")
+        return
+    days = TR.by_day(series)
+    sm = TR.summary(series)
+    st.caption("Lower is better. DNF and AFG are left out of the numbers and listed under Misses.")
+    c1, c2, c3 = st.columns(3)
+    full = days[days["Entries"] >= max(3, int(days["Entries"].max() * 0.6))]
+    last = full.iloc[-1] if not full.empty else days.iloc[-1]
+    c1.metric(f"Latest full day ({last['Day']}) median", f"{last['Median']:.0f}")
+    c2.metric("Days of data", len(days))
+    c3.metric("Drivers", len(sm))
+    st.markdown("**League by day**")
+    st.line_chart(days.set_index("Day")[["Median", "Best", "Worst"]] if what == "Vej" else days.set_index("Day")[["Median"]])
+    if (days["Entries"] < days["Entries"].max() * 0.6).any():
+        st.caption("A day with few entries (still filling in) is not comparable with full days.")
+    st.markdown("**Team medians**")
+    tm = sm.groupby("Team")["Median"].median().sort_values().round(1).rename("Median of driver medians").reset_index()
+    st.dataframe(tm, hide_index=True, width="stretch")
+    st.markdown("**Drivers**")
+    st.dataframe(sm.sort_values("Median"), hide_index=True, width="stretch",
+                 column_config={c: st.column_config.NumberColumn(c, format="%.0f") for c in ["Median", "Best", "Worst", "First", "Latest", "Change"]})
+    st.markdown("**Outliers**")
+    ratio = st.select_slider("How odd counts as an outlier (times the driver's usual)", options=[2, 2.5, 3, 4, 5, 8], value=3, key=f"tr_ratio_{key}")
+    out = TR.outliers(series, ratio)
+    if out.empty:
+        st.caption("Nothing that far from a driver's usual.")
+    else:
+        st.dataframe(out, hide_index=True, width="stretch", column_config={"Usual": st.column_config.NumberColumn("Usual", format="%.0f"), "Times": st.column_config.NumberColumn("Times", format="%.1fx")})
+        st.caption("Usual = the median of that driver's other results. Needs 3+ results per driver; with only 3, treat it as a hint.")
+    st.markdown("**Compare drivers**")
+    names = [s["driver"] for s in series]
+    pick = st.multiselect("Drivers", names, default=[n for n in ["H0n0r", "Precise", "Riley"] if n in names][:3], key=f"tr_pick_{key}")
+    if pick:
+        ser = {s["driver"]: {lab: v for lab, v, _ in s["days"]} for s in series if s["driver"] in pick}
+        st.line_chart(pd.DataFrame(ser).reindex([x for x in days["Day"]]))
+
+
+def tab_trends(d):
+    try:
+        vej, lad = trend_data()
+    except Exception as e:
+        st.error("Could not read the Vej and Ladder tabs right now." + (f" ({e.__class__.__name__})" if is_admin() else ""))
+        return
+    a, b, c = st.tabs(["Vej", "Ladder", "Builds vs results"])
+    with a:
+        _trend_block(vej, "Vej", "vej")
+    with b:
+        _trend_block(lad, "Ladder", "lad")
+    with c:
+        df, cors = TR.build_vs_results(d["car"], d["ovr"], vej, lad)
+        if df.empty:
+            st.info("No builds filled in yet.")
+            return
+        st.caption(f"{len(df)} drivers have a build in the sheet. Totals add Engine to ECU, like the sheet. Negative = more stats, better finishes.")
+        st.dataframe(cors, hide_index=True, width="stretch", column_config={c2: st.column_config.NumberColumn(c2, format="%.2f") for c2 in ["Total stats", "Engine only"]})
+        st.dataframe(df, hide_index=True, width="stretch",
+                     column_config={"Daily": st.column_config.NumberColumn("Daily", format="%.0f"), "Vej": st.column_config.NumberColumn("Vej", format="%.0f"),
+                                    "Ladder": st.column_config.NumberColumn("Ladder", format="%.0f"), "Composite": st.column_config.NumberColumn("Composite", format="%.2f"),
+                                    "Vs build": st.column_config.NumberColumn("Vs build", format="%+d", help="Build rank minus result rank. Positive = doing better than the build suggests.")})
+        st.caption("A small group and mostly one team, so this shows a lean, not a rule. Driver level moves together with build.")
+
+
 def tab_ranked(d):
     q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search")
     rk = d["ranked"]
@@ -2355,6 +2437,14 @@ def main():
         return
     role = st.session_state["role"]
     admin = role == "admin"
+    if beta_on() and not admin:
+        st.markdown(css(role), unsafe_allow_html=True)
+        st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🧪 Closed beta</h1><p>This version is not open yet.</p></div></div><div class="flagbar"></div>', unsafe_allow_html=True)
+        st.info("This is the private test version. The normal PLL Assistant is still where you left it.")
+        if st.button("Log out"):
+            forget()
+            st.rerun()
+        return
     try:
         d = load()
     except Exception as e:
@@ -2392,17 +2482,17 @@ def main():
 
     st.markdown(css(role), unsafe_allow_html=True)
     who = st.session_state.get("user")
-    chips = f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
+    chips = ('<span class="hchip">🧪 BETA</span>' if beta_on() else "") + f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
     st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><div class="htag">Pit Lane Legends</div><h1>PLL Assistant</h1>'
                 f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>'
                 '<div class="flagbar"></div>', unsafe_allow_html=True)
     ribbon(d, role, admin, mine_drivers)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
-              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant"}
+              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Trends": "📈 Trends"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
     drivers_assistant = ai_on() and str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
     if admin:
-        names += ["Teams", "Synergy", "Accounts"] + (["Assistant"] if ai_on() else [])
+        names += ["Teams", "Synergy", "Accounts"] + (["Trends"] if beta_on() else []) + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
     tabs = dict(zip(names, st.tabs([labels[n] for n in names])))
@@ -2422,6 +2512,9 @@ def main():
             st.dataframe(d["syn"], hide_index=True, width="stretch")
         with tabs["Accounts"]:
             tab_accounts_admin(d)
+        if beta_on():
+            with tabs["Trends"]:
+                tab_trends(d)
         if ai_on():
             with tabs["Assistant"]:
                 pairs_text = pairs.to_csv(index=False) if not pairs.empty else ""

@@ -1,0 +1,24 @@
+# 🧪 PLL Assistant closed beta
+
+The beta is the `beta` branch of this repo. The live app keeps running from `main`, so nothing here changes it.
+
+## What is different in the beta
+- **Admins only.** Anyone else who logs in sees a "closed beta" page and no data is loaded for them.
+- **BETA chip** in the header, a warning on the login page, and the browser tab says "(beta)".
+- **📈 Trends tab (admin):** Vej and Ladder by day, who is improving or slipping, odd results (you pick how odd), team medians, driver comparison lines, and builds vs results.
+- Version shows as **2.1-beta** in the patch notes.
+
+## Set it up on Streamlit Cloud (one time, about 5 minutes)
+1. Streamlit Community Cloud, **Create app**, same repo `h0n0r4ble5w0rd/Project-Scuderia-CB`.
+2. **Branch:** `beta`. **Main file:** `streamlit_app.py`.
+3. Pick a different web address, for example `pll-beta`.
+4. **Advanced settings, Secrets:** paste the same secrets as the live app, then change/add:
+   - `BETA = "true"` under `[app]`
+   - a different, long random `SESSION_SECRET` under `[app]`
+5. Optional extra lock: in the app's **Share** settings, set it to private and invite only your own email. Then people need both that and an admin login.
+
+## Things to know
+- The beta uses the **same Google Sheets** as the live app, so anything you save there is real. For a safe sandbox, make copies of PLLTrack and PLLStats, share them with the service account, and put the copies' IDs in the beta's secrets.
+- AI features stay off unless you set `AI_FEATURES = "true"` in the beta's secrets.
+- Do not merge `beta` into `main` until you are ready to go live. To go live: merge, set the version in `patch_notes.py`, and the beta-only tab either stays behind `BETA` or is opened up.
+- Updating the beta: any push to `beta` redeploys it.
