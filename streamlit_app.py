@@ -72,7 +72,13 @@ def _on(hex_color):
 def css(role):
     t = THEMES.get(role, THEMES["admin"])
     on = _on(t["accent"])
-    art_css = (".hero{background:url(\"" + HERO_ART + "\") right center/cover no-repeat," + t["hero_bg"] + "}.hero:after{display:none}") if beta_on() else ""
+    art_css = ""
+    if beta_on():  # racing art behind the header, plus a faint, oversized copy of the team logo
+        art_css = (".hero{background:url(\"" + HERO_ART + "\") right center/cover no-repeat," + t["hero_bg"] + "}.hero:after{display:none}"
+                   ".hero>*{position:relative;z-index:1}"
+                   ".hero:before{content:\"\";position:absolute;z-index:0;right:4%;top:50%;height:200%;aspect-ratio:1;transform:translateY(-50%);pointer-events:none;"
+                   "background:url(\"" + team_logo(role) + "\") center/contain no-repeat;opacity:.16;"
+                   "-webkit-mask-image:radial-gradient(closest-side,#000 45%,transparent 100%);mask-image:radial-gradient(closest-side,#000 45%,transparent 100%)}")
     return f"""<style>
 @import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Inter:wght@400;500;600&display=swap');
 html,body,.stApp{{font-family:'Inter',system-ui,sans-serif}}
@@ -2084,7 +2090,8 @@ PLAIN_LABEL = {"Profile": "My profile"}  # the menu draws its own icons, so labe
 
 def nav_icons(key, names):
     """Draw the icon set in front of a radio's items (matched by the widget key)."""
-    st.markdown(f"<style>{ART.icon_css(f'.st-key-{key}', names)}</style>", unsafe_allow_html=True)
+    acc = THEMES.get(st.session_state.get("role"), THEMES["admin"])["accent"]
+    st.markdown(f"<style>{ART.icon_css(f'.st-key-{key}', names, color=acc)}</style>", unsafe_allow_html=True)
 
 
 SUBS = {"Home": ["Standings", "Teams"], "Build": ["Car Planner", "Driver Skills", "Loadout", "Stash"], "Profile": ["Overview", "Race data", "Account"],

@@ -44,13 +44,16 @@ def data_uri(svg):
     return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
 
 
-def icon_css(selector, names, size=18):
-    """CSS that puts each name's icon in front of the matching radio label under `selector` (labels counted in order), coloured by the text."""
+def icon_css(selector, names, size=18, color=None):
+    """CSS that puts each name's icon in front of the matching radio label under `selector` (labels counted in order).
+    The icon is `color` (a team colour) when given, else the text colour. The picked item always uses its own text colour, so it stays readable on the filled pill."""
     out = []
     for i, n in enumerate(names, 1):
         uri = data_uri(icon_svg(n, 24, "#000"))
-        out.append(f'{selector} label:nth-of-type({i})::before{{content:"";flex:none;width:{size}px;height:{size}px;margin-right:9px;background:currentColor;'
+        out.append(f'{selector} label:nth-of-type({i})::before{{content:"";flex:none;width:{size}px;height:{size}px;margin-right:9px;background:{color or "currentColor"};'
                    f'-webkit-mask:url({uri}) center/contain no-repeat;mask:url({uri}) center/contain no-repeat}}')
+    if color:
+        out.append(f'.stApp {selector} label:has(input:checked)::before{{background:currentColor !important}}')
     return "".join(out)
 
 
