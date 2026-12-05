@@ -50,11 +50,38 @@ def icon_css(selector, names, size=18, color=None):
     out = []
     for i, n in enumerate(names, 1):
         uri = data_uri(icon_svg(n, 24, "#000"))
-        out.append(f'{selector} label:nth-of-type({i})::before{{content:"";flex:none;width:{size}px;height:{size}px;margin-right:9px;background:{color or "currentColor"};'
+        out.append(f'{selector} label:nth-of-type({i})::before{{content:"";display:inline-block;vertical-align:middle;flex:none;width:{size}px;height:{size}px;margin-right:9px;background:{color or "currentColor"};'
                    f'-webkit-mask:url({uri}) center/contain no-repeat;mask:url({uri}) center/contain no-repeat}}')
     if color:
         out.append(f'.stApp {selector} label:has(input:checked)::before{{background:currentColor !important}}')
     return "".join(out)
+
+
+def icon_css_by_name(color, size=18):
+    """Icons keyed by a data-ico="Name" attribute that a tiny script puts on each menu item (matched by its text), so it needs no widget keys.
+    The picked item uses its own text colour so it stays readable on the filled pill."""
+    base = '[data-testid="stSidebar"] [role="radiogroup"] label[data-ico="%s"]::before'
+    out = []
+    for n in ICONS:
+        uri = data_uri(icon_svg(n, 24, "#000"))
+        out.append((base % n) + f'{{content:"";display:inline-block;vertical-align:middle;flex:none;width:{size}px;height:{size}px;margin-right:9px;background:{color};'
+                    f'-webkit-mask:url({uri}) center/contain no-repeat;mask:url({uri}) center/contain no-repeat}}')
+    out.append('.stApp [data-testid="stSidebar"] [role="radiogroup"] label[data-ico]:has(input:checked)::before{background:currentColor !important}')
+    return "".join(out)
+
+
+def icon_tagger_js(extra=None):
+    """A script that tags each sidebar menu item with data-ico (its icon name) and keeps doing so when the page reruns. Runs in the parent page."""
+    import json
+    m = {n: n for n in ICONS}
+    m.update(extra or {})
+    return ("<script>(function(){try{var w=window.parent,d=w.document,m=" + json.dumps(m) + ";"
+            "function ap(){d.querySelectorAll('[data-testid=\"stSidebar\"] [role=\"radiogroup\"] label').forEach(function(l){"
+            "var c=l.querySelector('p')||l.querySelector('[data-testid=\"stMarkdownContainer\"]'),t=((c||l).textContent||'').trim();if(m[t]){if(l.getAttribute('data-ico')!==m[t])l.setAttribute('data-ico',m[t]);}"
+            "else if(l.hasAttribute('data-ico'))l.removeAttribute('data-ico');});}"
+            "w.__pllIcoAp=ap;ap();"
+            "if(!w.__pllIcoObs){w.__pllIcoObs=new w.MutationObserver(function(){w.requestAnimationFrame(function(){if(w.__pllIcoAp)w.__pllIcoAp();});});"
+            "w.__pllIcoObs.observe(d.body,{childList:true,subtree:true,characterData:true});}}catch(e){}})();</script>")
 
 
 # ------------------------------------------------------------------ rank medals and tier badges (fixed colours, so they read the same on every team theme)

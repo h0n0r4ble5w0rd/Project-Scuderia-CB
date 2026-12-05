@@ -75,6 +75,7 @@ def css(role):
     art_css = ""
     if beta_on():  # racing art behind the header, plus a faint, oversized copy of the team logo
         art_css = (".hero{background:url(\"" + HERO_ART + "\") right center/cover no-repeat," + t["hero_bg"] + "}.hero:after{display:none}"
+                   + ART.icon_css_by_name(t["accent"]) +
                    ".hero>*{position:relative;z-index:1}"
                    ".hero:before{content:\"\";position:absolute;z-index:0;right:4%;top:50%;height:200%;aspect-ratio:1;transform:translateY(-50%);pointer-events:none;"
                    "background:url(\"" + team_logo(role) + "\") center/contain no-repeat;opacity:.16;"
@@ -2085,13 +2086,14 @@ def tab_profile(d, mine_drivers, pairs, section=None):
 
 PAGE_LABEL = {"Home": "🏠 Home", "Build": "🔧 Build", "Profile": "👤 My profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Synergy": "🔗 Synergy",
               "Accounts": "🔑 Accounts", "Trends": "📈 Trends", "Assistant": "🤖 Assistant"}
-PLAIN_LABEL = {"Profile": "My profile"}  # the menu draws its own icons, so labels are plain text
+PLAIN_LABEL = {"Profile": "My profile"}
+PLAIN_TO_ICON = {"My profile": "Profile"}  # the menu draws its own icons, so labels are plain text
 
 
 def nav_icons(key, names):
-    """Draw the icon set in front of a radio's items (matched by the widget key)."""
+    """Draw the icon set in front of a radio's items (matched by the widget key). Collected and written once per run by nav_menu."""
     acc = THEMES.get(st.session_state.get("role"), THEMES["admin"])["accent"]
-    st.markdown(f"<style>{ART.icon_css(f'.st-key-{key}', names, color=acc)}</style>", unsafe_allow_html=True)
+    st.session_state.setdefault("_ico_rules", []).append(ART.icon_css(f'.st-key-{key}', names, color=acc))
 
 
 SUBS = {"Home": ["Standings", "Teams"], "Build": ["Car Planner", "Driver Skills", "Loadout", "Stash"], "Profile": ["Overview", "Race data", "Account"],
@@ -2153,6 +2155,9 @@ def nav_menu(main_pages, admin_pages, hidden=()):
                 clicked = pick
             if idx is not None:
                 sections()  # the open page's sections, right under it
+    rules = st.session_state.pop("_ico_rules", [])
+    if rules:  # one style block for every menu list (a block per list would add gaps to the menu)
+        st.markdown("<style>" + "".join(rules) + "</style>", unsafe_allow_html=True)
     new = clicked or page
     st.session_state["page"] = new
     try:
@@ -2768,6 +2773,12 @@ def _main(pov=None):
             st.link_button(f"👤 My game profile: {h}", f"https://racing.mdesigns.dk/racers/{h}", width="stretch")
         if beta_on():
             st.toggle("Menu layout (experimental)", value=True, key="exp_layout", help="Off = the old tabs along the top.")
+        if menu_layout:  # tags each menu item with its icon name (the icons themselves are drawn by CSS)
+            try:
+                import streamlit.components.v1 as components
+                components.html(ART.icon_tagger_js(PLAIN_TO_ICON), height=0)
+            except Exception:
+                pass
 
     st.markdown(css(role), unsafe_allow_html=True)
     who = st.session_state.get("user")
