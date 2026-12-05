@@ -493,7 +493,7 @@ def stars(n) -> str:
 
 def sell_price(row: dict):
     for k, v in (row or {}).items():
-        if "sell" in str(k).lower() and str(v).strip():
+        if any(w in str(k).lower() for w in ("sell", "price")) and str(v).strip():
             return num(v, None)
     return None
 

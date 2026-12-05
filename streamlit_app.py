@@ -19,7 +19,6 @@ st.set_page_config(page_title="PLL Assistant", page_icon="🏁", layout="wide")
 TEAMS = ["Edge", "BMW", "Carbon", "Ferrari"]
 PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": (40, 47)}  # 1-based data rows on Pairs
 STAT_COLS = ["Pace", "Focus", "Control", "Craft", "Intel", "Nerve"]
-MODES = ["Daily", "Ladder", "Vej", "Ranked", "Other"]
 RARITIES = ["Bronze", "Silver", "Gold", "Platinum", "Diamond"]
 RARITY_ICON = {"Bronze": "🟤", "Silver": "⚪", "Gold": "🟡", "Platinum": "🔷", "Diamond": "💎"}
 STATUS_ICON = {"Locked": "🔒 Locked", "Active (part strength)": "🟡 Active", "Full": "🟢 Full"}
@@ -255,9 +254,9 @@ def load():
     car = to_df(stats.worksheet("Car").get_values("A1:Z60"))
     car = car[car["Driver"].astype(str).str.strip() != ""]
     costs = L.parse_costs(stats.worksheet("Car").get_values("AA1:AJ60"))
-    skills = to_df(stats.worksheet("Skills").get_values("A1:Z400"))
+    skills = to_df(stats.worksheet("Skills").get_values("A1:AD400"))
     skills = skills[skills["Name"].astype(str).str.strip() != ""]
-    sponsors = to_df(stats.worksheet("Sponsors").get_values("A1:J200"))
+    sponsors = to_df(stats.worksheet("Sponsors").get_values("A1:AD200"))
     sponsors = sponsors[sponsors["Name"].astype(str).str.strip() != ""]
     ranked = to_df(stats.worksheet("Ranked").get_values("A1:V60"))
     ranked = ranked[ranked["Map"].astype(str).str.strip() != ""]
@@ -272,11 +271,11 @@ def load():
         stash = pd.DataFrame(columns=["Team", "Driver", "Type", "Name", "Rarity", "Uses", "Updated"])
     try:  # which of E/H/A/R each combo improves, kept in the sheet so it can be edited there
         assign = {r[0].strip(): "".join(ch for ch in r[1].upper() if ch in "EHAR")
-                  for r in stats.worksheet("Combo Assignments").get_values("A2:B60") if len(r) > 1 and r[0].strip()}
+                  for r in stats.worksheet("Settings").get_values("A2:B60") if len(r) > 1 and r[0].strip()}
     except Exception:
         assign = {}
     try:  # which car area each card effect helps (editable in the sheet)
-        emap = L.parse_effect_map(to_df(stats.worksheet("Effect Map").get_values("A1:C60")).to_dict("records"))
+        emap = L.parse_effect_map(to_df(stats.worksheet("Settings").get_values("G1:I60")).to_dict("records"))
     except Exception:
         emap = dict(L.DEFAULT_EFFECT_CAT)
     ratings = {"Skill": L.card_ratings(skills.to_dict("records")), "Sponsor": L.card_ratings(sponsors.to_dict("records"))}
@@ -380,7 +379,12 @@ def write_chart(driver, team, cards):
         if updates:
             ws.batch_update(updates, value_input_option="USER_ENTERED")
     if log:
-        ss.worksheet("Scan Log").append_rows(log, value_input_option="USER_ENTERED")
+        try:
+            logws = ss.worksheet("Scan Log")
+        except Exception:  # the tab is only needed once scanning is switched on
+            logws = ss.add_worksheet("Scan Log", rows=2000, cols=9)
+            logws.append_row(["Date", "Team", "Driver", "Type", "Name", "Rarity", "Action", "Field", "Value"])
+        logws.append_rows(log, value_input_option="USER_ENTERED")
     load.clear()
     return log
 
@@ -889,7 +893,7 @@ def load_pick(name, pick):
     n = st.session_state.get(f"lo_pf_n_{name}", 0) + 1
     st.session_state[f"lo_pf_n_{name}"] = n
     st.session_state[f"lo_pf_{name}"] = {"Skill": pick["Skill"], "Skill rarity": pick["Skill rarity"], "Sponsor": pick["Sponsor"],
-                                         "Sponsor rarity": pick["Sponsor rarity"], "n": n}
+                                         "Sponsor rarity": pick["Sponsor rarity"], "Mode": pick.get("Style", ""), "n": n}
     st.session_state[f"lo_force_{name}"] = NEW_LOADOUT
     st.toast("Loaded into your Loadout tab")
 
@@ -938,16 +942,15 @@ def tab_loadout(d, name):
         if stars_for(d, kd, nm) or extra:
             st.caption(f"{nm}: {stars_for(d, kd, nm)}{extra}")
     st.caption("A card is used once on the Daily and stays active for all the non-ranked rounds that day.")
-    c1, c2 = st.columns(2)
-    mode = c1.selectbox("Mode", MODES, index=MODES.index(base["Mode"]) if base.get("Mode") in MODES else 0, key=f"lo_mode_{name}_{sid}")
-    place = c2.text_input("Placement (leave blank to just record the loadout)", value=str(base.get("Placement", "")) if cur else "", key=f"lo_pl_{name}_{sid}")
+    mode = str(base.get("Mode", "") or "")  # the recommendation style it came from, if any
+    place = st.text_input("Placement (leave blank to just record the loadout)", value=str(base.get("Placement", "")) if cur else "", key=f"lo_pl_{name}_{sid}")
     notes = st.text_input("Notes", value=str(base.get("Notes", "")) if cur else "", key=f"lo_nt_{name}_{sid}")
     newd = {"Skill": skill, "Skill rarity": srar, "Sponsor": spon, "Sponsor rarity": sprar, "Mode": mode, "Placement": place.strip()}
     kind = L.loadout_change_kind(cur, newd) if cur else "new"
     if cur and kind == "update":
-        st.info("Same cards and mode, so saving **updates this entry**. Only the placement and notes change.")
+        st.info("Same cards, so saving **updates this entry**. Only the placement and notes change.")
     elif cur:
-        st.info("The cards, mode or placement changed, so saving **adds a new entry** and keeps the old one.")
+        st.info("The cards or placement changed, so saving **adds a new entry** and keeps the old one.")
     if st.button("Update this loadout" if kind == "update" else "Save as a new entry", key=f"lo_save_{name}_{sid}", type="primary"):
         if place.strip() and not place.strip().isdigit():
             st.error("Placement must be a whole number.")
@@ -1094,38 +1097,39 @@ def tab_stash(d, name):
                         st.caption("The assistant can misread a screenshot. Check the table; cards with a note, or without high confidence, are never written to the chart.")
 
     st.markdown("**Recommended loadouts from your stash**")
-    mode = st.radio("What do you want from your loadout?", L.MODES, horizontal=True, key=f"st_mode_{name}")
-    st.caption(L.MODE_HELP[mode])
     lg = d["log"]
     logv = lg[lg["Team"] == team] if (lg is not None and not lg.empty) else lg
     stats = {(r["Skill"], r["Skill rarity"], r["Sponsor"], r["Sponsor rarity"]): r["Avg placement"]
              for r in (L.combos_from_log(logv.to_dict("records")) if logv is not None and not logv.empty else [])}
-    lv = car_levels(d, name)
-    build = L.build_strength(lv)
-    if build and mode in ("Complimentary", "Supplementary"):
+    build = L.build_strength(car_levels(d, name))
+    if build:
         st.caption("Your build: " + " · ".join(f"{L.CATEGORY[c]} {round(v * 10)}/10" for c, v in build.items()))
-    picks, note = L.recommend_loadouts(ents, d["skills"].to_dict("records"), d["sponsors"].to_dict("records"), mode, stats,
-                                       build=build, effect_cat=d.get("emap"), ratings=d.get("ratings", {}).get("Skill"))
-    if picks:
-        show = pd.DataFrame(picks).drop(columns=["_nodata", "Skill count", "Sponsor count"])
-        show["Skill rarity"] = show["Skill rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
-        show["Sponsor rarity"] = show["Sponsor rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
-        st.dataframe(show, hide_index=True, width="stretch", column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d")})
-        p1, p2 = st.columns([1, 2])
-        which = p1.selectbox("Pick", list(range(1, len(picks) + 1)), key=f"st_pick_{name}")
-        p2.button("Load this pick into my Loadout tab", key=f"st_pickgo_{name}", on_click=load_pick, args=(name, picks[which - 1]))
-    if note:
-        st.caption(note)
-    if mode == "High Risk High Reward":
-        rc, rt = L.risk_ratings(d["skills"].to_dict("records"), d.get("ratings", {}).get("Skill"))
-        if rc:
-            with st.expander("Which risks pay off? (reward:risk for every card with a drawback)"):
-                st.caption("Reward adds up a card's gains; risk is its drawback. A higher reward:risk means more gain per unit of risk (A is best, D is worst).")
-                st.markdown("**By kind of risk**")
-                st.dataframe(pd.DataFrame(rt), hide_index=True, width="stretch")
-                st.markdown("**By card**")
-                st.dataframe(pd.DataFrame(rc), hide_index=True, width="stretch")
-    st.caption("Scores compare only your own cards within the chosen style. Card effect data in the sheet is still being filled in. "
+    skr, spr = d["skills"].to_dict("records"), d["sponsors"].to_dict("records")
+    for mode, tb in zip(L.MODES, st.tabs(L.MODES)):
+        with tb:
+            st.caption(L.MODE_HELP[mode])
+            picks, note = L.recommend_loadouts(ents, skr, spr, mode, stats, build=build, effect_cat=d.get("emap"),
+                                               ratings=d.get("ratings", {}).get("Skill"))
+            if picks:
+                show = pd.DataFrame(picks).drop(columns=["_nodata", "Skill count", "Sponsor count"])
+                show["Skill rarity"] = show["Skill rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
+                show["Sponsor rarity"] = show["Sponsor rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
+                st.dataframe(show, hide_index=True, width="stretch", column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d")})
+                p1, p2 = st.columns([1, 2])
+                which = p1.selectbox("Pick", list(range(1, len(picks) + 1)), key=f"st_pick_{name}_{mode}")
+                p2.button("Load this pick into my Loadout tab", key=f"st_pickgo_{name}_{mode}", on_click=load_pick, args=(name, {**picks[which - 1], "Style": mode}))
+            if note:
+                st.caption(note)
+            if mode == "High Risk High Reward":
+                rc, rt = L.risk_ratings(skr, d.get("ratings", {}).get("Skill"))
+                if rc:
+                    with st.expander("Which risks pay off? (reward:risk for every card with a drawback)"):
+                        st.caption("Reward adds up a card's gains; risk is its drawback. A higher reward:risk means more gain per unit of risk (A is best, D is worst).")
+                        st.markdown("**By kind of risk**")
+                        st.dataframe(pd.DataFrame(rt), hide_index=True, width="stretch")
+                        st.markdown("**By card**")
+                        st.dataframe(pd.DataFrame(rc), hide_index=True, width="stretch")
+    st.caption("Scores compare only your own cards within each style. Card effect data in the sheet is still being filled in. "
                "Logged avg placement is lower-is-better and comes from loadouts your team has logged.")
 
 
@@ -1218,7 +1222,7 @@ def tab_combos(d, role, mine_drivers):
         t = THEMES.get(role, THEMES["admin"])
         components.html(combo_visual.build_html(parts, combos, levels, t), height=max(560, 42 * len(parts) + 190), scrolling=True)
         st.caption("E = Engine, H = Handling, A = Aero, R = Reliability. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
-                   "Which category a combo improves comes from the Combo Assignments tab.")
+                   "Which category a combo improves comes from the Settings tab.")
     comp = {r["Driver"]: float(r["Composite"]) for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}
     all_levels = {}
     for drv in d["drivers"]["Driver"]:
