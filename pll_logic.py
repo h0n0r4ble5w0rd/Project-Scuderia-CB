@@ -356,10 +356,10 @@ DRAWBACK_WEIGHT = 5.0               # a drawback multiplier of 2.3* costs 11.5 p
 PLACEMENTS_ASSUMED = 10             # same test input the Loadout tab uses for "X P" sponsors
 MODES = ["Complimentary", "Supplementary", "High Risk High Reward", "Stockpile"]
 MODE_HELP = {
-    "Complimentary": "A racing skill (speed, grip, braking...) paired with your best-paying sponsor. They do different jobs, so nothing overlaps.",
-    "Supplementary": "A skill that adds to your payout (Coin Bonus, Points, Jackpot Cut) paired with a sponsor that also pays. The two stack on the same thing.",
-    "High Risk High Reward": "Biggest raw effects first, drawbacks (Crash Risk, Mistake rate, Form Swing) accepted. Higher rarity breaks ties.",
-    "Stockpile": "Lower-tier cards first (Bronze, then Silver...), so your best cards stay in the stash. Cards with many uses are used up first.",
+    "Complimentary": "Fills the gaps in your build. A weak engine gets a card that adds power (Top Speed, Acceleration), a weak handling build gets grip and braking, and so on.",
+    "Supplementary": "Doubles down on what your build already does best. If your engine is your strongest area, you get the card that adds the most power on top.",
+    "High Risk High Reward": "The biggest effects first, drawbacks accepted. Every card gets a reward:risk rating so you can see which risks are worth it.",
+    "Stockpile": "Lower-tier cards first (Bronze, then Silver...), so your best cards stay in the stash. Counts and star ratings break ties.",
 }
 
 
@@ -417,6 +417,8 @@ def skill_profile(row: dict):
         if not p:
             continue
         kind, v = p
+        if v != v:  # blank/NaN cell
+            continue
         if kind == "pct":
             gains[e] = v
         elif kind == "count":
@@ -454,73 +456,197 @@ def _top_effects(d: dict, n=2):
     return ", ".join(k for k, _ in sorted(d.items(), key=lambda kv: -kv[1])[:n])
 
 
-def recommend_loadouts(stash, skills, sponsors, mode, log_stats=None, top=5):
-    """stash = [{'Type','Name','Rarity','Uses'}]; skills/sponsors = sheet rows as dicts. Only owned cards are used.
-    Returns (list of loadouts, note). Scores are 0-100 and only meaningful within one mode."""
-    log_stats = log_stats or {}
+DEFAULT_EFFECT_CAT = {"Top Speed": "E", "Acceleration": "E", "Nitro Power": "E", "Nitro Charge": "E", "Comeback": "E",
+                      "Cornering Grip": "H", "Racing line": "H", "Braking": "H", "Traffic Read": "H", "Mistake rate": "H",
+                      "Tow": "A", "Draft": "A", "Slingshot": "A", "Hazard Reaction": "R", "Pace Lost to Damage": "R", "Crash Risk": "R",
+                      "Coin Bonus": "$", "Points": "$", "Jackpot Cut": "$", "Form Swing": "-"}
+
+
+def parse_effect_map(rows) -> dict:
+    """Rows of the Effect Map tab -> {effect: 'E'|'H'|'A'|'R'|'$'|'-'}. Missing effects fall back to the built-in map."""
+    out = dict(DEFAULT_EFFECT_CAT)
+    for r in rows or []:
+        e, c = str(r.get("Effect", "")).strip(), str(r.get("Helps (E/H/A/R/$)", "")).strip().upper()
+        if e and c[:1] in ("E", "H", "A", "R", "$", "-"):
+            out[e] = c[:1]
+    return out
+
+
+def card_ratings(rows) -> dict:
+    """1-5 star rating per card name (one rating covers every rarity). Accepts 4, '4', '4/5' or '★★★★'."""
+    out = {}
+    for r in rows:
+        name = str(r.get("Name", "")).strip().lower()
+        raw = str(r.get("Rating", "")).strip()
+        if not name or not raw or name in out:
+            continue
+        n = raw.count("★") or int(num(raw.split("/")[0], 0))
+        if 1 <= n <= 5:
+            out[name] = n
+    return out
+
+
+def stars(n) -> str:
+    n = int(n or 0)
+    return "★" * n + "☆" * (5 - n) if n else ""
+
+
+def sell_price(row: dict):
+    for k, v in (row or {}).items():
+        if "sell" in str(k).lower() and str(v).strip():
+            return num(v, None)
+    return None
+
+
+def build_strength(levels: dict | None):
+    """How strong each car area is, 0 to 1: the average level of its Main part and four subs (Mains capped at 10)."""
+    if not levels:
+        return None
+    out = {}
+    for c in "EHAR":
+        vals = [min(v, 10) for p, v in levels.items() if PART_CAT.get(p) == c]
+        if vals:
+            out[c] = sum(vals) / len(vals) / 10
+    return out if out and any(out.values()) else None
+
+
+def risk_grade(ratio, risk) -> str:
+    if not risk:
+        return "No drawback"
+    return "A (great)" if ratio >= 3 else "B (good)" if ratio >= 1.5 else "C (fair)" if ratio >= 0.8 else "D (poor)"
+
+
+def risk_ratings(skills, rated=None):
+    """Reward:risk of every skill card that has a drawback, plus which kinds of risk pay best.
+    Reward = sum of its gains (percentage points, counts weighted); risk = its drawback multipliers x 5.
+    Returns (cards, risk_types), best first."""
+    cards, by_type = [], {}
+    for r in skills:
+        p = skill_profile(r)
+        if not p or not p["drawbacks"]:
+            continue
+        ratio = p["gain"] / p["drawback"] if p["drawback"] else 0.0
+        cards.append({"Card": r.get("Name"), "Rarity": r.get("Rarity"), "Reward": round(p["gain"], 1), "Risk": round(p["drawback"], 1),
+                      "Reward:Risk": round(ratio, 2), "Grade": risk_grade(ratio, p["drawback"]),
+                      "Drawbacks": ", ".join(f"{k} {v:g}*" for k, v in p["drawbacks"].items()),
+                      "Rating": stars((rated or {}).get(str(r.get("Name", "")).lower()))})
+        for k, v in p["drawbacks"].items():
+            by_type.setdefault(k, []).append((p["gain"], v * DRAWBACK_WEIGHT))
+    types = []
+    for k, v in by_type.items():
+        g, rk = sum(x for x, _ in v) / len(v), sum(y for _, y in v) / len(v)
+        types.append({"Risk": k, "Cards": len(v), "Avg reward": round(g, 1), "Avg risk": round(rk, 1), "Reward:Risk": round(g / rk, 2) if rk else 0.0,
+                      "Grade": risk_grade(g / rk if rk else 0, rk)})
+    return sorted(cards, key=lambda r: -r["Reward:Risk"]), sorted(types, key=lambda r: -r["Reward:Risk"])
+
+
+def _fit(prof, build, effect_cat, mode):
+    """How well a skill's gains match the driver's build. Complimentary rewards covering weak areas, supplementary rewards strong ones."""
+    total = 0.0
+    for e, v in prof["gains"].items():
+        c = effect_cat.get(e, "-")
+        if c in ("E", "H", "A", "R") and c in build:
+            w = (1 - build[c] + 0.1) if mode == "Complimentary" else (build[c] + 0.1)
+        elif c == "$":
+            w = 0.3
+        else:
+            w = 0.1
+        total += v * w
+    return total - 0.5 * prof["drawback"]
+
+
+def recommend_loadouts(stash, skills, sponsors, mode, log_stats=None, top=5, build=None, effect_cat=None, ratings=None):
+    """One recommended loadout per owned skill card, best first, using only cards in the stash.
+    Styles depend on the driver's build, not on the sponsor: Complimentary covers weak car areas, Supplementary leans into strong ones,
+    High Risk High Reward goes for the biggest effects and rates reward:risk, Stockpile spends low-tier cards first.
+    The sponsor in each loadout is the best-paying one owned (lowest tier in Stockpile). Star ratings add a small bonus.
+    Returns (rows, note)."""
+    log_stats, ratings, effect_cat = log_stats or {}, ratings or {}, effect_cat or DEFAULT_EFFECT_CAT
     sk_rows = {(str(r.get("Name", "")).lower(), r.get("Rarity", "")): r for r in skills}
     sp_rows = {(str(r.get("Name", "")).lower(), r.get("Rarity", "")): r for r in sponsors}
     own_sk = [e for e in stash if e["Type"] == "Skill" and int(num(e["Uses"])) > 0]
     own_sp = [e for e in stash if e["Type"] == "Sponsor" and int(num(e["Uses"])) > 0]
     if not own_sk or not own_sp:
         return [], "Add at least one skill card and one sponsor card to your stash first."
-    S, P = [], []
-    for e in own_sk:
-        row = sk_rows.get((e["Name"].lower(), e["Rarity"]), {})
-        S.append({**e, "row": row, "prof": skill_profile(row), "size": stack_size(row)})
-    for e in own_sp:
-        row = sp_rows.get((e["Name"].lower(), e["Rarity"]), {})
-        P.append({**e, "row": row, "prof": sponsor_profile(row), "size": stack_size(row)})
-    sn = dict(zip(map(id, S), _norm([max(0.0, s["prof"]["net"]) if s["prof"] else 0.0 for s in S])))
-    sg = dict(zip(map(id, S), _norm([s["prof"]["gain"] if s["prof"] else 0.0 for s in S])))
-    pn = dict(zip(map(id, P), _norm([p["prof"]["value"] if p["prof"] else 0.0 for p in P])))
-    out, note = [], ""
+    S = [{**e, "row": sk_rows.get((e["Name"].lower(), e["Rarity"]), {}), "prof": skill_profile(sk_rows.get((e["Name"].lower(), e["Rarity"]), {}))} for e in own_sk]
+    P = [{**e, "row": sp_rows.get((e["Name"].lower(), e["Rarity"]), {}), "prof": sponsor_profile(sp_rows.get((e["Name"].lower(), e["Rarity"]), {}))} for e in own_sp]
+    star = lambda e: ratings.get(e["Name"].lower(), 0)
+    pmax = max([p["prof"]["value"] for p in P if p["prof"]] or [0])
+    pscore = lambda p: ((p["prof"]["value"] / pmax if (p["prof"] and pmax) else 0.0) * 0.85 + 0.15 * star(p) / 5)
+    if mode == "Stockpile":
+        sponsor = min(P, key=lambda p: (rarity_index(p["Rarity"]), -p["Uses"], -pscore(p)))
+    else:
+        sponsor = max(P, key=pscore)
+    note = ""
+    personal = mode in ("Complimentary", "Supplementary") and build
+    if mode in ("Complimentary", "Supplementary") and not build:
+        note = "No car data for this driver, so this ranks cards by overall strength instead of by your build."
+    core = {}
     for s in S:
-        for p in P:
-            sp_, pp_ = s["prof"], p["prof"]
-            si, pi = rarity_index(s["Rarity"]), rarity_index(p["Rarity"])
-            if mode == "Stockpile":
-                score = 0.7 * (1 - (si + pi) / 8) + 0.2 * (0.5 * sn[id(s)] + 0.5 * pn[id(p)]) \
-                    + 0.1 * min(int(num(s["Uses"])) + int(num(p["Uses"])), 16) / 16
-                why = f"Uses up {s['Rarity']} and {p['Rarity']} cards first and keeps your higher tiers in the stash."
-            else:
-                if not sp_ or not pp_:
-                    continue
-                if mode == "Complimentary":
-                    if sp_["domain"] != "racing":
-                        continue
-                    score = 0.5 * sn[id(s)] + 0.5 * pn[id(p)]
-                    why = f"{s['Name']} lifts {_top_effects(sp_['gains'])}; {p['Name']} pays out. Different jobs, so they do not overlap."
-                elif mode == "Supplementary":
-                    if sp_["domain"] != "economy":
-                        continue
-                    score = 0.5 * sn[id(s)] + 0.5 * pn[id(p)]
-                    why = f"{s['Name']} boosts {_top_effects(sp_['gains'])} and {p['Name']} pays too: both add to the same payout."
-                else:  # High Risk High Reward
-                    score = 0.6 * sg[id(s)] + 0.25 * pn[id(p)] + 0.15 * (si + pi) / 8
-                    risk = f" Drawback: {', '.join(f'{k} {v:g}*' for k, v in sp_['drawbacks'].items())}." if sp_["drawbacks"] else ""
-                    why = f"Biggest effects first ({_top_effects(sp_['gains'])}).{risk}"
-            key = (s["Name"], s["Rarity"], p["Name"], p["Rarity"])
-            out.append({"Skill": s["Name"], "Skill rarity": s["Rarity"], "Sponsor": p["Name"], "Sponsor rarity": p["Rarity"],
-                        "Score": round(score * 100), "Why": why,
-                        "Skill uses": uses_text(num(s["Uses"]), s["size"]), "Sponsor uses": uses_text(num(p["Uses"]), p["size"]),
-                        "Logged avg placement": log_stats.get(key), "_nodata": not (sp_ and pp_)})
-    out.sort(key=lambda r: -r["Score"])
-    picked, per_sk, per_sp = [], {}, {}
-    for r in out:  # keep the list varied: at most 2 loadouts per skill card and per sponsor card
-        a, b = (r["Skill"], r["Skill rarity"]), (r["Sponsor"], r["Sponsor rarity"])
-        if per_sk.get(a, 0) >= 2 or per_sp.get(b, 0) >= 2:
+        p = s["prof"]
+        if mode == "Stockpile":
+            core[id(s)] = 0.7 * (1 - rarity_index(s["Rarity"]) / 4) + 0.2 * min(s["Uses"], 16) / 16 + 0.1 * (p["net"] > 0 if p else 0)
+        elif not p:
             continue
-        per_sk[a], per_sp[b] = per_sk.get(a, 0) + 1, per_sp.get(b, 0) + 1
-        picked.append(r)
-        if len(picked) >= top:
-            break
-    if not picked:
-        note = {"Complimentary": "None of your skill cards have racing effects filled in on the Skills tab yet.",
-                "Supplementary": "None of your skill cards add to payout (Coin Bonus, Points, Jackpot Cut) with values in the sheet yet.",
-                }.get(mode, "Your cards have no effect values in the sheet yet.")
-    elif any(r["_nodata"] for r in picked):
-        note = "Some cards have no effect values in the sheet yet, so they are ranked by tier only."
+        elif mode == "High Risk High Reward":
+            core[id(s)] = p["gain"]
+        elif personal:
+            core[id(s)] = _fit(p, build, effect_cat, mode)
+        else:
+            core[id(s)] = p["net"]
+    if not core:
+        return [], {"Complimentary": "None of your skill cards have effect values in the sheet yet.", "Supplementary": "None of your skill cards have effect values in the sheet yet."}.get(mode, "Your cards have no effect values in the sheet yet.")
+    if mode == "High Risk High Reward":
+        mx = max(core.values()) or 1
+        for s in S:
+            if id(s) in core:
+                p = s["prof"]
+                ratio = (p["gain"] / p["drawback"]) if p["drawback"] else 5.0
+                core[id(s)] = 0.7 * core[id(s)] / mx + 0.3 * min(ratio, 5) / 5
+    elif mode != "Stockpile":
+        mx = max(core.values())
+        mn = min(core.values())
+        for k in core:
+            core[k] = (core[k] - min(mn, 0)) / ((mx - min(mn, 0)) or 1)
+    out = []
+    for s in S:
+        if id(s) not in core:
+            continue
+        score = core[id(s)] * 0.85 + 0.15 * star(s) / 5
+        p = s["prof"]
+        key = (s["Name"], s["Rarity"], sponsor["Name"], sponsor["Rarity"])
+        if mode == "Stockpile":
+            why = f"Spends {s['Rarity']} cards first and keeps your higher tiers in the stash."
+        elif mode == "High Risk High Reward":
+            risk = f" Risk: {', '.join(f'{k} {v:g}*' for k, v in p['drawbacks'].items())}." if p["drawbacks"] else " No drawback."
+            why = f"Big effects ({_top_effects(p['gains'])}).{risk}"
+        elif personal:
+            cats = {}
+            for e, v in p["gains"].items():
+                c = effect_cat.get(e, "-")
+                if c in "EHAR" and c in build:
+                    cats[c] = cats.get(c, 0) + v
+            c0 = (min(cats, key=lambda c: build[c]) if mode == "Complimentary" else max(cats, key=lambda c: build[c])) if cats else None
+            if c0:
+                lvl = round(build[c0] * 10)
+                why = (f"Your {CATEGORY[c0]} is {'your weakest area' if mode == 'Complimentary' else 'your strongest area'} (around level {lvl}): " + (f"{s['Name']} adds {_top_effects(p['gains'])} to cover it." if mode == "Complimentary"
+                                                                          else f"{s['Name']} adds {_top_effects(p['gains'])} on top of your strongest side."))
+            else:
+                why = f"{s['Name']} adds {_top_effects(p['gains'])}."
+        else:
+            why = f"{s['Name']} adds {_top_effects(p['gains'])}."
+        row = {"Skill": s["Name"], "Skill rarity": s["Rarity"], "Sponsor": sponsor["Name"], "Sponsor rarity": sponsor["Rarity"],
+               "Score": round(score * 100), "Why": why, "Skill count": s["Uses"], "Sponsor count": sponsor["Uses"],
+               "Rating": stars(star(s)), "Logged avg placement": log_stats.get(key), "_nodata": not (p and sponsor["prof"])}
+        if mode == "High Risk High Reward" and p:
+            ratio = p["gain"] / p["drawback"] if p["drawback"] else 0.0
+            row.update({"Reward": round(p["gain"], 1), "Risk": round(p["drawback"], 1), "Reward:Risk": round(ratio, 2) if p["drawback"] else None,
+                        "Grade": risk_grade(ratio, p["drawback"])})
+        out.append(row)
+    out.sort(key=lambda r: -r["Score"])
+    picked = out[:top]
+    if any(r["_nodata"] for r in picked) and not note:
+        note = "Some cards have no effect values in the sheet yet, so they are ranked by tier only." if mode == "Stockpile" else "The sponsor has no payout values in the sheet yet."
     return picked, note
 
 

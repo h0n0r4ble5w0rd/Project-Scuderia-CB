@@ -20,8 +20,8 @@ Status: **paused**. The AI features are built but hidden (see "Paused" at the en
 - **Overview:** rank, composite, daily average, partner and pair rank, last loadout, driver stats, full car build and combo cards.
 - **Car Planner:** see below.
 - **Driver Skills:** six stats from 1 to 10 (9 upgrade levels per path), every stat point is one level. The level follows stat changes and can only be raised by hand once all six stats are 10. Drivers without a level get an estimate (stat total minus 5).
-- **Loadout:** log a skill and sponsor with the mode, placement and notes, and say how many uses you hold of each (full stacks plus loose uses, stack size from the sheet). Overflow becomes another stack.
-- **Stash:** list every card with its uses, edit counts, and get recommended loadouts in four styles: Complimentary, Supplementary, High Risk High Reward, Stockpile (lowest tiers first).
+- **Loadout:** log a skill and sponsor with the mode, placement and notes. No per-run uses (a card is used once on the Daily and stays active for non-ranked rounds that day); the Skill/Sponsor uses columns in Loadout Log are left blank. Cards show 1-5 star ratings.
+- **Stash:** one count per card (stacks derived from the sheet's Use Count). Recommendations per driver build: area strength = mean of each Main part + its 4 subs (capped at 10); Complimentary favors effects in weak areas, Supplementary in strong ones, High Risk High Reward adds reward:risk grades, Stockpile favors low tiers. Effect-to-area mapping lives on the **Effect Map** tab. Rating column: Skills!Y, Sponsors!I (one per card, all rarities). A header containing 'sell' (e.g. Sell Price) is shown automatically in Cards/Stash.
 
 **Knowledge**
 - **Cards:** skills and sponsors with filters by name, rarity and effect.
