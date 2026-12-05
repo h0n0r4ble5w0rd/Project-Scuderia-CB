@@ -59,6 +59,8 @@ THEMES = {
     "Carbon": dict(bg="#0A0A0A", text="#F2F4F8", hero_bg="#D00000", hero_text="#FFFFFF", card="#171717", border="#2E2E2E", accent="#D00000"),
     "admin": dict(bg="#0E1117", text="#F2F4F8", hero_bg="linear-gradient(90deg,#E10600 0%,#7A0300 100%)", hero_text="#FFFFFF", card="#161B26", border="#2A3142", accent="#E10600"),
 }
+if beta_on():  # the live admin theme is red on black, which reads as Carbon. In the beta, admin gets its own violet.
+    THEMES["admin"] = dict(bg="#140F2B", text="#F2F4F8", hero_bg="linear-gradient(90deg,#7C3AED 0%,#2E1F7A 100%)", hero_text="#FFFFFF", card="#1D1741", border="#3B2F7D", accent="#8B5CF6")
 SITE = "https://racing.mdesigns.dk/leaderboard"
 
 
@@ -2342,7 +2344,7 @@ def tab_standings(d, pairs, admin, role):
     st.caption("Lower is better. Pair rank orders all pairs by their average composite." + (" ⭐ marks your drivers." if own else ""))
     if admin:
         st.dataframe(ovr.sort_values("Rank"), hide_index=True, width="stretch", column_config=NUM_CFG)
-        st.bar_chart(ovr.set_index("Driver")["Composite"].sort_values().head(15), color="#E10600")
+        st.bar_chart(ovr.set_index("Driver")["Composite"].sort_values().head(15), color=THEMES["admin"]["accent"])
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]
     else:
         st.markdown(f"**{role}**")
