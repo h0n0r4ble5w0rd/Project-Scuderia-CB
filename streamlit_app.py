@@ -9,6 +9,7 @@ import os
 import pandas as pd
 import streamlit as st
 
+import html as html_mod
 import importlib
 import pll_logic as L
 import pll_scan as SC
@@ -43,27 +44,78 @@ THEMES = {
 SITE = "https://racing.mdesigns.dk/leaderboard"
 
 
+def _on(hex_color):
+    """Readable text colour (dark or white) for a given background colour."""
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return "#14161c" if (0.299 * r + 0.587 * g + 0.114 * b) > 150 else "#ffffff"
+
+
 def css(role):
     t = THEMES.get(role, THEMES["admin"])
+    on = _on(t["accent"])
     return f"""<style>
-.stApp{{background:{t['bg']};color:{t['text']}}}
+@import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Inter:wght@400;500;600&display=swap');
+html,body,.stApp{{font-family:'Inter',system-ui,sans-serif}}
+.stApp{{background:radial-gradient(1200px 500px at 85% -10%,{t['accent']}33 0%,transparent 60%),
+        repeating-linear-gradient(135deg,transparent 0 22px,rgba(255,255,255,.018) 22px 44px),{t['bg']};color:{t['text']}}}
 [data-testid="stHeader"]{{background:transparent}}
-[data-testid="stSidebar"]{{background:{t['card']}}}
-.block-container{{padding-top:1.6rem;max-width:1200px}}
+[data-testid="stSidebar"]{{background:linear-gradient(180deg,{t['card']},{t['bg']});border-right:1px solid {t['border']}}}
+.block-container{{padding-top:1.4rem;max-width:1240px}}
+h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans-serif !important;letter-spacing:.02em}}
+.stApp h2,.stApp h3{{border-left:4px solid {t['accent']};padding-left:10px;margin-top:.6rem}}
 .stApp [data-testid="stMarkdownContainer"] *,.stApp [data-testid="stCaptionContainer"] *,.stApp [data-testid="stWidgetLabel"] *,
 .stApp [data-testid="stMetricLabel"] *,.stApp [data-testid="stMetricValue"] *,.stApp [data-testid="stMetricDelta"] *,
 .stApp .stTabs [data-baseweb="tab"] p{{color:{t['text']}}}
-[data-testid="stMetric"]{{background:{t['card']};border:1px solid {t['border']};border-radius:12px;padding:12px 16px}}
-.stTabs [data-baseweb="tab"]{{font-weight:600;padding-left:14px;padding-right:14px}}
-.stTabs [data-baseweb="tab-highlight"]{{background:{t['accent']}}}
-.hero{{background:{t['hero_bg']};border-radius:14px;padding:14px 22px;margin-bottom:10px;display:flex;align-items:center;gap:16px}}
-.hero img{{height:64px;width:64px;object-fit:contain;border-radius:10px}}
+[data-testid="stMetric"]{{background:linear-gradient(145deg,{t['card']},{t['bg']}88);border:1px solid {t['border']};border-left:4px solid {t['accent']};
+  border-radius:12px;padding:12px 16px;box-shadow:0 4px 14px rgba(0,0,0,.25)}}
+[data-testid="stMetricValue"]{{font-family:'Rajdhani',sans-serif;font-weight:700}}
+.stTabs [data-baseweb="tab-list"]{{gap:6px;border-bottom:1px solid {t['border']};padding-bottom:6px;flex-wrap:wrap}}
+.stTabs [data-baseweb="tab"]{{font-weight:600;padding:6px 14px;border-radius:999px;background:{t['card']};border:1px solid {t['border']};height:auto;transition:all .15s}}
+.stTabs [data-baseweb="tab"]:hover{{border-color:{t['accent']};transform:translateY(-1px)}}
+.stApp .stTabs [data-baseweb="tab"][aria-selected="true"]{{background:{t['accent']};border-color:{t['accent']}}}
+.stApp .stTabs [data-baseweb="tab"][aria-selected="true"] p{{color:{on};font-weight:700}}
+.stTabs [data-baseweb="tab-highlight"],.stTabs [data-baseweb="tab-border"]{{display:none}}
+[data-testid="stBaseButton-primary"],button[kind="primary"]{{background:linear-gradient(135deg,{t['accent']},{t['accent']}cc);border:0;color:{on};font-weight:700;
+  border-radius:10px;box-shadow:0 3px 10px {t['accent']}55;transition:transform .12s,box-shadow .12s}}
+[data-testid="stBaseButton-primary"] *,button[kind="primary"] *{{color:{on} !important}}
+[data-testid="stBaseButton-secondary"],button[kind="secondary"]{{border:1px solid {t['border']};border-radius:10px;background:{t['card']};transition:all .12s}}
+[data-testid="stBaseButton-primary"]:hover,[data-testid="stBaseButton-secondary"]:hover{{transform:translateY(-1px);border-color:{t['accent']}}}
+[data-testid="stExpander"]{{border:1px solid {t['border']};border-radius:12px;background:{t['card']}99}}
+[data-baseweb="input"],[data-baseweb="select"]>div,[data-baseweb="textarea"]{{border-radius:10px !important}}
+[data-testid="stAlert"]{{border-radius:12px}}
+[data-testid="stDataFrame"]{{border-radius:12px;border:1px solid {t['border']};box-shadow:0 4px 14px rgba(0,0,0,.2);overflow:hidden}}
+::-webkit-scrollbar{{width:10px;height:10px}}::-webkit-scrollbar-thumb{{background:{t['border']};border-radius:8px}}
+.hero{{position:relative;overflow:hidden;background:{t['hero_bg']};border-radius:16px;padding:16px 24px;margin-bottom:14px;display:flex;align-items:center;gap:18px;
+  box-shadow:0 8px 24px rgba(0,0,0,.35);border-bottom:4px solid {t['accent']}}}
+.hero:after{{content:"";position:absolute;right:0;top:0;bottom:0;width:180px;opacity:.16;
+  background:repeating-conic-gradient(#000 0 25%,#fff 0 50%) 0 0/28px 28px;-webkit-mask-image:linear-gradient(90deg,transparent,#000);mask-image:linear-gradient(90deg,transparent,#000)}}
+.hero img{{height:68px;width:68px;object-fit:contain;border-radius:12px;background:rgba(255,255,255,.12);padding:4px}}
 .stApp .hero h1,.stApp .hero p{{color:{t['hero_text']} !important;margin:0}}
-.hero h1{{font-size:1.8rem}}
-.hero p{{font-size:.95rem;opacity:.9}}
-[data-testid="stDataFrame"]{{border-radius:10px;border:1px solid {t['border']}}}
+.hero h1{{font-size:2.1rem;font-family:'Rajdhani',sans-serif;font-weight:700;letter-spacing:.04em;text-transform:uppercase}}
+.hero p{{font-size:.95rem;opacity:.92}}
+.hchips{{display:flex;gap:6px;margin-top:6px;flex-wrap:wrap}}
+.hchip{{font-size:.72rem;font-weight:700;padding:2px 10px;border-radius:999px;background:rgba(0,0,0,.28);color:{t['hero_text']}}}
+.lfeat{{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:6px 0 14px}}
+.lfeat div{{background:{t['card']};border:1px solid {t['border']};border-radius:12px;padding:8px 10px;font-size:.82rem}}
+.dcard{{display:flex;gap:18px;align-items:center;flex-wrap:wrap;background:linear-gradient(135deg,{t['card']},{t['bg']}aa);border:1px solid {t['border']};
+  border-left:5px solid {t['accent']};border-radius:16px;padding:16px 20px;margin:4px 0 14px;box-shadow:0 6px 20px rgba(0,0,0,.3)}}
+.davatar{{width:64px;height:64px;border-radius:50%;background:{t['accent']};color:{on};display:flex;align-items:center;justify-content:center;
+  font:700 1.6rem 'Rajdhani',sans-serif;box-shadow:0 0 0 4px {t['accent']}44}}
+.dmain{{min-width:180px}}
+.dname{{font:700 1.7rem 'Rajdhani',sans-serif;letter-spacing:.03em}}
+.dpills{{display:flex;gap:6px;flex-wrap:wrap;margin-top:4px}}
+.dpill{{font-size:.74rem;font-weight:700;padding:2px 10px;border-radius:999px;background:{t['border']}}}
+.dpill.hot{{background:{t['accent']};color:{on}}}
+.dstats{{flex:1;min-width:260px;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px 18px}}
+.sbar{{display:flex;align-items:center;gap:8px;font-size:.78rem}}
+.sbar span{{width:52px;opacity:.85}}.sbar b{{width:18px;text-align:right}}
+.sbar .sb{{flex:1;height:7px;border-radius:5px;background:rgba(127,127,127,.28);overflow:hidden}}
+.sbar .sb div{{height:100%;border-radius:5px;background:linear-gradient(90deg,{t['accent']}aa,{t['accent']})}}
+.foot{{text-align:center;opacity:.55;font-size:.74rem;margin:26px 0 6px}}
 .cgrid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin:6px 0 14px}}
-.ccard{{background:{t['card']};border:1px solid {t['border']};border-radius:14px;padding:12px 14px}}
+.ccard{{background:{t['card']};border:1px solid {t['border']};border-radius:14px;padding:12px 14px;box-shadow:0 4px 14px rgba(0,0,0,.2);transition:transform .15s,border-color .15s}}
+.ccard:hover{{transform:translateY(-2px);border-color:{t['accent']}}}
 .ctop{{display:flex;justify-content:space-between;align-items:center;font-weight:700}}
 .cpill{{font-size:.72rem;padding:2px 8px;border-radius:999px;font-weight:700;color:#fff}}
 .cbar{{height:8px;background:rgba(127,127,127,.25);border-radius:6px;margin:8px 0 4px;overflow:hidden}}
@@ -340,7 +392,9 @@ def login():
     st.markdown(css("admin"), unsafe_allow_html=True)
     _, mid, _ = st.columns([1, 1.4, 1])
     with mid:
-        st.markdown('<div class="hero"><h1>🏁 PLL Assistant</h1><p>Pit Lane Legends team hub</p></div>', unsafe_allow_html=True)
+        st.markdown('<div class="hero"><div><h1>🏁 PLL Assistant</h1><p>Your Pit Lane Legends pit wall</p></div></div>'
+                    '<div class="lfeat"><div>🔧 Plan car upgrades and see what they cost</div><div>🃏 Build loadouts from your stash</div>'
+                    '<div>📈 Track your results and rank</div><div>🔗 Find combos worth chasing</div></div>', unsafe_allow_html=True)
         with st.form("login"):
             user = st.text_input("Username")
             pw = st.text_input("Password", type="password")
@@ -807,9 +861,23 @@ def partner_map(pairs):
     return m
 
 
+def driver_card(d, name, o):
+    """Header card: avatar, name, team/level/rank pills and the six driver stats as bars."""
+    stats, level = driver_stats(d, name)
+    pills = [f'<span class="dpill">{html_mod.escape(str(team_of(d, name)))}</span>']
+    if level:
+        pills.append(f'<span class="dpill hot">Level {html_mod.escape(str(level))}</span>')
+    if o is not None and not o.empty and pd.notna(o.iloc[0]["Rank"]):
+        pills.append(f'<span class="dpill hot">Rank #{int(o.iloc[0]["Rank"])}</span>')
+    bars = "".join(f'<div class="sbar"><span>{html_mod.escape(k)}</span><div class="sb"><div style="width:{min(v, 10) * 10}%"></div></div><b>{v}</b></div>' for k, v in stats.items())
+    st.markdown(f'<div class="dcard"><div class="davatar">{html_mod.escape(name[:2].upper())}</div><div class="dmain"><div class="dname">{html_mod.escape(name)}</div>'
+                f'<div class="dpills">{"".join(pills)}</div></div><div class="dstats">{bars}</div></div>', unsafe_allow_html=True)
+
+
 def profile_overview(d, name, pairs):
     levels = car_levels(d, name)
     o = d["ovr"][d["ovr"]["Driver"] == name]
+    driver_card(d, name, o)
     pm = partner_map(pairs).get(name) if not pairs.empty else None
     img = car_image(name)
     if img:
@@ -1527,7 +1595,7 @@ def tab_profile(d, mine_drivers, pairs):
     if st.session_state.get("user"):
         with st.expander("Link another game account"):
             claim_flow("in", user=st.session_state["user"])
-    t1, t2, t3, t4, t5, t6 = st.tabs(["Overview", "Car Planner", "Driver Skills", "Loadout", "Stash", "Race data"])
+    t1, t2, t3, t4, t5, t6 = st.tabs(["📊 Overview", "🔧 Car Planner", "🧠 Driver Skills", "🎯 Loadout", "📦 Stash", "🔄 Race data"])
     with t1:
         profile_overview(d, name, pairs)
     with t2:
@@ -1921,8 +1989,10 @@ def main():
         st.caption("Data refreshes every 5 minutes.")
 
     st.markdown(css(role), unsafe_allow_html=True)
+    who = st.session_state.get("user")
+    chips = f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
     st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><h1>PLL Assistant</h1>'
-                f'<p>{"Admin view: all teams" if admin else role + " team hub"}</p></div></div>', unsafe_allow_html=True)
+                f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>', unsafe_allow_html=True)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
               "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
@@ -1955,6 +2025,7 @@ def main():
     elif drivers_assistant:
         with tabs["Assistant"]:
             tab_assistant(d, mine_drivers, f"a driver on team {role}", pairs[pairs["Team"] == role].to_csv(index=False) if not pairs.empty else "")
+    st.markdown('<div class="foot">PLL Assistant · a fan-made helper for Pit Lane Legends</div>', unsafe_allow_html=True)
 
 
 main()
