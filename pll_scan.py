@@ -177,3 +177,57 @@ def plan_updates(driver, prof, grids, today=None, max_age_days=45):
                 if cur != str(prof["tier"]):
                     writes.append({"tab": "Ladder", "row": r, "col": tc, "value": int(prof["tier"]), "kind": "tier", "date": today, "race": "League tier"})
     return writes, notes
+
+
+# ---------------------------------------------------------------- ballast
+EASE_DAYS = 5
+
+
+def ease(v, k, days=EASE_DAYS):
+    """Ballast k days after a reading of v: it eases off in equal steps and is back to 0 after `days` days. A reading of 0 stays 0."""
+    if not v or v <= 0 or k >= days:
+        return 0
+    return round(v * (1 - k / days), 2)
+
+
+def _row_of(rows, driver):
+    return next((i + 1 for i, row in enumerate(rows) if i > 0 and row and str(row[0]).strip().lower() == driver.strip().lower()), None)
+
+
+def plan_ballast(rows, driver, today, new=None, old=None):
+    """Cells to write on the Ballast tab. rows = the tab as read; new/old = (value, applies_on date) records.
+    A new reading goes in the column of its applies_on date (the day after the day it was read). Later blank days up to tomorrow get the eased value,
+    or 0 when there is no reading. Cells that hold something other than the old easing chain are never touched.
+    Returns (writes, notes) with writes = [{row, col, value}]."""
+    if not rows:
+        return [], ["The Ballast tab could not be read."]
+    r = _row_of(rows, driver)
+    if r is None:
+        return [], [f"{driver} is not on the Ballast tab."]
+    cols = {_hdr_date(h): i + 1 for i, h in enumerate(rows[0]) if _hdr_date(h)}
+    rec = new or old
+    writes, notes = [], []
+    cur = lambda c: (str(rows[r - 1][c - 1]).strip() if len(rows[r - 1]) >= c else "")
+    if new:
+        c = cols.get((new[1].month, new[1].day))
+        if c is None:
+            return [], [f"No {new[1].month}-{new[1].day} column on the Ballast tab yet."]
+        writes.append({"row": r, "col": c, "value": new[0]})
+    end = today + dt.timedelta(days=1)
+    for (m, d_), c in sorted(cols.items(), key=lambda kv: kv[1]):
+        try:
+            x = dt.date(end.year if (m, d_) <= (end.month, end.day) else end.year - 1, m, d_)
+        except ValueError:
+            continue
+        if x > end or (end - x).days > 60 or any(w["col"] == c for w in writes):
+            continue
+        k = (x - rec[1]).days if rec else None
+        target = ease(rec[0], k) if (rec and k is not None and k >= 1) else (None if (rec and k is not None and k < 1) else 0)
+        if target is None:  # before the reading's own day: leave it
+            continue
+        now = cur(c)
+        was_chain = old and (x - old[1]).days >= 1 and now not in ("",) and _same(now, ease(old[0], (x - old[1]).days))
+        if now == "" or (new and was_chain):
+            if now == "" or not _same(now, target):
+                writes.append({"row": r, "col": c, "value": target})
+    return writes, notes

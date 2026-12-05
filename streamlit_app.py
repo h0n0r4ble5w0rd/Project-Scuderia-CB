@@ -480,7 +480,7 @@ def _load_once():
     ovr_g = _vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0]
     teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I8", "Pairs!F1:O47", "Synergy!A4:E100"])
     core = ["Driver!A1:I60", "Car!A1:Z60", "Car!AA1:AJ60", "Skills!A1:AD400", "Sponsors!A1:AD200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
-    opt = ["Stash!A1:G3000", "Settings!A1:M60"]
+    opt = ["Stash!A1:G3000", "Settings!A1:P60"]
     try:
         got = _vals(stats, core + opt)
     except gspread.exceptions.APIError as e:
@@ -517,7 +517,7 @@ def _load_once():
         stash = stash[stash["Driver"].astype(str).str.strip() != ""]
     else:
         stash = pd.DataFrame(columns=["Team", "Driver", "Type", "Name", "Rarity", "Uses", "Updated"])
-    pick = lambda lo, hi: [(list(r) + [""] * 13)[lo:hi] for r in cfg]
+    pick = lambda lo, hi: [(list(r) + [""] * 16)[lo:hi] for r in cfg]
     assign = {r[0].strip(): "".join(ch for ch in r[1].upper() if ch in "EHAR") for r in pick(0, 2)[1:] if r[0].strip()}
     try:  # which car area each card effect helps (editable in the sheet)
         emap = L.parse_effect_map(to_df(pick(6, 9)).to_dict("records"))
@@ -531,8 +531,15 @@ def _load_once():
                 handles[r[0].strip()] = {"handle": (r[1].strip() if len(r) > 1 else ""), "last": (r[2].strip() if len(r) > 2 else ""), "row": i + 1}
     except Exception:
         handles = {}
+    ballast_rec = {}  # driver -> (last ballast reading, the day it applies to)
+    for i, r in enumerate(pick(10, 16)):
+        try:
+            if i and r[0].strip() and str(r[4]).strip() and str(r[5]).strip():
+                ballast_rec[r[0].strip()] = (float(str(r[4]).replace(",", ".")), dt.date.fromisoformat(str(r[5]).strip()))
+        except ValueError:
+            pass
     ratings = {"Skill": L.card_ratings(skills.to_dict("records")), "Sponsor": L.card_ratings(sponsors.to_dict("records"))}
-    return dict(handles=handles, sells=sells, emap=emap, ratings=ratings, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
+    return dict(ballast_rec=ballast_rec, handles=handles, sells=sells, emap=emap, ratings=ratings, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
                 skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign, stash=stash)
 
 
@@ -1475,6 +1482,10 @@ def scan_profiles(d, drivers, write):
             sh.worksheet(tab).batch_update(u, value_input_option="RAW")
         if stamps:
             client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Settings").batch_update(stamps, value_input_option="RAW")
+        try:
+            ballast_catchup(d, [r["Driver"] for r in out if r["Status"] == "Scanned"])
+        except Exception:
+            pass
         load.clear()
     return out
 
@@ -1526,6 +1537,73 @@ def tab_scan(d, drivers, default):
             for n in r["Notes"]:
                 st.caption(f"{r['Driver']}: {n}")
     st.caption("Ladder placements per day are usually not on the profile, so Ladder only gets the league tier unless the site lists a ladder race.")
+    st.divider()
+    ballast_panel(d, drivers, default)
+    if st.button("Fill ballast gaps for these drivers", key=f"bal_fill_{default}", help="Eases the last reading off over 5 days, or fills 0, for blank days up to tomorrow."):
+        try:
+            st.success(f"Success! {ballast_catchup(d, drivers)} cell(s) filled.")
+        except Exception as e:
+            save_error(e)
+
+
+def ballast_catchup(d, drivers):
+    """Fill blank Ballast cells up to tomorrow: eased values after a reading (5 days back to 0), or 0 when there is none. Returns cells written."""
+    from gspread.utils import rowcol_to_a1
+    ws = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"]).worksheet("Ballast")
+    rows = ws.get_values("A1:BZ400")
+    ups = []
+    for drv in drivers:
+        w, _ = SC.plan_ballast(rows, drv, dt.date.today(), old=d.get("ballast_rec", {}).get(drv))
+        ups += [{"range": rowcol_to_a1(x["row"], x["col"]), "values": [[x["value"]]]} for x in w]
+        for x in w:  # keep the local copy current so later drivers and days do not repeat it
+            rows[x["row"] - 1] = list(rows[x["row"] - 1]) + [""] * (x["col"] - len(rows[x["row"] - 1]))
+            rows[x["row"] - 1][x["col"] - 1] = str(x["value"])
+    if ups:
+        ws.batch_update(ups, value_input_option="RAW")
+    return len(ups)
+
+
+def ballast_save(d, driver, value, read_on):
+    """A ballast reading taken on read_on goes in the next day's column. Later blank days are eased or zeroed."""
+    from gspread.utils import rowcol_to_a1
+    sh = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
+    ws = sh.worksheet("Ballast")
+    rows = ws.get_values("A1:BZ400")
+    applies = read_on + dt.timedelta(days=1)
+    w, notes = SC.plan_ballast(rows, driver, dt.date.today(), new=(value, applies), old=d.get("ballast_rec", {}).get(driver))
+    if not w:
+        return notes or ["Nothing to write."], False
+    ws.batch_update([{"range": rowcol_to_a1(x["row"], x["col"]), "values": [[x["value"]]]} for x in w], value_input_option="RAW")
+    cfg = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Settings")
+    info = d["handles"].get(driver)
+    if info:
+        cfg.batch_update([{"range": f"O{info['row']}:P{info['row']}", "values": [[value, str(applies)]]}], value_input_option="RAW")
+    else:
+        cfg.append_row([""] * 10 + [driver, "", "", "", value, str(applies)], value_input_option="RAW")
+    load.clear()
+    return notes, True
+
+
+def ballast_panel(d, drivers, default):
+    st.markdown("**Current ballast**")
+    drv = default if len(drivers) < 2 else st.selectbox("Driver", drivers, index=drivers.index(default) if default in drivers else 0, key=f"bal_drv_{default}")
+    c1, c2 = st.columns(2)
+    val = c1.number_input("Current ballast", 0.0, 100.0, 0.0, 0.1, key=f"bal_val_{drv}", help="Enter 0 if you carry none.")
+    day = c2.date_input("Reading taken on", dt.date.today(), key=f"bal_day_{drv}", max_value=dt.date.today())
+    st.caption(f"It is written to the next day's column (a reading from {day:%-m-%-d} goes in {day + dt.timedelta(days=1):%-m-%-d}). If you stop entering readings, "
+               "it eases off over 5 days; 0 stays 0 and unanswered days count as 0. Ballast tends to rise after a top 50 Daily finish, no exact numbers yet.")
+    rec = d.get("ballast_rec", {}).get(drv)
+    if rec:
+        st.caption(f"Last reading: {rec[0]:g}, applied on {rec[1]}.")
+    if st.button("Save ballast", key=f"bal_save_{drv}", type="primary"):
+        try:
+            notes, ok = ballast_save(d, drv, float(val), day)
+            if ok:
+                st.success("Success! Ballast saved.")
+            for n in notes:
+                st.caption(n)
+        except Exception as e:
+            save_error(e)
 
 
 def tab_scan_driver(d, name):
@@ -1563,6 +1641,8 @@ def tab_scan_driver(d, name):
             st.caption(n)
     if not info.get("handle"):
         st.caption("Add your handle above to turn on scanning.")
+    st.divider()
+    ballast_panel(d, [name], name)
 
 
 def tab_accounts_admin(d):
