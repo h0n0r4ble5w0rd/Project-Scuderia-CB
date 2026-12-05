@@ -12,6 +12,7 @@ import streamlit as st
 import importlib
 import pll_logic as L
 import pll_scan as SC
+import pll_accounts as AC
 if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
@@ -187,6 +188,161 @@ def check_password(role: str, password: str) -> bool:
     return hmac.compare_digest(test, digest)
 
 
+# ---------------------------------------------------------------- personal accounts
+def accounts_ws(create=False):
+    import gspread
+    sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    try:
+        return sh.worksheet("Accounts")
+    except gspread.exceptions.WorksheetNotFound:
+        if not create:
+            return None
+        ws = sh.add_worksheet("Accounts", rows=500, cols=len(AC.HEADER))
+        ws.append_row(AC.HEADER)
+        return ws
+
+
+def accounts_rows():
+    ws = accounts_ws()
+    return ws.get_values("A1:H500") if ws else []
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def roster():
+    """driver -> {team, handle}. Used before login, so it holds only names, teams and handles."""
+    sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    out = {}
+    for r in sh.worksheet("Driver").get_values("A2:B60"):
+        if r and r[0].strip():
+            out[r[0].strip()] = {"team": (r[1].strip() if len(r) > 1 else ""), "handle": ""}
+    try:
+        for r in sh.worksheet("Settings").get_values("K2:L60"):
+            if r and r[0].strip() in out and len(r) > 1:
+                out[r[0].strip()]["handle"] = r[1].strip().lstrip("@")
+    except Exception:
+        pass
+    return out
+
+
+def personal_login(user, pw):
+    """Returns '' on success (and fills the session), else a message."""
+    links = AC.user_links(accounts_rows(), user)
+    if not links or not AC.verify_password(pw, links[0]["Credential"]):
+        return "Wrong username or password."
+    active = [x for x in links if x["Status"] == "Active" and x["Team"] in TEAMS]
+    if not active:
+        return "Your claim is waiting for admin approval."
+    st.session_state.update({"role": active[0]["Team"], "user": links[0]["Username"], "own": {x["Driver"]: x["Handle"] for x in active}})
+    try:
+        ws = accounts_ws()
+        ws.batch_update([{"range": f"H{x['_row']}", "values": [[f"{dt.datetime.now():%Y-%m-%d %H:%M}"]]} for x in active], value_input_option="RAW")
+    except Exception:
+        pass
+    return ""
+
+
+def set_handle_in_settings(driver, handle):
+    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Settings")
+    for i, r in enumerate(ws.get_values("K1:L60")):
+        if i and r and r[0].strip() == driver:
+            ws.batch_update([{"range": f"L{i + 1}", "values": [[handle]]}], value_input_option="RAW")
+            break
+    else:
+        ws.append_row([driver, handle, ""], value_input_option="RAW")
+    roster.clear()
+    load.clear()
+
+
+def claim_flow(p, user=None):
+    """Claim a driver profile: handle, proof that the handle is yours (a code in your game display name) and then a login.
+    user is set when an already logged-in personal account links another game account."""
+    key = f"claim_{p}"
+    S = st.session_state.setdefault(key, {"step": "start"})
+    rows = []
+    if S["step"] == "start":
+        st.caption("Claim your driver to get your own login. You can claim more than one game account and use them all from one login.")
+        drv = st.text_input("Your driver name (as shown in the league tables)", key=f"{key}_drv")
+        ros = roster()
+        canon = next((k for k in ros if k.lower() == drv.strip().lower()), "") if drv.strip() else ""
+        pre = ros.get(canon, {}).get("handle", "") if canon else ""
+        handle = st.text_input("Your handle on the game site (the part after /racers/ in your profile link)", value=pre, key=f"{key}_hd_{canon}",
+                               help="Filled in for you if your team already added it.")
+        if st.button("Next", key=f"{key}_next", type="primary"):
+            h = handle.strip().lstrip("@")
+            rows = accounts_rows()
+            if not canon:
+                st.error("No driver with that name. Use your name exactly as it appears in the league tables.")
+            elif not SC.HANDLE_OK.match(h):
+                st.error("The handle can only use letters, numbers, dots, dashes and underscores.")
+            elif AC.claimed_by(rows, driver=canon):
+                st.error("That driver is already claimed. Ask your team lead if it needs to be released.")
+            elif AC.claimed_by(rows, handle=h):
+                st.error("That handle is already linked to another driver.")
+            else:
+                S.update({"step": "verify", "driver": canon, "team": ros[canon]["team"], "handle": h, "auto": ros[canon]["handle"].lower() == h.lower(),
+                          "code": AC.new_code(), "tries": 0})
+                st.rerun()
+    elif S["step"] == "verify":
+        st.markdown(f"**Step 2: show that @{S['handle']} is yours.** The helper can only link to a game account its owner agrees to link.")
+        st.markdown(f"1. In the game, set your **display name** to this code: `{S['code']}`  \n2. Come back here and press **Verify**  \n3. Change your display name back afterwards.")
+        c1, c2, c3 = st.columns(3)
+        if c1.button("Verify", key=f"{key}_ver", type="primary"):
+            S["tries"] += 1
+            if S["tries"] > 6:
+                st.error("Too many tries. Start again in a few minutes.")
+            else:
+                try:
+                    ok = AC.code_in_page(S["code"], SC.fetch_profile(S["handle"]))
+                except Exception:
+                    ok = False
+                if ok:
+                    S.update({"step": "creds", "verified": True})
+                    st.rerun()
+                st.error("The code was not found on that profile yet. Check the handle and the display name, then try again.")
+        if c2.button("I can't change my name", key=f"{key}_ask"):
+            S.update({"step": "creds", "verified": False})
+            st.rerun()
+        if c3.button("Back", key=f"{key}_back"):
+            st.session_state.pop(key, None)
+            st.rerun()
+    elif S["step"] == "creds":
+        status = "Active" if (S.get("verified") and S.get("auto")) else "Pending"
+        if status == "Pending":
+            st.info("An admin will check this link before it turns on" + ("" if S.get("verified") else " because the handle was not verified") + ".")
+        else:
+            st.success(f"Verified. @{S['handle']} is linked to {S['driver']}.")
+        username = pw = pw2 = ""
+        if not user:
+            rows = accounts_rows()
+            username = st.text_input("Choose a username", key=f"{key}_u")
+            pw = st.text_input("Choose a password (8+ characters)", type="password", key=f"{key}_p1")
+            pw2 = st.text_input("Repeat the password", type="password", key=f"{key}_p2")
+        if st.button("Link it" if user else "Create my login", key=f"{key}_fin", type="primary"):
+            err = ""
+            if not user:
+                rows = accounts_rows()
+                err = AC.check_username(username, TEAMS + ["admin"], rows) or AC.check_password(pw, pw2)
+            if err:
+                st.error(err)
+            else:
+                try:
+                    ws = accounts_ws(create=True)
+                    cred = AC.hash_password(pw) if not user else AC.user_links(accounts_rows(), user)[0]["Credential"]
+                    ws.append_row([user or username.strip(), cred, S["driver"], S["team"], S["handle"], status, f"{dt.date.today()}", ""], value_input_option="RAW")
+                    if status == "Active" and not roster().get(S["driver"], {}).get("handle"):
+                        set_handle_in_settings(S["driver"], S["handle"])
+                    st.session_state.pop(key, None)
+                    if status == "Active":
+                        if user:
+                            st.session_state.setdefault("own", {})[S["driver"]] = S["handle"]
+                        else:
+                            personal_login(username.strip(), pw)
+                        st.rerun()
+                    st.success("Request sent. You can log in once an admin approves it.")
+                except Exception as e:
+                    save_error(e)
+
+
 def login():
     if st.session_state.get("role"):
         return True
@@ -198,6 +354,8 @@ def login():
             user = st.text_input("Username")
             pw = st.text_input("Password", type="password")
             go = st.form_submit_button("Log in", type="primary", width="stretch")
+        with st.expander("New here? Claim your profile"):
+            claim_flow("login")
     if go:
         fails = st.session_state.get("fails", 0)
         if fails >= 5:
@@ -206,6 +364,16 @@ def login():
             st.session_state["role"] = role
             st.session_state["fails"] = 0
             st.rerun()
+        elif not role:
+            try:
+                msg = personal_login(user.strip(), pw)
+            except Exception:
+                msg = "Could not check that login right now. Try again in a minute."
+            if not msg:
+                st.session_state["fails"] = 0
+                st.rerun()
+            st.session_state["fails"] = fails + 1
+            st.error(msg)
         else:
             st.session_state["fails"] = fails + 1
             st.error("Wrong username or password.")
@@ -1284,8 +1452,11 @@ def tab_scan_driver(d, name):
     info = d["handles"].get(name, {})
     st.caption("Add your handle from your profile link on the game site (the part after /racers/). Then scan and your Daily, Vej and league tier fill in for you. "
                "Nothing that is already filled in gets changed.")
-    h = st.text_input("Your site handle", value=info.get("handle", ""), key=f"hd_one_{name}", placeholder="for example nobleman_robert")
-    if h.strip().lstrip("@") != info.get("handle", "") and st.button("Save handle", key=f"hd_one_save_{name}"):
+    verified = st.session_state.get("own", {}).get(name)
+    if verified:
+        st.caption(f"Handle: @{verified} (verified when you claimed this profile)")
+    h = verified or st.text_input("Your site handle", value=info.get("handle", ""), key=f"hd_one_{name}", placeholder="for example nobleman_robert")
+    if not verified and h.strip().lstrip("@") != info.get("handle", "") and st.button("Save handle", key=f"hd_one_save_{name}"):
         try:
             save_handles(d, {name: h})
             st.rerun()
@@ -1311,11 +1482,60 @@ def tab_scan_driver(d, name):
         st.caption("Add your handle above to turn on scanning.")
 
 
+def tab_accounts_admin(d):
+    st.subheader("Personal accounts")
+    st.caption("Claims from players. Check that the handle really belongs to the driver (open the profile link) before you approve a pending one.")
+    rows = accounts_rows()
+    links = [AC._row(r) | {"_row": i + 1} for i, r in enumerate(rows) if i and r and str(r[0]).strip()]
+    if not links:
+        st.info("No claims yet.")
+        return
+    st.dataframe(pd.DataFrame([{k: v for k, v in x.items() if k not in ("Credential", "_row")} for x in links]), hide_index=True, width="stretch")
+    lab = lambda x: f"{x['Username']} · {x['Driver']} · @{x['Handle']} · {x['Status']}"
+    pick = st.multiselect("Select claims", [x["_row"] for x in links], format_func=lambda r: lab(next(x for x in links if x["_row"] == r)), key="acc_pick")
+    c1, c2 = st.columns(2)
+    if c1.button("Approve selected", disabled=not pick, key="acc_ok"):
+        try:
+            ws = accounts_ws()
+            ws.batch_update([{"range": f"F{r}", "values": [["Active"]]} for r in pick], value_input_option="RAW")
+            for r in pick:
+                x = next(x for x in links if x["_row"] == r)
+                if not roster().get(x["Driver"], {}).get("handle") or roster()[x["Driver"]]["handle"].lower() != x["Handle"].lower():
+                    set_handle_in_settings(x["Driver"], x["Handle"])
+            st.rerun()
+        except Exception as e:
+            save_error(e)
+    if c2.button("Remove selected (releases the driver)", disabled=not pick, key="acc_rm"):
+        try:
+            ws = accounts_ws()
+            for r in sorted(pick, reverse=True):
+                ws.delete_rows(r)
+            st.rerun()
+        except Exception as e:
+            save_error(e)
+    st.markdown("**Reset a password**")
+    u = st.selectbox("Account", sorted({x["Username"] for x in links}), key="acc_reset_u")
+    np = st.text_input("New password (8+ characters)", type="password", key="acc_reset_p")
+    if st.button("Set new password", key="acc_reset_go"):
+        if len(np) < 8:
+            st.error("Use at least 8 characters.")
+        else:
+            try:
+                cred = AC.hash_password(np)
+                accounts_ws().batch_update([{"range": f"B{x['_row']}", "values": [[cred]]} for x in links if x["Username"] == u], value_input_option="RAW")
+                st.success("Password changed.")
+            except Exception as e:
+                save_error(e)
+
+
 def tab_profile(d, mine_drivers, pairs):
     if not mine_drivers:
         st.info("No drivers found for this login.")
         return
     name = st.selectbox("Driver", mine_drivers, key="prof_driver")
+    if st.session_state.get("user"):
+        with st.expander("Link another game account"):
+            claim_flow("in", user=st.session_state["user"])
     t1, t2, t3, t4, t5, t6 = st.tabs(["Overview", "Car Planner", "Driver Skills", "Loadout", "Stash", "Race data"])
     with t1:
         profile_overview(d, name, pairs)
@@ -1696,9 +1916,11 @@ def main():
     pairs = all_pairs(d["pairs"])
     mine = TEAMS if admin else [role]
     mine_drivers = sorted(d["drivers"][d["drivers"]["Team"].isin(mine)]["Driver"].unique())
+    if st.session_state.get("user"):  # a personal login sees only the drivers it has claimed
+        mine_drivers = sorted(x for x in st.session_state.get("own", {}) if x in set(d["drivers"]["Driver"]))
 
     with st.sidebar:
-        st.write(f"Logged in as **{role}**")
+        st.write(f"Logged in as **{st.session_state.get('user') or role}**" + (f" ({role})" if st.session_state.get("user") else ""))
         if st.button("Refresh data"):
             load.clear()
             st.rerun()
@@ -1711,11 +1933,11 @@ def main():
     st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><h1>PLL Assistant</h1>'
                 f'<p>{"Admin view: all teams" if admin else role + " team hub"}</p></div></div>', unsafe_allow_html=True)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
-              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Assistant": "🤖 Assistant"}
+              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
     drivers_assistant = ai_on() and str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
     if admin:
-        names += ["Teams", "Synergy"] + (["Assistant"] if ai_on() else [])
+        names += ["Teams", "Synergy", "Accounts"] + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
     tabs = dict(zip(names, st.tabs([labels[n] for n in names])))
@@ -1733,6 +1955,8 @@ def main():
             st.dataframe(d["teams"], hide_index=True, width="stretch")
         with tabs["Synergy"]:
             st.dataframe(d["syn"], hide_index=True, width="stretch")
+        with tabs["Accounts"]:
+            tab_accounts_admin(d)
         if ai_on():
             with tabs["Assistant"]:
                 pairs_text = pairs.to_csv(index=False) if not pairs.empty else ""
