@@ -29,6 +29,27 @@ def beta_on() -> bool:
         return False
 
 
+def menu_on():
+    """The beta side-menu layout is showing (its icons are drawn by CSS, so button and title text stays plain)."""
+    return beta_on() and st.session_state.get("exp_layout", True)
+
+
+def lbl(emoji, text):
+    return text if menu_on() else f"{emoji} {text}"
+
+
+def hico(name, text, level=3):
+    """A heading with a team-coloured icon in the beta; the old emoji heading elsewhere."""
+    if beta_on():
+        acc = THEMES.get(st.session_state.get("role"), THEMES["admin"])["accent"] if "THEMES" in globals() else "currentColor"
+        st.markdown(f'<h{level} style="margin:.6rem 0 .2rem">{ART.inline_icon(name, 20 if level < 4 else 17, acc)}{html_mod.escape(text)}</h{level}>', unsafe_allow_html=True)
+    else:
+        st.markdown("#" * level + f" {EMOJI_FOR.get(name, '')} {text}")
+
+
+EMOJI_FOR = {"Tires": "🛞", "Systems": "⚙️", "Nitro": "⚡", "Notes": "📝", "Push": "⏩", "Attack": "🎯", "Fuel": "⛽", "Pit": "🔧"}
+
+
 def _page_icon():
     from pathlib import Path
     f = Path(__file__).parent / "assets" / "art" / "favicon.png"
@@ -1085,7 +1106,7 @@ def change_password_panel():
     user = st.session_state.get("user")
     if not user:
         return
-    with st.expander("🔑 Change my password"):
+    with st.expander(lbl("🔑", "Change my password")):
         cur = st.text_input("Current password", type="password", key="cp_cur")
         n1 = st.text_input("New password (8+ characters)", type="password", key="cp_new")
         n2 = st.text_input("New password again", type="password", key="cp_new2")
@@ -1113,7 +1134,7 @@ def patch_notes_panel():
     if beta_on():
         from patch_notes_beta import BETA_PATCHES, BETA_VERSION
         PATCHES, VERSION = BETA_PATCHES + PATCHES, BETA_VERSION
-    with st.expander(f"📝 Patch notes · v{VERSION}"):
+    with st.expander(lbl("📝", f"Patch notes · v{VERSION}")):
         for ver, tag, date, items in PATCHES:
             st.markdown(f'<div class="pn-ver"><b>v{ver}</b>' + (f'<span class="pn-tag">{tag}</span>' if tag else "")
                         + f'<span class="pn-date">{date}</span></div>', unsafe_allow_html=True)
@@ -2103,7 +2124,7 @@ def tab_profile(d, mine_drivers, pairs, section=None):
 PAGE_LABEL = {"Home": "🏠 Home", "Build": "🔧 Build", "Profile": "👤 My profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Synergy": "🔗 Synergy",
               "Accounts": "🔑 Accounts", "Trends": "📈 Trends", "Assistant": "🤖 Assistant"}
 PLAIN_LABEL = {"Profile": "My profile"}
-PLAIN_TO_ICON = {"My profile": "Profile"}  # the menu draws its own icons, so labels are plain text
+PLAIN_TO_ICON = {"My profile": "Profile", "Account settings": "Account", "Change my password": "Password", "Link another game account": "Synergy", "Refresh data": "Refresh"}  # the menu draws its own icons, so labels are plain text
 
 
 def nav_icons(key, names):
@@ -2213,7 +2234,7 @@ def account_panel():
         return
     st.subheader(f"⚙️ {user}")
     change_password_panel()
-    with st.expander("🔗 Link another game account"):
+    with st.expander(lbl("🔗", "Link another game account")):
         claim_flow("in", user=user)
 
 
@@ -2354,7 +2375,7 @@ def _ranked_maps(d):
     if html:
         st.markdown(html, unsafe_allow_html=True)
     else:
-        empty_state("garage", "No maps match." if len(d["ranked"]) else "No ranked maps logged yet.")
+        empty_state("search" if len(d["ranked"]) else "garage", "No maps match." if len(d["ranked"]) else "No ranked maps logged yet.")
 
 
 def _ranked_strategy(d):
@@ -2368,7 +2389,7 @@ def _ranked_strategy(d):
     if html:
         st.markdown(html, unsafe_allow_html=True)
     else:
-        empty_state("garage", "No maps match." if len(rk) else "No ranked maps logged yet.")
+        empty_state("search" if len(rk) else "garage", "No maps match." if len(rk) else "No ranked maps logged yet.")
 
 
 def _ranked_basics(d):
@@ -2377,13 +2398,13 @@ def _ranked_basics(d):
     def team_notes(topic):
         for t in notes.get(topic, []):
             st.markdown(f"> {t}")
-    st.markdown("### 🛞 Tire duration")
+    hico("Tires", "Tire duration")
     st.caption("The tire plans tested for each run length live on the Strategy page, per map and in one table by run length.")
     team_notes("tire duration")
-    st.markdown("### ⚙️ Systems")
+    hico("Systems", "Systems")
     st.caption("The modes you set for a run, plus the pit and nitro systems. The wording follows the names. Where the team knows the exact effect, add it in Ranked Basics.")
     for title, key, opts, tip in RK.SYSTEM_GUIDE:
-        st.markdown(f"**{title}**")
+        hico(key if key in ART.ICONS else {"push": "Push", "attack": "Attack", "fuel": "Fuel", "pit": "Pit", "nitro": "Nitro"}[key], title, 4)
         for name, meaning in opts:
             st.markdown(f"- **{name}**: {meaning}")
         mine = notes.get(key) or notes.get(title.lower())
@@ -2396,7 +2417,7 @@ def _ranked_basics(d):
         st.caption("The car parts grouped by the area they feed. A map's priority colour tells you which area it leans on: red Engine, green Handling, blue Aero, amber Reliability.")
         st.dataframe(RK.systems_table(L.PART_CAT, L.CATEGORY), hide_index=True, width="stretch")
     team_notes("systems")
-    st.markdown("### ⚡ Nitro usage")
+    hico("Nitro", "Nitro usage")
     st.caption("A guide to spending nitro in a race.")
     for i, (head, text) in enumerate(RK.NITRO_GUIDE, 1):
         st.markdown(f"**{i}. {head}.** {text}")
@@ -2410,7 +2431,7 @@ def _ranked_basics(d):
     known = {"tire duration", "systems", "nitro usage", "push", "attack", "fuel", "pit", "nitro"} | {t.lower() for t, *_ in RK.SYSTEM_GUIDE}
     more = {k: v for k, v in notes.items() if k not in known}
     if more:
-        st.markdown("### 📝 More notes")
+        hico("Notes", "More notes")
         for k, v in more.items():
             st.markdown(f"**{k.title()}**")
             for t in v:
@@ -2849,9 +2870,9 @@ def _main(pov=None):
                 except TypeError:
                     pop = st.popover("Account", use_container_width=True)
                 with pop:  # drops down with Profile, Account settings and Log out
-                    st.button("👤 My profile", key="pill_profile", width="stretch", on_click=_open_profile, args=("Overview",))
+                    st.button(lbl("👤", "My profile"), key="pill_profile", width="stretch", on_click=_open_profile, args=("Overview",))
                     if st.session_state.get("user"):
-                        st.button("⚙️ Account settings", key="pill_account", width="stretch", on_click=_open_profile, args=("Account",))
+                        st.button(lbl("⚙️", "Account settings"), key="pill_account", width="stretch", on_click=_open_profile, args=("Account",))
                     if st.button("Log out", key="pill_logout", width="stretch"):
                         forget()
                         st.rerun()
@@ -2859,7 +2880,7 @@ def _main(pov=None):
             st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
                         f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
         if beta_on() and (pov or st.session_state.get("role") == "admin"):
-            st.selectbox("👁 View as", ["Admin"] + TEAMS, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
+            st.selectbox(lbl("👁", "View as"), ["Admin"] + TEAMS, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
         if menu_layout:
             main_pages = ["Home", "Build", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else [])
             admin_pages = ["Synergy", "Accounts", "Trends"] + (["Assistant"] if ai_on() else []) if admin else []

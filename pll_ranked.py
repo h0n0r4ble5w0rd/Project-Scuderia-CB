@@ -2,6 +2,7 @@
 import html as H
 
 import pandas as pd
+import pll_art as ART
 
 # red = Engine, green = Handling, blue = Aero (as the team reads the map list); Reliability gets amber so it never looks like one of those three
 PRIO_COLORS = {"Engine": "#E5484D", "Handling": "#30A46C", "Aero": "#3E8EF7", "Reliability": "#F5A524"}
@@ -69,7 +70,7 @@ def map_cards_html(df):
         drv = "".join(_bar(c, r.get(c), "#9AA4B5") for c in DRIVER_COLS)
         pits = str(r.get("Pits", "")).strip()
         note = str(r.get("Notes, Comments, Future Testing", "")).strip()
-        foot = f'<div class="rfoot">🛞 Pits <b>{H.escape(pits)}</b></div>' if pits else ""
+        foot = f'<div class="rfoot">{ART.inline_icon("Pit", 15)}Pits <b>{H.escape(pits)}</b></div>' if pits else ""
         notes = f'<details class="rnote"><summary>Notes</summary><p>{H.escape(note)}</p></details>' if note else ""
         chip = f'<span class="rchip" style="--pc:{col}">{H.escape(pr)}</span>' if pr else '<span class="rchip" style="--pc:#8B93A1">No priority yet</span>'
         cards.append(f'<div class="mcard" style="--pc:{col}"><div class="mhead"><b>{H.escape(name)}</b>{chip}</div>'
@@ -102,7 +103,7 @@ def strategy_html(df):
         pits = str(r.get("Pits", "")).strip()
         pr = str(r.get("Priority", "")).strip()
         head = f'<div class="mhead"><b>{H.escape(name)}</b>' + (f'<span class="rchip" style="--pc:{col}">{H.escape(pr)}</span>' if pr else "") + "</div>"
-        pit = f'<div class="rfoot">🛞 Pits <b>{H.escape(pits)}</b></div>' if pits else ""
+        pit = f'<div class="rfoot">{ART.inline_icon("Pit", 15)}Pits <b>{H.escape(pits)}</b></div>' if pits else ""
         cards.append(f'<div class="mcard" style="--pc:{col}">{head}<div class="tlabel">Tires</div><div class="tgrid">{row(plain)}</div>'
                      f'<div class="tlabel">Tires with fuel</div><div class="tgrid">{row(fuel)}</div>{pit}</div>')
     return '<div class="mapgrid">' + "".join(cards) + "</div>" if cards else ""

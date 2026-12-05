@@ -33,6 +33,27 @@ ICONS = {
     "Maps": '<path d="M9 4 3 6.5v13L9 17l6 3 6-2.5v-13L15 7z"/><path d="M9 4v13M15 7v13"/>',
     "Strategy": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v5.5M12 15.5V21M3 12h5.5M15.5 12H21"/>',
     "Basic knowledge": '<path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 1h13v-3"/><path d="M9 7.5h6"/>',
+    # utilities, systems and notes
+    "Log out": '<path d="M9 4H5v16h4"/><path d="m16 8 4 4-4 4M20 12H9"/>',
+    "Refresh": '<path d="M20 11a8 8 0 0 0-14-4M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14 4M20 20v-4h-4"/>',
+    "View as": '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+    "Patch notes": '<path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/>',
+    "Password": '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    "Search": '<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>',
+    "Save": '<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>',
+    "Scan": '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M4 12h16"/>',
+    "Notes": '<path d="M5 4h14v12l-5 5H5z"/><path d="M14 21v-5h5M8 9h8M8 13h5"/>',
+    "Tires": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="m5.6 5.6 3.5 3.5M14.9 14.9l3.5 3.5M18.4 5.6l-3.5 3.5M9.1 14.9l-3.5 3.5"/>',
+    "Fuel": '<path d="M5 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16"/><path d="M4 21h12M8 8h4"/><path d="M15 9h2a2 2 0 0 1 2 2v5a1.5 1.5 0 0 0 3 0V8l-3-3"/>',
+    "Nitro": '<path d="M12 3c3 4 6 6.5 6 11a6 6 0 0 1-12 0c0-2 1-3.5 2.2-4.8.3 1.3 1 2 1.8 2.3C10 8.5 10.5 5.5 12 3z"/>',
+    "Systems": '<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>',
+    "Pit": '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9.5 2.5h5"/>',
+    "Engine": '<path d="M4 9h3l2-2h6l2 2h3v7h-3l-2 2H9l-2-2H4z"/><path d="M2 12v2M22 12v2"/>',
+    "Handling": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.2"/><path d="M3.3 11h6.5M14.2 11h6.5M12 14.2V21"/>',
+    "Aero": '<path d="M3 8h11a3 3 0 1 0-3-3"/><path d="M3 12h16a3 3 0 1 1-3 3"/><path d="M3 16h7"/>',
+    "Reliability": '<path d="M12 3 20 6v6c0 4.8-3.3 7.8-8 9-4.7-1.2-8-4.2-8-9V6z"/>',
+    "Push": '<path d="m6 6 6 6-6 6M13 6l6 6-6 6"/>',
+    "Attack": '<path d="M5 19 19 5M9 5h10v10"/>',
     "Stats": '<path d="M5 20V10M12 20V4M19 20v-8"/>',
 }
 
@@ -45,6 +66,13 @@ def icon_svg(name, size=20, color="currentColor"):
 
 def data_uri(svg):
     return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
+
+
+def inline_icon(name, size=16, color="currentColor"):
+    """A small coloured icon for use inside text (headings, card footers). It is a CSS mask, so it takes any colour."""
+    uri = data_uri(icon_svg(name, 24, "#000"))
+    return (f'<span style="display:inline-block;vertical-align:-3px;width:{size}px;height:{size}px;margin-right:7px;background:{color};'
+            f'-webkit-mask:url({uri}) center/contain no-repeat;mask:url({uri}) center/contain no-repeat"></span>')
 
 
 def icon_css(selector, names, size=18, color=None):
@@ -70,18 +98,30 @@ def icon_css_by_name(color, size=18):
         out.append((base % n) + f'{{content:"";display:inline-block;vertical-align:middle;flex:none;width:{size}px;height:{size}px;margin-right:9px;background:{color};'
                     f'-webkit-mask:url({uri}) center/contain no-repeat;mask:url({uri}) center/contain no-repeat}}')
     out.append('.stApp [data-testid="stSidebar"] [role="radiogroup"] label[data-ico]:has(input:checked)::before{background:currentColor !important}')
+    # buttons, expander titles and widget labels get the same icons, in their own text colour
+    for n in ICONS:
+        uri = data_uri(icon_svg(n, 24, "#000"))
+        for host in ('[data-testid="stSidebar"] button[data-ico="%s"] p', '[data-testid="stPopoverBody"] button[data-ico="%s"] p',
+                     '[data-testid="stSidebar"] summary[data-ico="%s"] p', '[data-testid="stSidebar"] [data-testid="stWidgetLabel"][data-ico="%s"] p'):
+            out.append((host % n) + f'::before{{content:"";display:inline-block;vertical-align:-3px;width:{size}px;height:{size}px;margin-right:8px;background:currentColor;'
+                        f'-webkit-mask:url({uri}) center/contain no-repeat;mask:url({uri}) center/contain no-repeat}}')
     return "".join(out)
 
 
 def icon_tagger_js(extra=None):
-    """A script that tags each sidebar menu item with data-ico (its icon name) and keeps doing so when the page reruns. Runs in the parent page."""
+    """A script that tags each sidebar menu item with data-ico (its icon name) and keeps doing so when the page reruns. Runs in the parent page.
+    Menu items match their exact text; buttons, expander titles and widget labels match the start of their text (leading emoji ignored)."""
     import json
     m = {n: n for n in ICONS}
     m.update(extra or {})
-    return ("<script>(function(){try{var w=window.parent,d=w.document,m=" + json.dumps(m) + ";"
+    return ("<script>(function(){try{var w=window.parent,d=w.document,m=" + json.dumps(m) + ",ks=Object.keys(m).sort(function(a,b){return b.length-a.length;});"
+            "function tx(e){var c=e.querySelector('p')||e.querySelector('[data-testid=\"stMarkdownContainer\"]');return((c||e).textContent||'').trim();}"
+            "function pre(t){t=t.replace(/^[^A-Za-z0-9]+/,'');for(var i=0;i<ks.length;i++){if(t.indexOf(ks[i])===0)return m[ks[i]];}return null;}"
             "function ap(){d.querySelectorAll('[data-testid=\"stSidebar\"] [role=\"radiogroup\"] label').forEach(function(l){"
-            "var c=l.querySelector('p')||l.querySelector('[data-testid=\"stMarkdownContainer\"]'),t=((c||l).textContent||'').trim();if(m[t]){if(l.getAttribute('data-ico')!==m[t])l.setAttribute('data-ico',m[t]);}"
-            "else if(l.hasAttribute('data-ico'))l.removeAttribute('data-ico');});}"
+            "var t=tx(l);if(m[t]){if(l.getAttribute('data-ico')!==m[t])l.setAttribute('data-ico',m[t]);}"
+            "else if(l.hasAttribute('data-ico'))l.removeAttribute('data-ico');});"
+            "d.querySelectorAll('[data-testid=\"stSidebar\"] button,[data-testid=\"stPopoverBody\"] button,[data-testid=\"stSidebar\"] summary,[data-testid=\"stSidebar\"] [data-testid=\"stWidgetLabel\"]').forEach(function(e){"
+            "if(e.closest('[role=\"radiogroup\"]'))return;var n=pre(tx(e));if(n){if(e.getAttribute('data-ico')!==n)e.setAttribute('data-ico',n);}else if(e.hasAttribute('data-ico'))e.removeAttribute('data-ico');});}"
             "w.__pllIcoAp=ap;ap();"
             "if(!w.__pllIcoObs){w.__pllIcoObs=new w.MutationObserver(function(){w.requestAnimationFrame(function(){if(w.__pllIcoAp)w.__pllIcoAp();});});"
             "w.__pllIcoObs.observe(d.body,{childList:true,subtree:true,characterData:true});}}catch(e){}})();</script>")
@@ -151,6 +191,9 @@ def empty_svg(kind, accent="#E10600"):
         body = (f'<path d="M72 26h16M75 26v22L58 80a7 7 0 0 0 6 10h32a7 7 0 0 0 6-10L85 48V26" fill="{accent}" fill-opacity=".14" stroke="{ink}" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>'
                 f'<path d="M64 72h32" stroke="{accent}" stroke-width="3" stroke-linecap="round"/><circle cx="74" cy="60" r="2.6" fill="{accent}"/><circle cx="86" cy="66" r="3.4" fill="{accent}"/>'
                 f'<path d="M104 30v-14M104 16h16l-4 5 4 5h-16" fill="none" stroke="{ink}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>')
+    elif kind == "search":
+        body = (f'<circle cx="72" cy="52" r="26" fill="{accent}" fill-opacity=".14" stroke="{ink}" stroke-width="3"/><path d="m92 72 24 24" stroke="{ink}" stroke-width="5" stroke-linecap="round"/>'
+                f'<path d="M62 52h20" stroke="{accent}" stroke-width="3" stroke-linecap="round" stroke-dasharray="4 4"/>')
     elif kind == "chart":
         body = (f'<path d="M34 90h92M40 90V30" stroke="{ink}" stroke-width="3" stroke-linecap="round"/>'
                 f'<rect x="52" y="64" width="14" height="26" rx="3" fill="none" stroke="{ink}" stroke-width="2.6" stroke-dasharray="4 4"/>'

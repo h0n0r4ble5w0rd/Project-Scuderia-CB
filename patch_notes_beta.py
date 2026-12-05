@@ -8,6 +8,7 @@ BETA_PATCHES = [
         "👁 **View as (admins):** pick a team login to see the app the way they do.",
         "🎨 **New art:** a matching icon set in the menu, medals for the top three and hexagon tier badges, racing header art, little pictures for empty pages, and a new tab icon. Icons and the header follow your team's colours, and the header has a faint copy of the team logo.",
         "🏁 **Ranked:** opens to a list of maps, each coloured by its priority (red Engine, green Handling, blue Aero, amber Reliability) with the car and driver combination used. New sections: Strategy (tire and fuel plans per map) and Basic knowledge (tire duration, systems, nitro usage).",
+        "🎨 **More icons:** Log out, Refresh, View as, Patch notes and Account settings now have team-coloured icons, and so do the Ranked headings (Tires, Systems, Nitro, Push, Attack, Fuel, Pit) and the pit line on map cards. An empty search shows its own picture.",
         "📈 **Trends:** Vej and Ladder by day, who is improving or slipping, odd results, and builds vs results.",
     ]),
 ]
