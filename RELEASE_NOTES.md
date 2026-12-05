@@ -1,4 +1,4 @@
-# 🏁 PLL Assistant v1.1
+# 🏁 PLL Assistant v2.0
 
 Your garage, your stash and your game plan, all in one place. Log in with your team password and go.
 

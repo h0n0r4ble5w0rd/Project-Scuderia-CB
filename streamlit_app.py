@@ -58,7 +58,7 @@ def css(role):
 @import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Inter:wght@400;500;600&display=swap');
 html,body,.stApp{{font-family:'Inter',system-ui,sans-serif}}
 .stApp{{background:radial-gradient(1200px 500px at 85% -10%,{t['accent']}33 0%,transparent 60%),
-        repeating-linear-gradient(135deg,transparent 0 22px,rgba(255,255,255,.018) 22px 44px),{t['bg']};color:{t['text']}}}
+        {t['bg']};color:{t['text']}}}
 [data-testid="stHeader"]{{background:transparent}}
 [data-testid="stSidebar"]{{background:linear-gradient(180deg,{t['card']},{t['bg']});border-right:1px solid {t['border']}}}
 .block-container{{padding-top:1.4rem;max-width:1240px}}
@@ -71,16 +71,16 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
   border-radius:12px;padding:12px 16px;box-shadow:0 4px 14px rgba(0,0,0,.25)}}
 [data-testid="stMetricValue"]{{font-family:'Rajdhani',sans-serif;font-weight:700}}
 .stTabs [data-baseweb="tab-list"]{{gap:6px;border-bottom:1px solid {t['border']};padding-bottom:6px;flex-wrap:wrap}}
-.stTabs [data-baseweb="tab"]{{font-weight:600;padding:6px 14px;border-radius:999px;background:{t['card']};border:1px solid {t['border']};height:auto;transition:all .15s}}
-.stTabs [data-baseweb="tab"]:hover{{border-color:{t['accent']};transform:translateY(-1px)}}
+.stTabs [data-baseweb="tab"]{{font-weight:600;padding:6px 14px;border-radius:999px;background:{t['card']};border:1px solid {t['border']};height:auto}}
+.stTabs [data-baseweb="tab"]:hover{{border-color:{t['accent']}}}
 .stApp .stTabs [data-baseweb="tab"][aria-selected="true"]{{background:{t['accent']};border-color:{t['accent']}}}
 .stApp .stTabs [data-baseweb="tab"][aria-selected="true"] p{{color:{on};font-weight:700}}
 .stTabs [data-baseweb="tab-highlight"],.stTabs [data-baseweb="tab-border"]{{display:none}}
 [data-testid="stBaseButton-primary"],button[kind="primary"]{{background:linear-gradient(135deg,{t['accent']},{t['accent']}cc);border:0;color:{on};font-weight:700;
-  border-radius:10px;box-shadow:0 3px 10px {t['accent']}55;transition:transform .12s,box-shadow .12s}}
+  border-radius:10px;box-shadow:0 3px 10px {t['accent']}55}}
 [data-testid="stBaseButton-primary"] *,button[kind="primary"] *{{color:{on} !important}}
-[data-testid="stBaseButton-secondary"],button[kind="secondary"]{{border:1px solid {t['border']};border-radius:10px;background:{t['card']};transition:all .12s}}
-[data-testid="stBaseButton-primary"]:hover,[data-testid="stBaseButton-secondary"]:hover{{transform:translateY(-1px);border-color:{t['accent']}}}
+[data-testid="stBaseButton-secondary"],button[kind="secondary"]{{border:1px solid {t['border']};border-radius:10px;background:{t['card']}}}
+[data-testid="stBaseButton-primary"]:hover,[data-testid="stBaseButton-secondary"]:hover{{border-color:{t['accent']}}}
 [data-testid="stExpander"]{{border:1px solid {t['border']};border-radius:12px;background:{t['card']}99}}
 [data-baseweb="input"],[data-baseweb="select"]>div,[data-baseweb="textarea"]{{border-radius:10px !important}}
 [data-testid="stAlert"]{{border-radius:12px}}
@@ -112,10 +112,16 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .sbar span{{width:52px;opacity:.85}}.sbar b{{width:18px;text-align:right}}
 .sbar .sb{{flex:1;height:7px;border-radius:5px;background:rgba(127,127,127,.28);overflow:hidden}}
 .sbar .sb div{{height:100%;border-radius:5px;background:linear-gradient(90deg,{t['accent']}aa,{t['accent']})}}
+.stApp [data-testid="stSidebar"] h3,.stApp [data-testid="stSidebar"] .sidehead{{font:700 .78rem 'Rajdhani',sans-serif;letter-spacing:.14em;text-transform:uppercase;opacity:.7}}
+.pn-ver{{display:flex;align-items:center;gap:8px;margin:10px 0 4px}}
+.pn-ver b{{font:700 1.05rem 'Rajdhani',sans-serif}}
+.pn-tag{{font-size:.66rem;font-weight:700;padding:1px 8px;border-radius:999px;background:{t['accent']};color:{on}}}
+.pn-date{{font-size:.7rem;opacity:.6}}
+[data-testid="stDataFrame"] [role="columnheader"]{{font-weight:700}}
 .foot{{text-align:center;opacity:.55;font-size:.74rem;margin:26px 0 6px}}
 .cgrid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px;margin:6px 0 14px}}
-.ccard{{background:{t['card']};border:1px solid {t['border']};border-radius:14px;padding:12px 14px;box-shadow:0 4px 14px rgba(0,0,0,.2);transition:transform .15s,border-color .15s}}
-.ccard:hover{{transform:translateY(-2px);border-color:{t['accent']}}}
+.ccard{{background:{t['card']};border:1px solid {t['border']};border-radius:14px;padding:12px 14px;box-shadow:0 4px 14px rgba(0,0,0,.2)}}
+.ccard:hover{{border-color:{t['accent']}}}
 .ctop{{display:flex;justify-content:space-between;align-items:center;font-weight:700}}
 .cpill{{font-size:.72rem;padding:2px 8px;border-radius:999px;font-weight:700;color:#fff}}
 .cbar{{height:8px;background:rgba(127,127,127,.25);border-radius:6px;margin:8px 0 4px;overflow:hidden}}
@@ -132,20 +138,13 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .prow .pb{{width:64px;height:6px;border-radius:4px;background:{t['border']};overflow:hidden}}
 .prow .pb div{{height:100%}}
 .csec{{font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;opacity:.65;margin-top:8px}}
-@keyframes rise{{from{{opacity:0;transform:translateY(10px)}}to{{opacity:1;transform:none}}}}
-@keyframes sheen{{0%{{background-position:-200% 0}}100%{{background-position:200% 0}}}}
-@keyframes glow{{0%,100%{{box-shadow:0 8px 24px rgba(0,0,0,.35),0 0 0 0 {t['accent']}00}}50%{{box-shadow:0 8px 24px rgba(0,0,0,.35),0 0 28px 2px {t['accent']}55}}}}
-.block-container [data-testid="stVerticalBlock"]>div{{animation:rise .35s ease both}}
-.hero{{animation:glow 5s ease-in-out infinite}}
-.hero:before{{content:"";position:absolute;inset:0;pointer-events:none;
-  background:linear-gradient(110deg,transparent 35%,rgba(255,255,255,.16) 50%,transparent 65%);background-size:200% 100%;animation:sheen 7s linear infinite}}
 .hero .htag{{font-size:.74rem;font-weight:700;letter-spacing:.18em;text-transform:uppercase;opacity:.8}}
 .flagbar{{height:10px;border-radius:6px;margin:0 0 14px;opacity:.85;
   background:repeating-conic-gradient(#fff 0 25%,#111 0 50%) 0 0/20px 20px}}
 .ribbon{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:0 0 14px}}
 .rtile{{position:relative;overflow:hidden;background:linear-gradient(145deg,{t['card']},{t['bg']}99);border:1px solid {t['border']};border-radius:14px;
-  padding:10px 14px;box-shadow:0 4px 14px rgba(0,0,0,.22);transition:transform .15s,border-color .15s}}
-.rtile:hover{{transform:translateY(-2px);border-color:{t['accent']}}}
+  padding:10px 14px;box-shadow:0 4px 14px rgba(0,0,0,.22)}}
+.rtile:hover{{border-color:{t['accent']}}}
 .rtile:before{{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:{t['accent']}}}
 .rtile small{{display:block;font-size:.68rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;opacity:.65}}
 .rtile b{{font:700 1.6rem 'Rajdhani',sans-serif;line-height:1.15}}
@@ -162,15 +161,15 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .sidecard{{display:flex;align-items:center;gap:10px;background:{t['card']};border:1px solid {t['border']};border-radius:14px;padding:10px 12px;margin-bottom:10px}}
 .sidecard .sav{{width:38px;height:38px;border-radius:50%;background:{t['accent']};color:{on};display:flex;align-items:center;justify-content:center;font:700 1rem 'Rajdhani',sans-serif}}
 .sidecard small{{display:block;opacity:.65;font-size:.7rem;text-transform:uppercase;letter-spacing:.08em}}
-.dcard{{transition:transform .15s,box-shadow .15s}}.dcard:hover{{transform:translateY(-2px);box-shadow:0 10px 26px rgba(0,0,0,.38)}}
-[data-testid="stMetric"]{{transition:transform .15s,border-color .15s}}[data-testid="stMetric"]:hover{{transform:translateY(-2px);border-color:{t['accent']}}}
+.dcard.dcard:hover{{box-shadow:0 10px 26px rgba(0,0,0,.38)}}
+[data-testid="stMetric"][data-testid="stMetric"]:hover{{border-color:{t['accent']}}}
 .stApp .stTabs [data-baseweb="tab"][aria-selected="true"]{{box-shadow:0 4px 14px {t['accent']}66}}
 [data-testid="stExpander"] summary{{font-weight:600}}
 [data-testid="stExpander"]:hover{{border-color:{t['accent']}}}
 [data-baseweb="input"]:focus-within,[data-baseweb="select"]>div:focus-within{{box-shadow:0 0 0 2px {t['accent']}88 !important}}
 [data-testid="stImage"] img{{border-radius:14px;border:1px solid {t['border']};box-shadow:0 4px 14px rgba(0,0,0,.25)}}
 .stApp hr{{border:0;height:2px;background:linear-gradient(90deg,{t['accent']},transparent)}}
-.lfeat div{{transition:transform .15s,border-color .15s}}.lfeat div:hover{{transform:translateY(-2px);border-color:{t['accent']}}}
+.lfeat div.lfeat div:hover{{border-color:{t['accent']}}}
 .hero h1{{text-shadow:0 2px 12px rgba(0,0,0,.35)}}
 @media (max-width:640px){{.podium{{grid-template-columns:1fr}}.hero h1{{font-size:1.5rem}}.hero img{{height:48px;width:48px}}}}
 </style>"""
@@ -922,6 +921,16 @@ def partner_map(pairs):
         m[r["Driver A"]] = (r["Driver B"], r["Pair rank"], r["Known synergy"])
         m[r["Driver B"]] = (r["Driver A"], r["Pair rank"], r["Known synergy"])
     return m
+
+
+def patch_notes_panel():
+    """Sidebar expander with short patch notes, newest first."""
+    from patch_notes import PATCHES, VERSION
+    with st.expander(f"📝 Patch notes · v{VERSION}"):
+        for ver, tag, date, items in PATCHES:
+            st.markdown(f'<div class="pn-ver"><b>v{ver}</b>' + (f'<span class="pn-tag">{tag}</span>' if tag else "")
+                        + f'<span class="pn-date">{date}</span></div>', unsafe_allow_html=True)
+            st.markdown("\n".join(f"- {i}" for i in items))
 
 
 def ribbon(d, role, admin, mine_drivers):
@@ -2185,6 +2194,7 @@ def main():
         _u = str(st.session_state.get("user") or role)
         st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
                     f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
+        patch_notes_panel()
         if st.button("Refresh data"):
             load.clear()
             st.rerun()
