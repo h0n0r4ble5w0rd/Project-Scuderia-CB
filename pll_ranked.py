@@ -163,3 +163,40 @@ def notes_by_topic(grid):
         if len(r) >= 2 and str(r[0]).strip() and str(r[1]).strip():
             out.setdefault(str(r[0]).strip().lower(), []).append(str(r[1]).strip())
     return out
+
+
+# Reference text for Basic knowledge. Wording comes from what the names say; exact effects are the team's to confirm,
+# so a Ranked Basics note whose Topic matches a key below replaces that block's tip.
+SYSTEM_GUIDE = [
+    ("Push / Balanced / Conserve", "push", [
+        ("Push", "Go for pace now and pay for it in wear. Use when you need to gain places or build a gap."),
+        ("Balanced", "The middle setting. Safe default when nothing is forcing your hand."),
+        ("Conserve", "Save what you have for later. Use early in a long run or when you are already comfortably placed.")],
+     "Match it to the run length: shorter runs can afford Push, longer ones usually want Balanced or Conserve for part of the race."),
+    ("Attack / Balanced / Safe", "attack", [
+        ("Attack", "Take risks to pass. Best when a rival is close and the gain is worth a mistake."),
+        ("Balanced", "Pass when it is clean, hold position when it is not."),
+        ("Safe", "Avoid trouble. Use when leading, in traffic you cannot clear, or when damage would cost more than the place.")],
+     "Safe protects a lead; Attack is for when you are behind and the gap is small."),
+    ("Lean / Standard / Rich", "fuel", [
+        ("Lean", "Burn less fuel. Lets a fuel plan go further, at some cost to pace."),
+        ("Standard", "The normal mix."),
+        ("Rich", "Burn more fuel for more pace. Only worth it if the fuel plan has room.")],
+     "Read it with the Strategy page: the with-fuel plans were tested at the mix the team logged."),
+    ("Pit system", "pit", [
+        ("Pit parts", "Pit stat parts (see Parts per area below) make the stop faster."),
+        ("Pit plan", "Each map lists how many pits the team used. Tire life and fuel decide when the stop is worth it.")],
+     "A stop only pays off if the time lost is smaller than the pace gained on fresh tires."),
+    ("Nitro system", "nitro", [
+        ("Nitro Power", "How strong each boost is. Comes from Engine."),
+        ("Nitro Charge", "How many boosts you get. A count, not a percentage.")],
+     "More power means each boost matters more; more charge means you can spread boosts across the race."),
+]
+
+NITRO_GUIDE = [
+    ("Count your boosts first", "Nitro Charge is a count. Know how many you have before the lights go out and split them over the race, not the first lap."),
+    ("Start: hold back", "Do not burn nitro just to win the launch unless the grid is tight and you are on the front rows."),
+    ("Spend on straights and passes", "A boost pays most on long straights and when you are already alongside a rival. Do not spend it in corners or stuck behind traffic."),
+    ("Keep one for the end", "Hold at least one boost for the final laps so you can attack or defend."),
+    ("Match it to the plan", "Push runs and Attack mode use boosts more freely. Conserve and Safe runs save them."),
+    ("Stronger boosts, fewer targets", "With high Nitro Power, aim fewer boosts at clear passing chances. With low power, use them to close gaps early.")]

@@ -2360,6 +2360,9 @@ def _ranked_maps(d):
 def _ranked_strategy(d):
     rk = d["ranked"]
     st.caption("Tire and fuel plans tested per map, for each run length. A plan reads as the team logged it.")
+    with st.expander("By run length", expanded=True):
+        st.caption("What has been tested for each run length, with the maps. The word in brackets after a plan is the approach logged with it.")
+        st.dataframe(RK.tire_summary(rk), hide_index=True, width="stretch")
     q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search_s")
     html = RK.strategy_html(RK.filter_maps(rk, q))
     if html:
@@ -2375,22 +2378,36 @@ def _ranked_basics(d):
         for t in notes.get(topic, []):
             st.markdown(f"> {t}")
     st.markdown("### 🛞 Tire duration")
-    st.caption("What has been tested for each run length. The word in brackets is the approach logged with the plan (for example Balanced, Conserve, Push).")
-    st.dataframe(RK.tire_summary(d["ranked"]), hide_index=True, width="stretch")
+    st.caption("The tire plans tested for each run length live on the Strategy page, per map and in one table by run length.")
     team_notes("tire duration")
     st.markdown("### ⚙️ Systems")
-    st.caption("The car parts grouped by the area they feed. A map's priority colour tells you which area it leans on: red Engine, green Handling, blue Aero, amber Reliability.")
-    st.dataframe(RK.systems_table(L.PART_CAT, L.CATEGORY), hide_index=True, width="stretch")
+    st.caption("The modes you set for a run, plus the pit and nitro systems. The wording follows the names. Where the team knows the exact effect, add it in Ranked Basics.")
+    for title, key, opts, tip in RK.SYSTEM_GUIDE:
+        st.markdown(f"**{title}**")
+        for name, meaning in opts:
+            st.markdown(f"- **{name}**: {meaning}")
+        mine = notes.get(key) or notes.get(title.lower())
+        if mine:
+            for t in mine:
+                st.markdown(f"> {t}")
+        else:
+            st.caption(f"💡 {tip}")
+    with st.expander("Parts per area"):
+        st.caption("The car parts grouped by the area they feed. A map's priority colour tells you which area it leans on: red Engine, green Handling, blue Aero, amber Reliability.")
+        st.dataframe(RK.systems_table(L.PART_CAT, L.CATEGORY), hide_index=True, width="stretch")
     team_notes("systems")
     st.markdown("### ⚡ Nitro usage")
-    st.caption("Nitro Power and Nitro Charge belong to Engine. Nitro Charge is a count, not a percentage. Cards that give them:")
-    nc = RK.nitro_cards(d.get("skills"), d.get("sponsors"))
-    if nc.empty:
-        st.caption("No cards with a Nitro effect are logged yet.")
-    else:
-        st.dataframe(nc, hide_index=True, width="stretch")
+    st.caption("A guide to spending nitro in a race.")
+    for i, (head, text) in enumerate(RK.NITRO_GUIDE, 1):
+        st.markdown(f"**{i}. {head}.** {text}")
     team_notes("nitro usage")
-    known = {"tire duration", "systems", "nitro usage"}
+    with st.expander("Cards that give Nitro Power or Nitro Charge"):
+        nc = RK.nitro_cards(d.get("skills"), d.get("sponsors"))
+        if nc.empty:
+            st.caption("No cards with a Nitro effect are logged yet.")
+        else:
+            st.dataframe(nc, hide_index=True, width="stretch")
+    known = {"tire duration", "systems", "nitro usage", "push", "attack", "fuel", "pit", "nitro"} | {t.lower() for t, *_ in RK.SYSTEM_GUIDE}
     more = {k: v for k, v in notes.items() if k not in known}
     if more:
         st.markdown("### 📝 More notes")
@@ -2399,7 +2416,7 @@ def _ranked_basics(d):
             for t in v:
                 st.markdown(f"> {t}")
     if not notes and is_admin():
-        st.caption("Team notes: add a tab named Ranked Basics to PLLStats with two columns, Topic and Text. Topics Tire duration, Systems and Nitro usage show under their blocks. Any other topic shows under More notes.")
+        st.caption("Team notes: add a tab named Ranked Basics to PLLStats with two columns, Topic and Text. Topics Tire duration, Systems and Nitro usage show under their blocks. Topics push, attack, fuel, pit and nitro replace the tip under that system. Any other topic shows under More notes.")
 
 
 def tab_ranked(d, section=None):
