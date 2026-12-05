@@ -1,12 +1,12 @@
 """Personal accounts for claimed profiles. No streamlit imports.
-Accounts tab columns: Username | Credential | Driver | Team | Handle | Status | Created | Last login
+Accounts tab columns: Username | Credential | Driver | Team | Handle | Status | Created | Last login | Role | Discord name
 One row per linked driver, so one player can own several game accounts under one login."""
 import hashlib
 import hmac
 import re
 import secrets
 
-HEADER = ["Username", "Credential", "Driver", "Team", "Handle", "Status", "Created", "Last login"]
+HEADER = ["Username", "Credential", "Driver", "Team", "Handle", "Status", "Created", "Last login", "Role", "Discord name"]
 ITER = 200000
 USER_OK = re.compile(r"^[A-Za-z0-9_.\-]{3,24}$")
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

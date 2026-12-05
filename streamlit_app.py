@@ -193,7 +193,11 @@ def accounts_ws(create=False):
     import gspread
     sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
     try:
-        return sh.worksheet("Accounts")
+        ws = sh.worksheet("Accounts")
+        if create and ws.col_count < len(AC.HEADER):  # older sheets lack the Role and Discord columns
+            ws.add_cols(len(AC.HEADER) - ws.col_count)
+            ws.update(range_name="A1", values=[AC.HEADER])
+        return ws
     except gspread.exceptions.WorksheetNotFound:
         if not create:
             return None
@@ -204,7 +208,7 @@ def accounts_ws(create=False):
 
 def accounts_rows():
     ws = accounts_ws()
-    return ws.get_values("A1:H500") if ws else []
+    return ws.get_values("A1:J500") if ws else []
 
 
 @st.cache_data(ttl=120, show_spinner=False)
@@ -232,7 +236,8 @@ def personal_login(user, pw):
     active = [x for x in links if x["Status"] == "Active" and x["Team"] in TEAMS]
     if not active:
         return "Your claim is waiting for admin approval."
-    st.session_state.update({"role": active[0]["Team"], "user": links[0]["Username"], "own": {x["Driver"]: x["Handle"] for x in active}})
+    is_adm = any(x["Role"].lower() == "admin" for x in links)  # the Role column on the Accounts tab; only sheet editors can set it
+    st.session_state.update({"role": "admin" if is_adm else active[0]["Team"], "user": links[0]["Username"], "own": {x["Driver"]: x["Handle"] for x in active}})
     try:
         ws = accounts_ws()
         ws.batch_update([{"range": f"H{x['_row']}", "values": [[f"{dt.datetime.now():%Y-%m-%d %H:%M}"]]} for x in active], value_input_option="RAW")
@@ -261,11 +266,12 @@ def claim_flow(p, user=None):
     rows = []
     if S["step"] == "start":
         st.caption("Claim your driver to get your own login. You can claim more than one game account and use them all from one login.")
-        drv = st.text_input("Your driver name (as shown in the league tables)", key=f"{key}_drv")
+        drv = st.text_input("Your Discord name (the name used in the spreadsheets)", key=f"{key}_drv",
+                            help="Your in-game username can be different. Use the name your team knows you by on Discord.")
         ros = roster()
         canon = next((k for k in ros if k.lower() == drv.strip().lower()), "") if drv.strip() else ""
         pre = ros.get(canon, {}).get("handle", "") if canon else ""
-        handle = st.text_input("Your handle on the game site (the part after /racers/ in your profile link)", value=pre, key=f"{key}_hd_{canon}",
+        handle = st.text_input("Your in-game username (the part after /racers/ in your profile link)", value=pre, key=f"{key}_hd_{canon}",
                                help="Filled in for you if your team already added it.")
         tpw = st.text_input("Your team password (the one your team uses to log in)", type="password", key=f"{key}_tpw",
                             help="Shows you are on that team. Ask your team lead if you do not have it.")
@@ -277,7 +283,7 @@ def claim_flow(p, user=None):
             if fails >= 5:
                 st.error("Too many attempts. Reload the page in a few minutes.")
             elif not canon:
-                st.error("No driver with that name. Use your name exactly as it appears in the league tables.")
+                st.error("No driver with that Discord name. Use it exactly as it appears in the league tables.")
             elif not SC.HANDLE_OK.match(h):
                 st.error("The handle can only use letters, numbers, dots, dashes and underscores.")
             elif not check_password(ros[canon]["team"], tpw):
@@ -288,7 +294,7 @@ def claim_flow(p, user=None):
             elif AC.claimed_by(rows, handle=h):
                 st.error("That handle is already linked to another driver.")
             else:
-                S.update({"step": "creds", "driver": canon, "team": ros[canon]["team"], "handle": h, "auto": ros[canon]["handle"].lower() == h.lower()})
+                S.update({"step": "creds", "discord": drv.strip(), "driver": canon, "team": ros[canon]["team"], "handle": h, "auto": ros[canon]["handle"].lower() == h.lower()})
                 st.rerun()
     elif S["step"] == "creds":
         status = "Active" if S.get("auto") else "Pending"
@@ -313,7 +319,7 @@ def claim_flow(p, user=None):
                 try:
                     ws = accounts_ws(create=True)
                     cred = AC.hash_password(pw) if not user else AC.user_links(accounts_rows(), user)[0]["Credential"]
-                    ws.append_row([user or username.strip(), cred, S["driver"], S["team"], S["handle"], status, f"{dt.date.today()}", ""], value_input_option="RAW")
+                    ws.append_row([user or username.strip(), cred, S["driver"], S["team"], S["handle"], status, f"{dt.date.today()}", "", "", S.get("discord", S["driver"])], value_input_option="RAW")
                     if status == "Active" and not roster().get(S["driver"], {}).get("handle"):
                         set_handle_in_settings(S["driver"], S["handle"])
                     st.session_state.pop(key, None)
@@ -1901,7 +1907,7 @@ def main():
     pairs = all_pairs(d["pairs"])
     mine = TEAMS if admin else [role]
     mine_drivers = sorted(d["drivers"][d["drivers"]["Team"].isin(mine)]["Driver"].unique())
-    if st.session_state.get("user"):  # a personal login sees only the drivers it has claimed
+    if st.session_state.get("user") and not admin:  # a personal login sees only the drivers it has claimed
         mine_drivers = sorted(x for x in st.session_state.get("own", {}) if x in set(d["drivers"]["Driver"]))
 
     with st.sidebar:
