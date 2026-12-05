@@ -1998,8 +1998,8 @@ def view_stash(d, name):
 def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
     """One profile section (menu layout). A claimed driver is view-only: only Overview, Loadout and Stash open."""
     if view_only and sec not in ("Overview", "Loadout", "Stash"):
-        st.caption("🔒 View only for a claimed driver. Overview, Loadout and Stash are open.")
-        sec = "Overview"
+        st.caption("🔒 View only for a claimed driver. Overview, Loadout and Stash are open to look at.")
+        return
     if sec == "Overview":
         profile_overview(d, name, pairs)
     elif sec == "Car Planner":
@@ -2023,7 +2023,7 @@ def tab_profile(d, mine_drivers, pairs, section=None):
         if st.radio("Show", ["All drivers", "My accounts"], horizontal=True, key="prof_scope") == "My accounts":
             mine_drivers = own
     name = st.selectbox("Driver", mine_drivers, key="prof_driver")
-    if st.session_state.get("user"):
+    if st.session_state.get("user") and section is None:
         with st.expander("Link another game account"):
             claim_flow("in", user=st.session_state["user"])
     if locked(name):
@@ -2060,20 +2060,20 @@ def tab_profile(d, mine_drivers, pairs, section=None):
             tab_scan_driver(d, name)
 
 
-PAGE_LABEL = {"Home": "🏠 Home", "Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Synergy": "🔗 Synergy",
+PAGE_LABEL = {"Home": "🏠 Home", "Build": "🔧 Build", "Profile": "👤 My profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Synergy": "🔗 Synergy",
               "Accounts": "🔑 Accounts", "Trends": "📈 Trends", "Assistant": "🤖 Assistant"}
 
 
-SUBS = {"Home": ["Standings", "Teams"], "Profile": ["Overview", "Car Planner", "Driver Skills", "Loadout", "Stash", "Race data"],
+SUBS = {"Home": ["Standings", "Teams"], "Build": ["Car Planner", "Driver Skills", "Loadout", "Stash"], "Profile": ["Overview", "Race data", "Account"],
         "Knowledge": ["Cards", "Combos", "Prices"], "Trends": ["Vej", "Ladder", "Builds vs results"]}
-SUB_ICON = {"Standings": "🏆", "Teams": "👥", "Overview": "📊", "Car Planner": "🔧", "Driver Skills": "🧠", "Loadout": "🎯", "Stash": "📦", "Race data": "🔄",
+SUB_ICON = {"Standings": "🏆", "Teams": "👥", "Overview": "📊", "Car Planner": "🔧", "Driver Skills": "🧠", "Loadout": "🎯", "Stash": "📦", "Race data": "🔄", "Account": "⚙️",
             "Cards": "🃏", "Combos": "🔗", "Prices": "💰", "Vej": "🛣️", "Ladder": "🪜", "Builds vs results": "🔧"}
 
 
-def nav_menu(main_pages, admin_pages):
+def nav_menu(main_pages, admin_pages, hidden=()):
     """Sidebar page picker. The picked page opens its sections right underneath it (no separate box), and both are kept in the address
     (?page=...&sub=...) so a refresh stays put. The list is split around the open page so the sections sit inside it."""
-    allp = main_pages + admin_pages
+    allp = main_pages + admin_pages + list(hidden)
     page = st.session_state.get("page")
     if page not in allp:
         try:
@@ -2100,6 +2100,9 @@ def nav_menu(main_pages, admin_pages):
         with st.container(key="navsub"):
             sub = st.radio("Sections", subs, key=key, format_func=lambda x: f"{SUB_ICON.get(x, '•')} {x}", label_visibility="collapsed")
 
+    if page in hidden:  # a page reached from the user pill: its sections show at the top of the menu
+        st.markdown(f'<div class="sidehead">{PAGE_LABEL[page]}</div>', unsafe_allow_html=True)
+        sections()
     for gi, (title, group) in enumerate([("Menu", main_pages), ("Admin", admin_pages)]):
         if not group:
             continue
@@ -2142,6 +2145,24 @@ def tab_teams(d, admin, role):
     st.dataframe(teams, hide_index=True, width="stretch")
 
 
+def _open_profile(sub="Overview"):
+    st.session_state["page"] = "Profile"
+    st.session_state["nav_s_Profile"] = sub
+
+
+def account_panel():
+    """Account settings for personal logins: password and extra game accounts. Team and admin logins are shared, so nothing to change here."""
+    user = st.session_state.get("user")
+    if not user:
+        st.info("This is a shared team login, so there are no personal settings here. Make your own login from the login page (Claim your profile) to get a password and game accounts of your own."
+                + (" Admin accounts are managed under Admin, Accounts." if is_admin() else ""))
+        return
+    st.subheader(f"⚙️ {user}")
+    change_password_panel()
+    with st.expander("🔗 Link another game account"):
+        claim_flow("in", user=user)
+
+
 def page_body(page, sub, d, pairs, role, admin, mine_drivers):
     """What each menu page shows (experimental menu layout). `sub` is the section picked in the drop-down."""
     if page == "Home":
@@ -2150,8 +2171,13 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
             tab_teams(d, admin, role)
         else:
             tab_standings(d, pairs, admin, role)
-    elif page == "Profile":
+    elif page == "Build":
         tab_profile(d, mine_drivers, pairs, section=sub)
+    elif page == "Profile":
+        if sub == "Account":
+            account_panel()
+        else:
+            tab_profile(d, mine_drivers, pairs, section=sub)
     elif page == "Knowledge":
         tab_knowledge(d, role, mine_drivers, section=sub)
     elif page == "Ranked":
@@ -2593,14 +2619,33 @@ def tab_assistant(d, scope_drivers, scope_label, pairs_text):
 
 
 # ---------------------------------------------------------------- main
+def pov_enter():
+    """Beta: a real admin can look at the app as one of the team logins. The session is swapped for the run and put back afterwards."""
+    pick = st.session_state.get("view_as_sel")
+    if beta_on() and st.session_state.get("role") == "admin" and pick in TEAMS:
+        st.session_state["_real"] = {k: st.session_state.get(k) for k in ("role", "user", "own")}
+        st.session_state.update(role=pick, user=None, own={})
+        return pick
+    return None
+
+
+def pov_exit():
+    real = st.session_state.pop("_real", None)
+    if real:  # log out clears the whole session, so nothing is put back then
+        for k, v in real.items():
+            if v is None:
+                st.session_state.pop(k, None)
+            else:
+                st.session_state[k] = v
+
+
 def main():
     if not secrets_ok():
         return
     if not login():
         return
     role = st.session_state["role"]
-    admin = role == "admin"
-    if beta_on() and not admin:
+    if beta_on() and role != "admin":
         st.markdown(css(role), unsafe_allow_html=True)
         st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🧪 Closed beta</h1><p>This version is not open yet.</p></div></div><div class="flagbar"></div>', unsafe_allow_html=True)
         st.info("This is the private test version. The normal PLL Assistant is still where you left it.")
@@ -2608,6 +2653,16 @@ def main():
             forget()
             st.rerun()
         return
+    pov = pov_enter()
+    try:
+        _main(pov)
+    finally:
+        pov_exit()
+
+
+def _main(pov=None):
+    role = st.session_state["role"]
+    admin = role == "admin"
     try:
         d = load()
     except Exception as e:
@@ -2638,20 +2693,25 @@ def main():
                     pop = st.popover("Account", width="stretch")
                 except TypeError:
                     pop = st.popover("Account", use_container_width=True)
-                with pop:  # drops down with Profile and Log out
-                    st.button("👤 My profile", key="pill_profile", width="stretch", on_click=lambda: st.session_state.update(page="Profile"))
+                with pop:  # drops down with Profile, Account settings and Log out
+                    st.button("👤 My profile", key="pill_profile", width="stretch", on_click=_open_profile, args=("Overview",))
+                    if st.session_state.get("user"):
+                        st.button("⚙️ Account settings", key="pill_account", width="stretch", on_click=_open_profile, args=("Account",))
                     if st.button("Log out", key="pill_logout", width="stretch"):
                         forget()
                         st.rerun()
         else:
             st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
                         f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
+        if beta_on() and (pov or st.session_state.get("role") == "admin"):
+            st.selectbox("👁 View as", ["Admin"] + TEAMS, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
         if menu_layout:
-            main_pages = ["Home", "Profile", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else [])
+            main_pages = ["Home", "Build", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else [])
             admin_pages = ["Synergy", "Accounts", "Trends"] + (["Assistant"] if ai_on() else []) if admin else []
-            page, sub = nav_menu(main_pages, admin_pages)
+            page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
             st.divider()
-        change_password_panel()
+        else:
+            change_password_panel()
         patch_notes_panel()
         if st.button("Refresh data"):
             load.clear()
@@ -2673,6 +2733,8 @@ def main():
     st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><div class="htag">Pit Lane Legends</div><h1>PLL Assistant</h1>'
                 f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>'
                 '<div class="flagbar"></div>', unsafe_allow_html=True)
+    if pov:
+        st.warning(f"👁 You are looking at the app as the {pov} team login. Anything you save is saved for real.")
     if menu_layout:
         page_body(page, sub, d, pairs, role, admin, mine_drivers)
         st.markdown('<div class="foot">PLL Assistant · a fan-made helper for Pit Lane Legends</div>', unsafe_allow_html=True)

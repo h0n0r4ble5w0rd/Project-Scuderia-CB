@@ -5,7 +5,13 @@ The beta is the `beta` branch of this repo. The live app keeps running from `mai
 ## What is different in the beta
 - **Admins only.** Anyone else who logs in sees a "closed beta" page and no data is loaded for them.
 - **BETA chip** in the header, a warning on the login page, and the browser tab says "(beta)".
-- **🧭 Menu layout (experimental):** the left menu holds Home, Profile, Knowledge and Ranked (plus an Admin group for admins: Synergy, Accounts, Trends). Home is the standings, with Teams as a sub section (admins see every team, a team login sees its own). The page is kept in the address (`?page=Ranked`), so a refresh stays put. The avatar card ("Logged in as") is the pill and drops down with My profile and Log out. Pages with sections open them right under the page in the menu (Home: Standings, Teams. Profile: Overview, Car Planner, Driver Skills, Loadout, Stash, Race data. Knowledge: Cards, Combos, Prices. Trends: Vej, Ladder, Builds vs results), and the section is kept in the address (`?page=Knowledge&sub=Combos`). A toggle at the bottom of the menu switches back to the old tabs.
+- **🧭 Menu layout (experimental):** the left menu holds Home, Build, Knowledge and Ranked (plus an Admin group for admins: Synergy, Accounts, Trends). A page with sections opens them right under it, and the page and section are kept in the address (`?page=Knowledge&sub=Combos`).
+  - Home: Standings, Teams (admins see every team, a team login sees its own).
+  - Build: Car Planner, Driver Skills, Loadout, Stash. A claimed driver is view-only for team logins.
+  - Knowledge: Cards, Combos, Prices. Trends: Vej, Ladder, Builds vs results.
+- **👤 My profile** is not in the menu. Tap the avatar card at the top: it drops down with My profile (Overview, Race data), Account settings (change password, link another game account; personal accounts only) and Log out. The admin panel is still Admin, Accounts.
+- **👁 View as (admins, beta only):** a selector under the pill shows the app as the Edge, BMW, Carbon or Ferrari team login (their theme, their drivers, claimed drivers view-only). Anything saved while viewing is saved for real. Pick Admin to go back. A team login can never switch.
+- A toggle at the bottom of the menu switches back to the old tabs.
 - **📈 Trends tab (admin):** Vej and Ladder by day, who is improving or slipping, odd results (you pick how odd), team medians, driver comparison lines, and builds vs results.
 - Version shows as **2.1-beta** in the patch notes (kept in `patch_notes_beta.py`, so `patch_notes.py` is identical on both branches).
 
