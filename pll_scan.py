@@ -118,10 +118,17 @@ def _hdr_date(h):
     return (int(m[1]), int(m[2])) if m else None
 
 
+def _same(cur, val) -> bool:
+    try:
+        return float(str(cur).replace(",", ".")) == float(val)
+    except (TypeError, ValueError):
+        return str(cur).strip().upper() == str(val).strip().upper()
+
+
 def plan_updates(driver, prof, grids, today=None, max_age_days=45):
     """grids = {"Daily": rows, "Vej": rows, "Ladder": rows} (list of lists as read from the tab).
     Returns (writes, notes). A write is {tab, row, col, value, kind, date}; rows and columns are 1-based sheet positions.
-    Only empty cells get a placement; a cell that already holds a different value is reported, never changed."""
+    Empty cells are filled and cells that differ from the game are corrected (the game is the source of truth)."""
     today = today or dt.date.today()
     writes, notes = [], []
     for race in prof["races"]:
@@ -149,10 +156,9 @@ def plan_updates(driver, prof, grids, today=None, max_age_days=45):
             notes.append(f"Ignored an odd placement ({val}) for {race['race']}.")
             continue
         cur = str(rows[r - 1][col - 1]).strip() if len(rows[r - 1]) >= col else ""
-        if cur == "":
-            writes.append({"tab": kind, "row": r, "col": col, "value": val, "kind": kind, "date": race["date"], "race": race["race"]})
-        elif cur != str(val):
-            notes.append(f"{kind} {race['date']}: sheet has {cur}, site says {val}. Left as is.")
+        if cur == "" or not _same(cur, val):  # the game is the source of truth: fill blanks and correct values that differ
+            writes.append({"tab": kind, "row": r, "col": col, "value": val, "kind": kind, "date": race["date"], "race": race["race"],
+                           "old": cur if cur != "" else None})
     seen = {}
     for w in writes:  # two races of one type on one day: keep the first, say so
         k = (w["tab"], w["row"], w["col"])

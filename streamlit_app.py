@@ -1481,8 +1481,8 @@ def scan_profiles(d, drivers, write):
 
 def tab_scan(d, drivers, default):
     st.subheader("Update race results from the site")
-    st.caption("Reads your public profile page on the game site and fills the empty Daily and Vej cells for the days it shows, plus your ladder league tier. "
-               "It never changes a cell that already has a value. The site only lists a driver's last 10 races, so scan at least every 4 days.")
+    st.caption("Reads the public profile page on the game site and updates the Daily and Vej cells for the days it shows, plus the ladder league tier. "
+               "If the sheet and the game differ, the game's value is used. The site only lists a driver's last 10 races, so scan at least every 4 days.")
     if not drivers:
         st.info("No drivers found for this login.")
         return
@@ -1508,12 +1508,20 @@ def tab_scan(d, drivers, default):
     got = st.session_state.get(f"scan_out_{default}")
     if got:
         res, was_dry = got
-        st.markdown("**Result**" + (" (preview, nothing written)" if was_dry else ""))
-        st.dataframe(pd.DataFrame([{k: v for k, v in r.items() if k not in ("Notes", "writes")} for r in res]), hide_index=True, width="stretch")
-        cells = [{"Driver": r["Driver"], "Tab": w["tab"], "Date": str(w["date"]), "Value": w["value"], "Race": w["race"]} for r in res for w in r["writes"]]
-        if cells:
-            st.markdown("**Cells " + ("that would be filled" if was_dry else "filled") + "**")
-            st.dataframe(pd.DataFrame(cells), hide_index=True, width="stretch")
+        cells = [{"Driver": r["Driver"], "Tab": w["tab"], "Date": str(w["date"]), "New": w["value"], "Was": w.get("old") or "", "Race": w["race"]} for r in res for w in r["writes"]]
+        fixed = sum(1 for r in res for w in r["writes"] if w.get("old"))
+        if was_dry:
+            st.markdown("**Preview (nothing written)**")
+            st.dataframe(pd.DataFrame([{k: v for k, v in r.items() if k not in ("Notes", "writes")} for r in res]), hide_index=True, width="stretch")
+            if cells:
+                st.dataframe(pd.DataFrame(cells), hide_index=True, width="stretch")
+        else:
+            ok = [r for r in res if r["Status"] == "Scanned"]
+            if ok:
+                st.success(f"Success! Scanned {len(ok)} driver(s): {len(cells)} value(s) updated" + (f", {fixed} corrected to match the game." if fixed else "."))
+            bad = [{"Driver": r["Driver"], "Problem": r["Status"]} for r in res if r["Status"] != "Scanned"]
+            if bad:
+                st.dataframe(pd.DataFrame(bad), hide_index=True, width="stretch")
         for r in res:
             for n in r["Notes"]:
                 st.caption(f"{r['Driver']}: {n}")
@@ -1525,7 +1533,7 @@ def tab_scan_driver(d, name):
     st.subheader("Update my race results")
     info = d["handles"].get(name, {})
     st.caption("Add your handle from your profile link on the game site (the part after /racers/). Then scan and your Daily, Vej and league tier fill in for you. "
-               "Nothing that is already filled in gets changed.")
+               "If a value in the sheet differs from the game, the game's value is used.")
     verified = st.session_state.get("own", {}).get(name)
     if verified:
         st.caption(f"Handle: @{verified} (verified when you claimed this profile)")
@@ -1547,7 +1555,8 @@ def tab_scan_driver(d, name):
     r = st.session_state.get(f"scan_one_out_{name}")
     if r:
         if r["Filled"]:
-            st.success(f"Added {r['Filled']} result(s): " + ", ".join(f"{w['tab']} {w['date']}" if w["kind"] != "tier" else f"league tier {w['value']}" for w in r["writes"]))
+            fx = sum(1 for w in r["writes"] if w.get("old"))
+            st.success(f"Success! Your results are up to date ({r['Filled']} updated" + (f", {fx} corrected to match the game)." if fx else ")."))
         else:
             st.info(r["Status"] if r["Status"] not in ("Scanned", "Ready") else "Everything on your profile is already in the sheet.")
         for n in r["Notes"]:
@@ -1609,6 +1618,10 @@ def tab_profile(d, mine_drivers, pairs):
     if not mine_drivers:
         st.info("No drivers found for this login.")
         return
+    own = [x for x in st.session_state.get("own", {}) if x in mine_drivers]
+    if is_admin() and own:
+        if st.radio("Show", ["All drivers", "My accounts"], horizontal=True, key="prof_scope") == "My accounts":
+            mine_drivers = own
     name = st.selectbox("Driver", mine_drivers, key="prof_driver")
     if st.session_state.get("user"):
         with st.expander("Link another game account"):
