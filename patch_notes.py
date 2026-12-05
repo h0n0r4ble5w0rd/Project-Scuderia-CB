@@ -1,10 +1,6 @@
 """Short, player-facing patch notes shown in the sidebar. Newest first: (version, tag, date, items)."""
-VERSION = "2.1-beta"
+VERSION = "2.0"
 PATCHES = [
-    ("2.1-beta", "BETA", "Dec 5", [
-        "🧪 Closed beta: admins only, for testing new things before they go live.",
-        "📈 **Trends:** Vej and Ladder by day, who is improving or slipping, odd results, and builds vs results.",
-    ]),
     ("2.0", "NEW", "Dec 5", [
         "🔒 **Stay signed in:** tick the box at login and you stay in for 30 days on that device. Log out any time from the side menu.",
         "🔒 **Claimed drivers are protected:** once a driver is claimed, team logins can still look at it but can't change anything. Only the owner or an admin can edit.",

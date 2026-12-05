@@ -1,0 +1,8 @@
+"""Beta-only patch notes. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version."""
+BETA_VERSION = "2.1-beta"
+BETA_PATCHES = [
+    ("2.1-beta", "BETA", "Dec 5", [
+        "🧪 Closed beta: admins only, for testing new things before they go live.",
+        "📈 **Trends:** Vej and Ladder by day, who is improving or slipping, odd results, and builds vs results.",
+    ]),
+]

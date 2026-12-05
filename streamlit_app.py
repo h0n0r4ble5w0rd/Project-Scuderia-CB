@@ -1058,6 +1058,9 @@ def change_password_panel():
 def patch_notes_panel():
     """Sidebar expander with short patch notes, newest first."""
     from patch_notes import PATCHES, VERSION
+    if beta_on():
+        from patch_notes_beta import BETA_PATCHES, BETA_VERSION
+        PATCHES, VERSION = BETA_PATCHES + PATCHES, BETA_VERSION
     with st.expander(f"📝 Patch notes · v{VERSION}"):
         for ver, tag, date, items in PATCHES:
             st.markdown(f'<div class="pn-ver"><b>v{ver}</b>' + (f'<span class="pn-tag">{tag}</span>' if tag else "")
