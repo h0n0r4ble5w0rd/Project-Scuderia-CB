@@ -123,6 +123,7 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .sbar .sb{{flex:1;height:7px;border-radius:5px;background:rgba(127,127,127,.28);overflow:hidden}}
 .sbar .sb div{{height:100%;border-radius:5px;background:linear-gradient(90deg,{t['accent']}aa,{t['accent']})}}
 .stApp [data-testid="stSidebar"] h3,.stApp [data-testid="stSidebar"] .sidehead{{font:700 .78rem 'Rajdhani',sans-serif;letter-spacing:.14em;text-transform:uppercase;opacity:.7}}
+.stApp [data-testid="stSidebar"] [data-testid="stPopover"] button{{width:100%;justify-content:flex-start;background:{t['card']};border:1px solid {t['border']};border-radius:999px;padding:6px 14px;font-weight:700}}
 .stApp [data-testid="stSidebar"] .st-key-pill_profile button{{width:100%;justify-content:flex-start;background:{t['card']};border:1px solid {t['border']};border-radius:999px;padding:6px 14px;font-weight:700}}
 .stApp [data-testid="stSidebar"] .st-key-pill_profile button:hover{{border-color:{t['accent']}}}
 .stApp [data-testid="stSidebar"] .st-key-pill_logout button{{width:100%;border-radius:999px;padding:2px 14px;min-height:0;opacity:.85}}
@@ -1986,7 +1987,26 @@ def view_stash(d, name):
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
 
-def tab_profile(d, mine_drivers, pairs):
+def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
+    """One profile section (menu layout). A claimed driver is view-only: only Overview, Loadout and Stash open."""
+    if view_only and sec not in ("Overview", "Loadout", "Stash"):
+        st.caption("🔒 View only for a claimed driver. Overview, Loadout and Stash are open.")
+        sec = "Overview"
+    if sec == "Overview":
+        profile_overview(d, name, pairs)
+    elif sec == "Car Planner":
+        tab_planner(d, name)
+    elif sec == "Driver Skills":
+        tab_skills(d, name)
+    elif sec == "Loadout":
+        view_loadout(d, name) if view_only else tab_loadout(d, name)
+    elif sec == "Stash":
+        view_stash(d, name) if view_only else tab_stash(d, name)
+    elif sec == "Race data":
+        tab_scan(d, mine_drivers, name) if is_admin() else tab_scan_driver(d, name)
+
+
+def tab_profile(d, mine_drivers, pairs, section=None):
     if not mine_drivers:
         st.info("No drivers found for this login.")
         return
@@ -2000,6 +2020,9 @@ def tab_profile(d, mine_drivers, pairs):
             claim_flow("in", user=st.session_state["user"])
     if locked(name):
         st.info("🔒 This driver has been claimed, so you can look but not change anything. The owner (or an admin) can edit it.")
+        if section:
+            _profile_section(section, d, name, pairs, mine_drivers, True)
+            return
         v1, v2, v3 = st.tabs(["📊 Overview", "🎯 Loadout", "📦 Stash"])
         with v1:
             profile_overview(d, name, pairs)
@@ -2007,6 +2030,9 @@ def tab_profile(d, mine_drivers, pairs):
             view_loadout(d, name)
         with v3:
             view_stash(d, name)
+        return
+    if section:
+        _profile_section(section, d, name, pairs, mine_drivers, False)
         return
     t1, t2, t3, t4, t5, t6 = st.tabs(["📊 Overview", "🔧 Car Planner", "🧠 Driver Skills", "🎯 Loadout", "📦 Stash", "🔄 Race data"])
     with t1:
@@ -2028,6 +2054,12 @@ def tab_profile(d, mine_drivers, pairs):
 
 PAGE_LABEL = {"Home": "🏠 Home", "Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Synergy": "🔗 Synergy",
               "Accounts": "🔑 Accounts", "Trends": "📈 Trends", "Assistant": "🤖 Assistant"}
+
+
+SUBS = {"Home": ["Standings", "Teams"], "Profile": ["Overview", "Car Planner", "Driver Skills", "Loadout", "Stash", "Race data"],
+        "Knowledge": ["Cards", "Combos", "Prices"], "Trends": ["Vej", "Ladder", "Builds vs results"]}
+SUB_ICON = {"Standings": "🏆", "Teams": "👥", "Overview": "📊", "Car Planner": "🔧", "Driver Skills": "🧠", "Loadout": "🎯", "Stash": "📦", "Race data": "🔄",
+            "Cards": "🃏", "Combos": "🔗", "Prices": "💰", "Vej": "🛣️", "Ladder": "🪜", "Builds vs results": "🔧"}
 
 
 def nav_menu(main_pages, admin_pages):
@@ -2052,13 +2084,34 @@ def nav_menu(main_pages, admin_pages):
                      format_func=PAGE_LABEL.get, label_visibility="collapsed")
     new = m if (m is not None and m != page) else a if (a is not None and a != page) else page
     st.session_state["page"] = new
+    if new != page:
+        try:
+            st.query_params["page"] = new
+            st.query_params.pop("sub", None)
+        except Exception:
+            pass
+        st.rerun()
     try:
         st.query_params["page"] = new
     except Exception:
         pass
-    if new != page:
-        st.rerun()
-    return new
+    sub = None
+    subs = SUBS.get(new)
+    if subs:  # a drop-down of the page's sections
+        key = f"nav_s_{new}"
+        if key not in st.session_state:
+            try:
+                q = st.query_params.get("sub")
+            except Exception:
+                q = None
+            st.session_state[key] = q if q in subs else subs[0]
+        with st.expander(f"{PAGE_LABEL[new]} sections", expanded=True):
+            sub = st.radio("Sections", subs, key=key, format_func=lambda x: f"{SUB_ICON.get(x, '•')} {x}", label_visibility="collapsed")
+        try:
+            st.query_params["sub"] = sub
+        except Exception:
+            pass
+    return new, sub
 
 
 def tab_teams(d, admin, role):
@@ -2071,19 +2124,18 @@ def tab_teams(d, admin, role):
     st.dataframe(teams, hide_index=True, width="stretch")
 
 
-def page_body(page, d, pairs, role, admin, mine_drivers):
-    """What each menu page shows (experimental menu layout)."""
+def page_body(page, sub, d, pairs, role, admin, mine_drivers):
+    """What each menu page shows (experimental menu layout). `sub` is the section picked in the drop-down."""
     if page == "Home":
         ribbon(d, role, admin, mine_drivers)
-        t1, t2 = st.tabs(["🏆 Standings", "👥 Teams"])
-        with t1:
-            tab_standings(d, pairs, admin, role)
-        with t2:
+        if sub == "Teams":
             tab_teams(d, admin, role)
+        else:
+            tab_standings(d, pairs, admin, role)
     elif page == "Profile":
-        tab_profile(d, mine_drivers, pairs)
+        tab_profile(d, mine_drivers, pairs, section=sub)
     elif page == "Knowledge":
-        tab_knowledge(d, role, mine_drivers)
+        tab_knowledge(d, role, mine_drivers, section=sub)
     elif page == "Ranked":
         tab_ranked(d)
     elif page == "Synergy" and admin:
@@ -2091,7 +2143,7 @@ def page_body(page, d, pairs, role, admin, mine_drivers):
     elif page == "Accounts" and admin:
         tab_accounts_admin(d)
     elif page == "Trends" and admin and beta_on():
-        tab_trends(d)
+        tab_trends(d, section=sub)
     elif page == "Assistant" and ai_on():
         if admin:
             tab_assistant(d, mine_drivers, "admin (all teams)", pairs.to_csv(index=False) if not pairs.empty else "")
@@ -2145,29 +2197,34 @@ def _trend_block(series, what, key):
         st.line_chart(pd.DataFrame(ser).reindex([x for x in days["Day"]]))
 
 
-def tab_trends(d):
+def _trend_builds(d, vej, lad):
+    df, cors = TR.build_vs_results(d["car"], d["ovr"], vej, lad)
+    if df.empty:
+        st.info("No builds filled in yet.")
+        return
+    st.caption(f"{len(df)} drivers have a build in the sheet. Totals add Engine to ECU, like the sheet. Negative = more stats, better finishes.")
+    st.dataframe(cors, hide_index=True, width="stretch", column_config={c2: st.column_config.NumberColumn(c2, format="%.2f") for c2 in ["Total stats", "Engine only"]})
+    st.dataframe(df, hide_index=True, width="stretch",
+                 column_config={"Daily": st.column_config.NumberColumn("Daily", format="%.0f"), "Vej": st.column_config.NumberColumn("Vej", format="%.0f"),
+                                "Ladder": st.column_config.NumberColumn("Ladder", format="%.0f"), "Composite": st.column_config.NumberColumn("Composite", format="%.2f"),
+                                "Vs build": st.column_config.NumberColumn("Vs build", format="%+d", help="Build rank minus result rank. Positive = doing better than the build suggests.")})
+    st.caption("A small group and mostly one team, so this shows a lean, not a rule. Driver level moves together with build.")
+
+
+def tab_trends(d, section=None):
     try:
         vej, lad = trend_data()
     except Exception as e:
         st.error("Could not read the Vej and Ladder tabs right now." + (f" ({e.__class__.__name__})" if is_admin() else ""))
         return
-    a, b, c = st.tabs(["Vej", "Ladder", "Builds vs results"])
-    with a:
-        _trend_block(vej, "Vej", "vej")
-    with b:
-        _trend_block(lad, "Ladder", "lad")
-    with c:
-        df, cors = TR.build_vs_results(d["car"], d["ovr"], vej, lad)
-        if df.empty:
-            st.info("No builds filled in yet.")
-            return
-        st.caption(f"{len(df)} drivers have a build in the sheet. Totals add Engine to ECU, like the sheet. Negative = more stats, better finishes.")
-        st.dataframe(cors, hide_index=True, width="stretch", column_config={c2: st.column_config.NumberColumn(c2, format="%.2f") for c2 in ["Total stats", "Engine only"]})
-        st.dataframe(df, hide_index=True, width="stretch",
-                     column_config={"Daily": st.column_config.NumberColumn("Daily", format="%.0f"), "Vej": st.column_config.NumberColumn("Vej", format="%.0f"),
-                                    "Ladder": st.column_config.NumberColumn("Ladder", format="%.0f"), "Composite": st.column_config.NumberColumn("Composite", format="%.2f"),
-                                    "Vs build": st.column_config.NumberColumn("Vs build", format="%+d", help="Build rank minus result rank. Positive = doing better than the build suggests.")})
-        st.caption("A small group and mostly one team, so this shows a lean, not a rule. Driver level moves together with build.")
+    shows = {"Vej": lambda: _trend_block(vej, "Vej", "vej"), "Ladder": lambda: _trend_block(lad, "Ladder", "lad"),
+             "Builds vs results": lambda: _trend_builds(d, vej, lad)}
+    if section:  # menu layout: one section at a time
+        shows.get(section, shows["Vej"])()
+        return
+    for tab, fn in zip(st.tabs(list(shows)), shows.values()):
+        with tab:
+            fn()
 
 
 def tab_ranked(d):
@@ -2210,7 +2267,10 @@ def tab_standings(d, pairs, admin, role):
         st.dataframe(pairs[cols], hide_index=True, width="stretch", column_config=NUM_CFG)
 
 
-def tab_knowledge(d, role, mine_drivers):
+def tab_knowledge(d, role, mine_drivers, section=None):
+    if section:  # menu layout: one section at a time
+        {"Cards": lambda: tab_cards(d), "Combos": lambda: tab_combos(d, role, mine_drivers), "Prices": lambda: tab_prices(d)}.get(section, lambda: tab_cards(d))()
+        return
     t1, t2, t3 = st.tabs(["Cards", "Combos", "Prices"])
     with t1:
         tab_cards(d)
@@ -2549,23 +2609,28 @@ def main():
 
     drivers_assistant = ai_on() and str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
     menu_layout = beta_on() and st.session_state.get("exp_layout", True)  # experimental: pages in the side menu instead of tabs
-    page = None
+    page = sub = None
     with st.sidebar:
         _u = str(st.session_state.get("user") or role)
         if menu_layout:  # the logged-in pill opens your profile, and Log out sits right under it
             st.markdown('<div class="sidehead">Logged in as</div>', unsafe_allow_html=True)
-            st.button(f"👤 {_u}" + (f"  ·  {role}" if st.session_state.get("user") else ""), key="pill_profile", width="stretch",
-                      help="Open your profile", on_click=lambda: st.session_state.update(page="Profile"))
-            if st.button("Log out", key="pill_logout", width="stretch"):
-                forget()
-                st.rerun()
+            pill = f"👤 {_u}" + (f"  ·  {role}" if st.session_state.get("user") else "")
+            try:
+                pop = st.popover(pill, width="stretch")
+            except TypeError:
+                pop = st.popover(pill, use_container_width=True)
+            with pop:  # the pill drops down with Profile and Log out
+                st.button("👤 My profile", key="pill_profile", width="stretch", on_click=lambda: st.session_state.update(page="Profile"))
+                if st.button("Log out", key="pill_logout", width="stretch"):
+                    forget()
+                    st.rerun()
         else:
             st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
                         f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
         if menu_layout:
             main_pages = ["Home", "Profile", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else [])
             admin_pages = ["Synergy", "Accounts", "Trends"] + (["Assistant"] if ai_on() else []) if admin else []
-            page = nav_menu(main_pages, admin_pages)
+            page, sub = nav_menu(main_pages, admin_pages)
             st.divider()
         change_password_panel()
         patch_notes_panel()
@@ -2590,7 +2655,7 @@ def main():
                 f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>'
                 '<div class="flagbar"></div>', unsafe_allow_html=True)
     if menu_layout:
-        page_body(page, d, pairs, role, admin, mine_drivers)
+        page_body(page, sub, d, pairs, role, admin, mine_drivers)
         st.markdown('<div class="foot">PLL Assistant · a fan-made helper for Pit Lane Legends</div>', unsafe_allow_html=True)
         return
     ribbon(d, role, admin, mine_drivers)
