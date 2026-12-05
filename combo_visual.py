@@ -9,7 +9,7 @@ TEMPLATE = r"""
   *{box-sizing:border-box}
   body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:__TEXT__}
   #wrap{position:relative;display:grid;grid-template-columns:minmax(210px,1fr) 70px minmax(230px,1.1fr);gap:0;padding:4px 2px}
-  svg{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+  #lines{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
   .col{display:flex;flex-direction:column;gap:6px;z-index:1}
   .hd{font-size:11px;letter-spacing:.07em;text-transform:uppercase;opacity:.65;margin:0 0 2px}
   .part{display:flex;align-items:center;gap:6px;background:__CARD__;border:1px solid __BORDER__;border-radius:10px;padding:5px 8px;cursor:pointer;transition:opacity .15s,border-color .15s}
@@ -30,6 +30,25 @@ TEMPLATE = r"""
   #detail b{font-size:14px}
   #bar2{display:flex;gap:8px;align-items:center;margin-bottom:8px;font-size:12px;opacity:.9;flex-wrap:wrap}
   #bar2 button{border:1px solid __BORDER__;background:transparent;color:inherit;border-radius:8px;padding:3px 10px;cursor:pointer}
+
+  #carwrap{position:relative;background:__CARD__;border:1px solid __BORDER__;border-radius:14px;padding:8px 10px 6px;margin-bottom:10px;
+    --line:__BORDER__;--body1:__CARD__;--body2:__BORDER__;--tyre:#0e1115;--rim:#39414b}
+  #car{width:100%;height:auto;display:block;max-height:250px}
+  #cartip{display:flex;justify-content:space-between;gap:10px;align-items:center;font-size:12px;min-height:22px;flex-wrap:wrap}
+  #cartip .leg{display:flex;gap:10px;opacity:.9}
+  #cartip .leg i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:4px;vertical-align:0}
+  .z{cursor:pointer;--g:.15;--c:#8a94a3;filter:drop-shadow(0 0 calc(var(--g) * 9px) var(--c));transition:filter .25s}
+  .z path,.z rect,.z circle,.z ellipse{fill:var(--c);fill-opacity:calc(.05 + var(--g) * .6);stroke:var(--c);stroke-opacity:calc(.3 + var(--g) * .7);stroke-width:1.4;transition:fill-opacity .25s,stroke-opacity .25s}
+  .z .ln{fill:none;stroke-width:1.6}
+  .z .lnw{fill:none;stroke-width:4;stroke-linecap:round;stroke-linejoin:round;stroke-opacity:calc(.35 + var(--g) * .65)}
+  .z .ring{fill:none;stroke-width:7}
+  .z .dot{fill:var(--c);fill-opacity:1;stroke:none}
+  .z .flow{fill:none;stroke-width:2.6;stroke-linecap:round;stroke-dasharray:12 9;animation:fl 1.3s linear infinite}
+  .z.hot{animation:pu 1.6s ease-in-out infinite}
+  .z.need{animation:pu .9s ease-in-out infinite}
+  .z.need path,.z.need rect,.z.need circle,.z.need ellipse{stroke-dasharray:5 3}
+  @keyframes pu{50%{opacity:.5}}
+  @keyframes fl{to{stroke-dashoffset:-42}}
 </style>
 <script>
 const DATA = __DATA__;
@@ -58,6 +77,7 @@ function build(){
       <div class="sub"></div>
     </div>`).join('');
   root.innerHTML = `
+    ${DATA.car ? `<div id="carwrap">__CARSVG__<div id="cartip"><span id="tiptxt">Hover a part. Click it to follow its combos.</span><span class="leg"><span><i style="background:#E5484D"></i>Engine</span><span><i style="background:#30A46C"></i>Handling</span><span><i style="background:#3E8EF7"></i>Aero</span><span><i style="background:#F5A524"></i>Reliability</span><span><i style="background:#A78BFA"></i>Pit</span></span></div></div>` : ''}
     <div id="bar2"><span>Click a part or combo to follow its links. Use − and + to try levels.</span><button id="reset">Reset levels</button></div>
     <div id="wrap">
       <svg id="lines"></svg>
@@ -103,7 +123,40 @@ function render(){
     el.classList.toggle('dim', !!rel.combos && !rel.combos.has(c.n));
     el.classList.toggle('sel', !!sel && sel.kind === 'combo' && sel.id === c.n);
   });
-  detail(); drawLines();
+  detail(); drawLines(); paintCar();
+}
+const CC = {E:'#E5484D',H:'#30A46C',A:'#3E8EF7',R:'#F5A524',P:'#A78BFA'};
+function paintCar(){
+  if (!DATA.car) return;
+  const rel = related(), cs = sel && sel.kind === 'combo' ? DATA.combos.find(x => x.n === sel.id) : null;
+  document.querySelectorAll('#car .z').forEach(z => {
+    const n = z.dataset.z, p = DATA.car.find(x => x.n === n);
+    if (!p){ z.style.setProperty('--g', 0.05); return; }
+    let g, c = CC[p.c] || '#8a94a3', cls = '';
+    const v = lv[n] || 0, base = Math.min(1, v / (p.top || 10));
+    if (!sel){ g = 0.12 + 0.55 * base; }
+    else if (rel.parts && rel.parts.has(n)){
+      if (cs && v < 5){ g = 0.95; c = '#FF5A5F'; cls = 'need'; }
+      else if (sel.kind === 'part' && sel.id !== n){ g = 0.7; }
+      else { g = 1; cls = 'hot'; }
+    } else { g = 0.04; }
+    z.style.setProperty('--g', g); z.style.setProperty('--c', c);
+    z.classList.toggle('hot', cls === 'hot'); z.classList.toggle('need', cls === 'need');
+  });
+  const tip = document.getElementById('tiptxt');
+  if (tip) tip.textContent = sel ? (sel.kind === 'combo' ? `${sel.id}: lit parts are what it uses. A red pulse means below level 5.` : `${sel.id} and the combos it feeds.`) : 'Hover a part. Click it to follow its combos.';
+}
+function wireCar(){
+  const tip = document.getElementById('tiptxt'); if (!tip) return;
+  const say = z => { const n = z.dataset.z, p = DATA.car.find(x => x.n === n); return p ? `${n} · ${CAT[p.c]} · level ${lv[n]||0}` + (DATA.parts.find(x => x.n === n) ? '' : ' · not in a combo') : n; };
+  document.querySelectorAll('#car .z').forEach(z => {
+    z.addEventListener('mouseenter', () => { tip.textContent = say(z); });
+    z.addEventListener('mouseleave', () => { tip.textContent = sel ? (sel.kind === 'combo' ? `${sel.id}: glowing parts are what it needs. Red pulse = below level 5.` : `${sel.id} and the combos it feeds.`) : 'Hover a part. Click it to follow its combos.'; });
+    z.addEventListener('click', () => {
+      const n = z.dataset.z; if (!DATA.parts.find(x => x.n === n)) return;
+      sel = (sel && sel.kind === 'part' && sel.id === n) ? null : {kind:'part', id:n}; render();
+    });
+  });
 }
 function detail(){
   const d = document.getElementById('detail');
@@ -138,16 +191,23 @@ function drawLines(){
   });
   svg.innerHTML = out;
 }
-build(); render();
+build(); wireCar(); render();
 setTimeout(drawLines, 60);
 </script>
 """
 
 
-def build_html(parts, combos, levels, theme):
-    """parts = [{'n','c','top'}], combos = [{'n','b','p':[part names],'cats':'ER'}], levels = {part: level}."""
-    data = {"parts": parts, "combos": combos, "levels": {p["n"]: int(levels.get(p["n"], 0)) for p in parts}}
+def build_html(parts, combos, levels, theme, car=None):
+    """parts = [{'n','c','top'}], combos = [{'n','b','p':[part names],'cats':'ER'}], levels = {part: level}.
+    car = [{'n','c','top'}] for every car part: when given, a glowing formula car is drawn above the map."""
+    names = [p["n"] for p in parts] + [p["n"] for p in (car or [])]
+    data = {"parts": parts, "combos": combos, "levels": {n: int(levels.get(n, 0)) for n in names}}
+    if car:
+        data["car"] = car
     html = TEMPLATE
+    if car:
+        from pll_car import CAR_SVG
+        html = html.replace("__CARSVG__", CAR_SVG)
     for k, v in {"__TEXT__": theme["text"], "__CARD__": theme["card"], "__BORDER__": theme["border"], "__ACCENT__": theme["accent"]}.items():
         html = html.replace(k, v)
     return html.replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
