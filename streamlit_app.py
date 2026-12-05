@@ -123,6 +123,14 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .sbar .sb{{flex:1;height:7px;border-radius:5px;background:rgba(127,127,127,.28);overflow:hidden}}
 .sbar .sb div{{height:100%;border-radius:5px;background:linear-gradient(90deg,{t['accent']}aa,{t['accent']})}}
 .stApp [data-testid="stSidebar"] h3,.stApp [data-testid="stSidebar"] .sidehead{{font:700 .78rem 'Rajdhani',sans-serif;letter-spacing:.14em;text-transform:uppercase;opacity:.7}}
+.stApp [data-testid="stSidebar"] .st-key-navsub{{margin:-2px 0 6px 16px;padding-left:8px;border-left:2px solid {t['accent']}}}
+.stApp [data-testid="stSidebar"] .st-key-navsub [role="radiogroup"] label{{padding:5px 10px;font-size:.92rem}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox{{position:relative}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox .sidecard{{margin-bottom:0;cursor:pointer}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox .sidecard:hover{{border-color:{t['accent']}}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox .chev{{margin-left:auto;opacity:.6;font-size:.8rem}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox [data-testid="stPopover"]{{position:absolute;inset:0}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox [data-testid="stPopover"] button{{height:100%;opacity:0}}
 .stApp [data-testid="stSidebar"] [data-testid="stPopover"] button{{width:100%;justify-content:flex-start;background:{t['card']};border:1px solid {t['border']};border-radius:999px;padding:6px 14px;font-weight:700}}
 .stApp [data-testid="stSidebar"] .st-key-pill_profile button{{width:100%;justify-content:flex-start;background:{t['card']};border:1px solid {t['border']};border-radius:999px;padding:6px 14px;font-weight:700}}
 .stApp [data-testid="stSidebar"] .st-key-pill_profile button:hover{{border-color:{t['accent']}}}
@@ -2063,7 +2071,8 @@ SUB_ICON = {"Standings": "🏆", "Teams": "👥", "Overview": "📊", "Car Plann
 
 
 def nav_menu(main_pages, admin_pages):
-    """Sidebar page picker. Remembers the page in the address (?page=...) so a refresh stays put. Two groups, one selection."""
+    """Sidebar page picker. The picked page opens its sections right underneath it (no separate box), and both are kept in the address
+    (?page=...&sub=...) so a refresh stays put. The list is split around the open page so the sections sit inside it."""
     allp = main_pages + admin_pages
     page = st.session_state.get("page")
     if page not in allp:
@@ -2073,44 +2082,53 @@ def nav_menu(main_pages, admin_pages):
             page = None
     if page not in allp:
         page = allp[0]
-    st.markdown('<div class="sidehead">Menu</div>', unsafe_allow_html=True)
-    # the key carries the current page, so both groups are rebuilt with the right selection after every change
-    m = st.radio("Menu", main_pages, index=main_pages.index(page) if page in main_pages else None, key=f"nav_m_{page}",
-                 format_func=PAGE_LABEL.get, label_visibility="collapsed")
-    a = None
-    if admin_pages:
-        st.markdown('<div class="sidehead" style="margin-top:10px">Admin</div>', unsafe_allow_html=True)
-        a = st.radio("Admin", admin_pages, index=admin_pages.index(page) if page in admin_pages else None, key=f"nav_a_{page}",
-                     format_func=PAGE_LABEL.get, label_visibility="collapsed")
-    new = m if (m is not None and m != page) else a if (a is not None and a != page) else page
-    st.session_state["page"] = new
-    if new != page:
-        try:
-            st.query_params["page"] = new
-            st.query_params.pop("sub", None)
-        except Exception:
-            pass
-        st.rerun()
-    try:
-        st.query_params["page"] = new
-    except Exception:
-        pass
+    clicked = None
     sub = None
-    subs = SUBS.get(new)
-    if subs:  # a drop-down of the page's sections
-        key = f"nav_s_{new}"
+
+    def sections():
+        nonlocal sub
+        subs = SUBS.get(page)
+        if not subs:
+            return
+        key = f"nav_s_{page}"
         if key not in st.session_state:
             try:
                 q = st.query_params.get("sub")
             except Exception:
                 q = None
             st.session_state[key] = q if q in subs else subs[0]
-        with st.expander(f"{PAGE_LABEL[new]} sections", expanded=True):
+        with st.container(key="navsub"):
             sub = st.radio("Sections", subs, key=key, format_func=lambda x: f"{SUB_ICON.get(x, '•')} {x}", label_visibility="collapsed")
-        try:
+
+    for gi, (title, group) in enumerate([("Menu", main_pages), ("Admin", admin_pages)]):
+        if not group:
+            continue
+        st.markdown(f'<div class="sidehead"{" style=margin-top:10px" if gi else ""}>{title}</div>', unsafe_allow_html=True)
+        if page in group:
+            at = group.index(page)
+            parts = [(group[:at + 1], at, "a"), (group[at + 1:], None, "b")]
+        else:
+            parts = [(group, None, "a")]
+        for opts, idx, seg in parts:
+            if not opts:
+                continue
+            pick = st.radio(title, opts, index=idx, key=f"nav_{gi}{seg}_{page}", format_func=PAGE_LABEL.get, label_visibility="collapsed")
+            if pick is not None and pick != page and clicked is None:
+                clicked = pick
+            if idx is not None:
+                sections()  # the open page's sections, right under it
+    new = clicked or page
+    st.session_state["page"] = new
+    try:
+        st.query_params["page"] = new
+        if new != page:
+            st.query_params.pop("sub", None)
+        elif sub:
             st.query_params["sub"] = sub
-        except Exception:
-            pass
+    except Exception:
+        pass
+    if new != page:
+        st.rerun()
     return new, sub
 
 
@@ -2613,17 +2631,18 @@ def main():
     with st.sidebar:
         _u = str(st.session_state.get("user") or role)
         if menu_layout:  # the logged-in pill opens your profile, and Log out sits right under it
-            st.markdown('<div class="sidehead">Logged in as</div>', unsafe_allow_html=True)
-            pill = f"👤 {_u}" + (f"  ·  {role}" if st.session_state.get("user") else "")
-            try:
-                pop = st.popover(pill, width="stretch")
-            except TypeError:
-                pop = st.popover(pill, use_container_width=True)
-            with pop:  # the pill drops down with Profile and Log out
-                st.button("👤 My profile", key="pill_profile", width="stretch", on_click=lambda: st.session_state.update(page="Profile"))
-                if st.button("Log out", key="pill_logout", width="stretch"):
-                    forget()
-                    st.rerun()
+            with st.container(key="pillbox"):  # the avatar card is the pill; the popover sits invisibly on top of it
+                st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
+                            f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div><span class="chev">▾</span></div>', unsafe_allow_html=True)
+                try:
+                    pop = st.popover("Account", width="stretch")
+                except TypeError:
+                    pop = st.popover("Account", use_container_width=True)
+                with pop:  # drops down with Profile and Log out
+                    st.button("👤 My profile", key="pill_profile", width="stretch", on_click=lambda: st.session_state.update(page="Profile"))
+                    if st.button("Log out", key="pill_logout", width="stretch"):
+                        forget()
+                        st.rerun()
         else:
             st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
                         f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
