@@ -1563,13 +1563,13 @@ def ballast_catchup(d, drivers):
     return len(ups)
 
 
-def ballast_save(d, driver, value, read_on):
-    """A ballast reading taken on read_on goes in the next day's column. Later blank days are eased or zeroed."""
+def ballast_save(d, driver, value, read_on, before_daily=False):
+    """A reading taken after the Daily goes in the next day's column; one taken before the Daily counts for the same day. Later blank days are eased or zeroed."""
     from gspread.utils import rowcol_to_a1
     sh = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
     ws = sh.worksheet("Ballast")
     rows = ws.get_values("A1:BZ400")
-    applies = read_on + dt.timedelta(days=1)
+    applies = read_on if before_daily else read_on + dt.timedelta(days=1)
     w, notes = SC.plan_ballast(rows, driver, dt.date.today(), new=(value, applies), old=d.get("ballast_rec", {}).get(driver))
     if not w:
         return notes or ["Nothing to write."], False
@@ -1590,14 +1590,17 @@ def ballast_panel(d, drivers, default):
     c1, c2 = st.columns(2)
     val = c1.number_input("Current ballast", 0.0, 100.0, 0.0, 0.1, key=f"bal_val_{drv}", help="Enter 0 if you carry none.")
     day = c2.date_input("Reading taken on", dt.date.today(), key=f"bal_day_{drv}", max_value=dt.date.today())
-    st.caption(f"It is written to the next day's column (a reading from {day:%-m-%-d} goes in {day + dt.timedelta(days=1):%-m-%-d}). If you stop entering readings, "
+    when = st.radio("Was the reading taken before or after that day's Daily?", ["After the Daily", "Before the Daily"], horizontal=True, key=f"bal_when_{drv}")
+    before = when.startswith("Before")
+    tgt = day if before else day + dt.timedelta(days=1)
+    st.caption(f"This goes in the {tgt:%-m-%-d} column ({'a reading before the Daily counts for the same day' if before else 'a reading after the Daily applies from the next day'}). If you stop entering readings, "
                "it eases off over 5 days; 0 stays 0 and unanswered days count as 0. Ballast tends to rise after a top 50 Daily finish, no exact numbers yet.")
     rec = d.get("ballast_rec", {}).get(drv)
     if rec:
         st.caption(f"Last reading: {rec[0]:g}, applied on {rec[1]}.")
     if st.button("Save ballast", key=f"bal_save_{drv}", type="primary"):
         try:
-            notes, ok = ballast_save(d, drv, float(val), day)
+            notes, ok = ballast_save(d, drv, float(val), day, before)
             if ok:
                 st.success("Success! Ballast saved.")
             for n in notes:
