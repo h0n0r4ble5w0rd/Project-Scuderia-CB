@@ -12,6 +12,7 @@ Your garage, your stash and your game plan, all in one place. Log in with your t
   - ✅ Change your Current levels and your car updates by itself.
 - **Driver Skills:** upgrade your six stats (1 to 10). Your level climbs with every point. Hit all 10s and you can push your level higher yourself.
 - **Loadout:** your current loadout opens ready to edit. Change the notes or a first placement and it **updates** the entry. Swap a card, the mode or log a new placement and it adds a **new entry**. Cards you own get a ✔, every card shows its ⭐ rating, and effects show up as you pick it. No more counting uses: a card is used once on the Daily and stays active for the day's non-ranked rounds.
+- **Race data:** hit Scan now on your profile and the site fills your Daily, Vej and league tier for you. It never overwrites anything, and you can preview first.
 - **Stash:** type how many of each card you own (stacks are worked out for you). Get picks in all 4 styles at once (no mode picker) built around YOUR car: **Complimentary** patches your weak spots, **Supplementary** boosts your best side, **High Risk High Reward** rates which risks are worth it (A to D), **Stockpile** spends low tiers first. Star ratings help break ties.
   - 🤝 **Complimentary:** speed + payout, no overlap
   - ➕ **Supplementary:** stack the payout

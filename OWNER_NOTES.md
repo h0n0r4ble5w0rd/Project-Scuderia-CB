@@ -67,3 +67,9 @@ Assistant tab, card screenshot scanning, and auto car and driver builds. The cod
 - Loadout edit rule (pll_logic.loadout_change_kind): same four cards and same mode = update the log row in place; different cards, mode, or a different placement on an entry that already has one = new row. The row is checked to belong to the driver before overwriting.
 - Combos tab is car combos only; the logged skill/sponsor results moved to the Loadout tab.
 - Combo insights (scoreboard, best-value parts, combo vs composite rank correlation) are computed from the Car and OVR tabs; the correlation needs 5 drivers with data.
+
+## Race data scan (profile scan on request)
+- **Profile > Race data** tab: reads `https://racing.mdesigns.dk/racers/<handle>` (public page, server-rendered; parser in `pll_scan.py`, stdlib only) and fills EMPTY Daily/Vej cells in PLLTrack for the dates in the page's "Recent races" table (the site lists only the last 10 races, about 5 days of Daily + Vej). Ladder normally only gets the league tier (Ladder!League column); ladder placements are filled only if a race name contains "ladder". Race names with no daily/vej/ladder keyword are listed but never written.
+- Handles live in PLLStats Settings K:M (Driver, handle, last scan). No guessing from the driver name (a wrong guess would write someone else's results). Drivers can fill their own handle in the app.
+- Safety: only whole numbers 1-5000 or DNF, only blank cells, only on the driver's own row, never overwrites a different value (reported instead), 10-minute cache per profile, 0.4s pause between drivers. Needs the service account to have **Editor** access to PLLTrack.
+- Not verified live: the profile HTML was read through a text view only. Use "Preview only" first; unknown race types are listed in the notes so the classifier can be adjusted.

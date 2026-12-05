@@ -11,6 +11,7 @@ import streamlit as st
 
 import importlib
 import pll_logic as L
+import pll_scan as SC
 if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
@@ -282,8 +283,15 @@ def load():
         sells = L.sell_values(stats.worksheet("Driver").get_values("J1:O60"))
     except Exception:
         sells = {}
+    try:  # driver -> site handle for profile scans
+        handles = {}
+        for i, r in enumerate(stats.worksheet("Settings").get_values("K1:M60")):
+            if i and r and r[0].strip():
+                handles[r[0].strip()] = {"handle": (r[1].strip() if len(r) > 1 else ""), "last": (r[2].strip() if len(r) > 2 else ""), "row": i + 1}
+    except Exception:
+        handles = {}
     ratings = {"Skill": L.card_ratings(skills.to_dict("records")), "Sponsor": L.card_ratings(sponsors.to_dict("records"))}
-    return dict(sells=sells, emap=emap, ratings=ratings, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
+    return dict(handles=handles, sells=sells, emap=emap, ratings=ratings, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
                 skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign, stash=stash)
 
 
@@ -1141,12 +1149,125 @@ def tab_stash(d, name):
                "Logged avg placement is lower-is-better and comes from loadouts your team has logged.")
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def site_profile(handle):
+    """One profile page, kept for 10 minutes so repeated clicks do not hit the site again."""
+    return SC.parse_profile(SC.fetch_profile(handle))
+
+
+def save_handles(d, changes):
+    """changes = {driver: handle}. Writes the Settings tab (driver list in K, handle in L)."""
+    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Settings")
+    ups, new = [], []
+    for drv, h in changes.items():
+        h = h.strip().lstrip("@")
+        if h and not SC.HANDLE_OK.match(h):
+            raise ValueError(f"{drv}: the handle can only use letters, numbers, dots, dashes and underscores.")
+        info = d["handles"].get(drv)
+        if info:
+            ups.append({"range": f"L{info['row']}", "values": [[h]]})
+        else:
+            new.append([drv, h, ""])
+    if ups:
+        ws.batch_update(ups, value_input_option="RAW")
+    if new:
+        ws.append_rows(new, value_input_option="RAW")
+    load.clear()
+
+
+def scan_profiles(d, drivers, write):
+    """Read each driver's profile and fill empty cells on the Daily, Vej and Ladder tabs. Returns one result dict per driver."""
+    import time
+    from gspread.utils import rowcol_to_a1
+    sh = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
+    out, ups, stamps = [], {}, []
+    grids = {t: sh.worksheet(t).get_values("A1:BZ400") for t in ("Daily", "Vej", "Ladder")} if write or drivers else {}
+    for i, drv in enumerate(drivers):
+        info = d["handles"].get(drv, {})
+        h = info.get("handle", "")
+        res = {"Driver": drv, "Handle": h, "Status": "", "Filled": 0, "Notes": [], "writes": []}
+        if not h:
+            res["Status"] = "No handle set"
+            out.append(res)
+            continue
+        try:
+            if i:
+                time.sleep(0.4)
+            prof = site_profile(h)
+        except Exception as e:
+            res["Status"] = "Could not read the profile" + (f": {e}" if is_admin() else "")
+            out.append(res)
+            continue
+        if not prof["races"]:
+            res["Status"] = "No races found on the page"
+            out.append(res)
+            continue
+        w, notes = SC.plan_updates(drv, prof, grids)
+        res.update({"Notes": notes, "writes": w, "Filled": len(w), "Status": "Ready" if not write else "Scanned",
+                    "Tier": prof["tier"], "Ranked": prof["ranked"]})
+        for x in w:
+            ups.setdefault(x["tab"], []).append({"range": rowcol_to_a1(x["row"], x["col"]), "values": [[x["value"]]]})
+            grids[x["tab"]][x["row"] - 1] = list(grids[x["tab"]][x["row"] - 1]) + [""] * (x["col"] - len(grids[x["tab"]][x["row"] - 1]))
+            grids[x["tab"]][x["row"] - 1][x["col"] - 1] = str(x["value"])  # so a second driver or race cannot reuse this cell
+        if info:
+            stamps.append({"range": f"M{info['row']}", "values": [[f"{dt.datetime.now():%Y-%m-%d %H:%M}"]]})
+        out.append(res)
+    if write:
+        for tab, u in ups.items():
+            sh.worksheet(tab).batch_update(u, value_input_option="RAW")
+        if stamps:
+            client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Settings").batch_update(stamps, value_input_option="RAW")
+        load.clear()
+    return out
+
+
+def tab_scan(d, drivers, default):
+    st.subheader("Update race results from the site")
+    st.caption("Reads your public profile page on the game site and fills the empty Daily and Vej cells for the days it shows, plus your ladder league tier. "
+               "It never changes a cell that already has a value. The site only lists a driver's last 10 races, so scan at least every 4 days.")
+    if not drivers:
+        st.info("No drivers found for this login.")
+        return
+    rows = [{"Driver": x, "Site handle": d["handles"].get(x, {}).get("handle", ""), "Last scan": d["handles"].get(x, {}).get("last", "")} for x in drivers]
+    ed = st.data_editor(pd.DataFrame(rows), hide_index=True, width="stretch", disabled=["Driver", "Last scan"], key=f"hdl_{default}_{len(rows)}",
+                        column_config={"Site handle": st.column_config.TextColumn(help="The part after /racers/ in the profile link, for example nobleman_robert")})
+    changed = {r["Driver"]: str(r["Site handle"] or "") for r in ed.to_dict("records")
+               if str(r["Site handle"] or "").strip().lstrip("@") != d["handles"].get(r["Driver"], {}).get("handle", "")}
+    if changed and st.button("Save handles", key=f"hdl_save_{default}"):
+        try:
+            save_handles(d, changed)
+            st.rerun()
+        except Exception as e:
+            save_error(e)
+    pick = st.multiselect("Drivers to scan", drivers, default=[default] if default in drivers else drivers[:1], key=f"scan_pick_{default}")
+    dry = st.checkbox("Preview only (show what would be filled, write nothing)", key=f"scan_dry_{default}")
+    if st.button("Scan now", type="primary", key=f"scan_go_{default}", disabled=not pick):
+        try:
+            with st.spinner("Reading profiles..."):
+                st.session_state[f"scan_out_{default}"] = (scan_profiles(d, pick, write=not dry), dry)
+        except Exception as e:
+            save_error(e)
+    got = st.session_state.get(f"scan_out_{default}")
+    if got:
+        res, was_dry = got
+        st.markdown("**Result**" + (" (preview, nothing written)" if was_dry else ""))
+        st.dataframe(pd.DataFrame([{k: v for k, v in r.items() if k not in ("Notes", "writes")} for r in res]), hide_index=True, width="stretch")
+        cells = [{"Driver": r["Driver"], "Tab": w["tab"], "Date": str(w["date"]), "Value": w["value"], "Race": w["race"]} for r in res for w in r["writes"]]
+        if cells:
+            st.markdown("**Cells " + ("that would be filled" if was_dry else "filled") + "**")
+            st.dataframe(pd.DataFrame(cells), hide_index=True, width="stretch")
+        for r in res:
+            for n in r["Notes"]:
+                st.caption(f"{r['Driver']}: {n}")
+    st.caption("Ladder placements per day are usually not on the profile, so Ladder only gets the league tier unless the site lists a ladder race.")
+
+
 def tab_profile(d, mine_drivers, pairs):
     if not mine_drivers:
         st.info("No drivers found for this login.")
         return
     name = st.selectbox("Driver", mine_drivers, key="prof_driver")
-    t1, t2, t3, t4, t5 = st.tabs(["Overview", "Car Planner", "Driver Skills", "Loadout", "Stash"])
+    t1, t2, t3, t4, t5, t6 = st.tabs(["Overview", "Car Planner", "Driver Skills", "Loadout", "Stash", "Race data"])
     with t1:
         profile_overview(d, name, pairs)
     with t2:
@@ -1157,6 +1278,8 @@ def tab_profile(d, mine_drivers, pairs):
         tab_loadout(d, name)
     with t5:
         tab_stash(d, name)
+    with t6:
+        tab_scan(d, mine_drivers, name)
 
 
 def tab_ranked(d):
