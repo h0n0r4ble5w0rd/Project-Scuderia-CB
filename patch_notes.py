@@ -2,6 +2,8 @@
 VERSION = "2.0"
 PATCHES = [
     ("2.0", "NEW", "Dec 5", [
+        "🔒 **Stay signed in:** tick the box at login and you stay in for 30 days on that device. Log out any time from the side menu.",
+        "🔗 Quick links to the game leaderboard and your own game profile in the side menu, plus a note on how fresh the data is.",
         "🔑 **Claim your profile:** make your own login, and link more than one game account if you play with several.",
         "🔄 **Race data scan:** pull your Daily and Vej results straight from the game. The game's numbers win over the sheet.",
         "⚖️ **Ballast:** enter your current ballast (before or after the Daily). Missing days ease down over 5 days, then 0.",

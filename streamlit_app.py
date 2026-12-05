@@ -14,6 +14,7 @@ import importlib
 import pll_logic as L
 import pll_scan as SC
 import pll_accounts as AC
+import pll_session as SS
 if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
@@ -320,22 +321,85 @@ def roster():
     return out
 
 
-def personal_login(user, pw):
-    """Returns '' on success (and fills the session), else a message."""
-    links = AC.user_links(accounts_rows(), user)
-    if not links or not AC.verify_password(pw, links[0]["Credential"]):
-        return "Wrong username or password."
+def _apply_links(links, stamp=True):
+    """Fill the session from a user's Accounts rows. Returns '' on success, else a message."""
     active = [x for x in links if x["Status"] == "Active" and x["Team"] in TEAMS]
     if not active:
         return "Your claim is waiting for admin approval."
     is_adm = any(x["Role"].lower() == "admin" for x in links)  # the Role column on the Accounts tab; only sheet editors can set it
     st.session_state.update({"role": "admin" if is_adm else active[0]["Team"], "user": links[0]["Username"], "own": {x["Driver"]: x["Handle"] for x in active}})
-    try:
-        ws = accounts_ws()
-        ws.batch_update([{"range": f"H{x['_row']}", "values": [[f"{dt.datetime.now():%Y-%m-%d %H:%M}"]]} for x in active], value_input_option="RAW")
-    except Exception:
-        pass
+    if stamp:
+        try:
+            ws = accounts_ws()
+            ws.batch_update([{"range": f"H{x['_row']}", "values": [[f"{dt.datetime.now():%Y-%m-%d %H:%M}"]]} for x in active], value_input_option="RAW")
+        except Exception:
+            pass
     return ""
+
+
+def personal_login(user, pw, keep=False):
+    """Returns '' on success (and fills the session), else a message."""
+    links = AC.user_links(accounts_rows(), user)
+    if not links or not AC.verify_password(pw, links[0]["Credential"]):
+        return "Wrong username or password."
+    msg = _apply_links(links)
+    if not msg and keep:
+        remember("u", links[0]["Username"], SS.fingerprint(links[0]["Credential"]))
+    return msg
+
+
+# ---------------------------------------------------------------- stay signed in
+COOKIE = "pll_session"
+
+
+def _secret():
+    s = str(st.secrets.get("app", {}).get("SESSION_SECRET", "") or "")
+    return s or "|".join(f"{k}={v}" for k, v in sorted(dict(st.secrets["passwords"]).items()))
+
+
+def remember(kind, ident, fp):
+    """Queue a signed cookie to be written to this browser on the next draw."""
+    st.session_state["_cookie_op"] = ("set", SS.make_token(_secret(), kind, ident, fp))
+
+
+def forget():
+    st.session_state.clear()
+    st.session_state["signed_out"] = True  # do not restore from the old cookie in this session
+    st.session_state["_cookie_op"] = ("clear", "")
+
+
+def apply_cookie_op():
+    op = st.session_state.pop("_cookie_op", None)
+    if not op:
+        return
+    val, age = (op[1], SS.MAX_AGE) if op[0] == "set" else ("", 0)
+    js = ('<script>try{var sec=location.protocol==="https:"?";Secure":"";'
+          f'window.parent.document.cookie="{COOKIE}={val};max-age={age};path=/;SameSite=Lax"+sec;}}catch(e){{}}</script>')
+    import streamlit.components.v1 as components
+    components.html(js, height=0)
+
+
+def restore_session():
+    """Sign in from the cookie on a fresh page load. Passwords are never in the cookie; a changed password or removed account stops it working."""
+    if st.session_state.get("role") or st.session_state.get("signed_out"):
+        return
+    try:
+        tok = st.context.cookies.get(COOKIE)
+        got = SS.parse_token(_secret(), tok) if tok else None
+        if not got:
+            return
+        kind, ident, fp = got
+        if kind == "t":
+            role = next((r for r in TEAMS + ["admin"] if r == ident), None)
+            stored = st.secrets["passwords"].get(role) if role else None
+            if stored and SS.fingerprint(stored) == fp:
+                st.session_state["role"] = role
+        else:
+            links = AC.user_links(accounts_rows(), ident)
+            if links and SS.fingerprint(links[0]["Credential"]) == fp:
+                _apply_links(links, stamp=False)
+    except Exception:
+        return
 
 
 def set_handle_in_settings(driver, handle):
@@ -428,6 +492,8 @@ def claim_flow(p, user=None):
 
 
 def login():
+    apply_cookie_op()
+    restore_session()
     if st.session_state.get("role"):
         return True
     st.markdown(css("admin"), unsafe_allow_html=True)
@@ -439,6 +505,7 @@ def login():
         with st.form("login"):
             user = st.text_input("Username")
             pw = st.text_input("Password", type="password")
+            keep = st.checkbox("Keep me signed in on this device", value=True)
             go = st.form_submit_button("Log in", type="primary", width="stretch")
         with st.expander("New here? Claim your profile"):
             claim_flow("login")
@@ -449,10 +516,12 @@ def login():
         elif (role := next((r for r in TEAMS + ["admin"] if r.lower() == user.strip().lower()), None)) and check_password(role, pw):
             st.session_state["role"] = role
             st.session_state["fails"] = 0
+            if keep:
+                remember("t", role, SS.fingerprint(st.secrets["passwords"].get(role)))
             st.rerun()
         elif not role:
             try:
-                msg = personal_login(user.strip(), pw)
+                msg = personal_login(user.strip(), pw, keep)
             except Exception:
                 msg = "Could not check that login right now. Try again in a minute."
             if not msg:
@@ -496,7 +565,9 @@ def load():
     import gspread
     for attempt in range(4):
         try:
-            return _load_once()
+            d = _load_once()
+            d["loaded_at"] = time.time()
+            return d
         except gspread.exceptions.APIError as e:
             code = getattr(e.response, "status_code", 0)
             if code in (429, 500, 502, 503) and attempt < 3:
@@ -2199,9 +2270,13 @@ def main():
             load.clear()
             st.rerun()
         if st.button("Log out"):
-            st.session_state.clear()
+            forget()
             st.rerun()
-        st.caption("Data refreshes every 5 minutes.")
+        ago = int((__import__("time").time() - d.get("loaded_at", __import__("time").time())) / 60)
+        st.caption(f"Data updated {'just now' if ago < 1 else f'{ago} min ago'}. It refreshes by itself every 5 minutes.")
+        st.link_button("🏁 Open the game leaderboard", SITE, width="stretch")
+        for h in sorted({v for v in st.session_state.get("own", {}).values() if v})[:3]:
+            st.link_button(f"👤 My game profile: {h}", f"https://racing.mdesigns.dk/racers/{h}", width="stretch")
 
     st.markdown(css(role), unsafe_allow_html=True)
     who = st.session_state.get("user")

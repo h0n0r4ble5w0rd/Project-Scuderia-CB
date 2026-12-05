@@ -91,3 +91,9 @@ The Sheets API allows about 60 read requests per minute for the whole app. `load
 
 ## Ballast input
 Profile > Race data > **Current ballast**: the player says whether the reading was taken before or after that day's Daily. After: it goes in day D+1's column (the 4th's reading goes in the 5th). Before: it counts for the same day (column D). The last reading and its applies-on date are kept in PLLStats Settings O:P (same row as the driver's handle row). Days after a reading with no new reading are filled (only when blank, only up to tomorrow) with the value easing off in equal steps over 5 days (10, 8, 6, 4, 2, 0); a reading of 0 stays 0 with no easement; days with no reading at all get 0. A new reading also replaces the old easing chain cells it overlaps, never anything a player typed. Gap filling runs on a reading, after profile scans, and from the admin "Fill ballast gaps" button. The reading date defaults to today (server UTC) and can be changed. Note on the league: ballast tends to rise after a top 50 Daily finish, no exact numbers yet.
+
+## Stay signed in
+- The login form has "Keep me signed in on this device" (on by default). It writes a signed cookie (`pll_session`, 30 days) from the browser; no password is stored in it.
+- The cookie stops working when that account's password hash changes, the account is removed or not Active, or the admin role is taken away. Log out clears it.
+- Optional: set `SESSION_SECRET` under `[app]` to any long random text. Without it the app derives a secret from the stored password hashes (changing any password then signs everyone out).
+- Needs Streamlit 1.37+ (reads cookies with `st.context.cookies`).
