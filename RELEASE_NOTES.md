@@ -42,6 +42,9 @@ Your garage, your stash and your game plan, all in one place. Log in with your t
 
 ## 🎨 Make it yours
 Each team gets its own colors and logo. Edge 💚 BMW 💛 Ferrari ❤️ Carbon 🖤
+- ✨ Shimmering header with a checkered flag strip, plus quick stat tiles (team average, league leader, your best rank).
+- 🥇 Standings now start with a podium for the top 3.
+- 🧊 Smoother cards, glowing tabs, and a profile badge in the side menu.
 
 ## 👀 Heads up
 - Ferrari and Carbon stats are hidden in the game, so those profiles stay empty until you fill them in.

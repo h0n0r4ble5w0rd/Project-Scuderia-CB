@@ -132,6 +132,47 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .prow .pb{{width:64px;height:6px;border-radius:4px;background:{t['border']};overflow:hidden}}
 .prow .pb div{{height:100%}}
 .csec{{font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;opacity:.65;margin-top:8px}}
+@keyframes rise{{from{{opacity:0;transform:translateY(10px)}}to{{opacity:1;transform:none}}}}
+@keyframes sheen{{0%{{background-position:-200% 0}}100%{{background-position:200% 0}}}}
+@keyframes glow{{0%,100%{{box-shadow:0 8px 24px rgba(0,0,0,.35),0 0 0 0 {t['accent']}00}}50%{{box-shadow:0 8px 24px rgba(0,0,0,.35),0 0 28px 2px {t['accent']}55}}}}
+.block-container [data-testid="stVerticalBlock"]>div{{animation:rise .35s ease both}}
+.hero{{animation:glow 5s ease-in-out infinite}}
+.hero:before{{content:"";position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(110deg,transparent 35%,rgba(255,255,255,.16) 50%,transparent 65%);background-size:200% 100%;animation:sheen 7s linear infinite}}
+.hero .htag{{font-size:.74rem;font-weight:700;letter-spacing:.18em;text-transform:uppercase;opacity:.8}}
+.flagbar{{height:10px;border-radius:6px;margin:0 0 14px;opacity:.85;
+  background:repeating-conic-gradient(#fff 0 25%,#111 0 50%) 0 0/20px 20px}}
+.ribbon{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:0 0 14px}}
+.rtile{{position:relative;overflow:hidden;background:linear-gradient(145deg,{t['card']},{t['bg']}99);border:1px solid {t['border']};border-radius:14px;
+  padding:10px 14px;box-shadow:0 4px 14px rgba(0,0,0,.22);transition:transform .15s,border-color .15s}}
+.rtile:hover{{transform:translateY(-2px);border-color:{t['accent']}}}
+.rtile:before{{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:{t['accent']}}}
+.rtile small{{display:block;font-size:.68rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;opacity:.65}}
+.rtile b{{font:700 1.6rem 'Rajdhani',sans-serif;line-height:1.15}}
+.rtile i{{font-style:normal;font-size:.74rem;opacity:.7;margin-left:6px}}
+.podium{{display:grid;grid-template-columns:1fr 1.15fr 1fr;gap:10px;align-items:end;margin:8px 0 16px}}
+.pstep{{text-align:center;background:linear-gradient(180deg,{t['card']},{t['bg']}aa);border:1px solid {t['border']};border-radius:14px 14px 6px 6px;
+  padding:12px 8px 10px;box-shadow:0 6px 18px rgba(0,0,0,.28)}}
+.pstep.p1{{padding-top:22px;border-color:#E8B923;box-shadow:0 6px 22px #E8B92344}}
+.pstep.p2{{border-color:#B8C0CC}}.pstep.p3{{border-color:#C9804B}}
+.pstep .pm{{font-size:1.7rem}}
+.pstep .pn2{{font:700 1.25rem 'Rajdhani',sans-serif;letter-spacing:.03em}}
+.pstep .pt{{font-size:.72rem;opacity:.7;text-transform:uppercase;letter-spacing:.08em}}
+.pstep .pc{{font-size:.8rem;font-weight:700;margin-top:4px;color:{t['accent']}}}
+.sidecard{{display:flex;align-items:center;gap:10px;background:{t['card']};border:1px solid {t['border']};border-radius:14px;padding:10px 12px;margin-bottom:10px}}
+.sidecard .sav{{width:38px;height:38px;border-radius:50%;background:{t['accent']};color:{on};display:flex;align-items:center;justify-content:center;font:700 1rem 'Rajdhani',sans-serif}}
+.sidecard small{{display:block;opacity:.65;font-size:.7rem;text-transform:uppercase;letter-spacing:.08em}}
+.dcard{{transition:transform .15s,box-shadow .15s}}.dcard:hover{{transform:translateY(-2px);box-shadow:0 10px 26px rgba(0,0,0,.38)}}
+[data-testid="stMetric"]{{transition:transform .15s,border-color .15s}}[data-testid="stMetric"]:hover{{transform:translateY(-2px);border-color:{t['accent']}}}
+.stApp .stTabs [data-baseweb="tab"][aria-selected="true"]{{box-shadow:0 4px 14px {t['accent']}66}}
+[data-testid="stExpander"] summary{{font-weight:600}}
+[data-testid="stExpander"]:hover{{border-color:{t['accent']}}}
+[data-baseweb="input"]:focus-within,[data-baseweb="select"]>div:focus-within{{box-shadow:0 0 0 2px {t['accent']}88 !important}}
+[data-testid="stImage"] img{{border-radius:14px;border:1px solid {t['border']};box-shadow:0 4px 14px rgba(0,0,0,.25)}}
+.stApp hr{{border:0;height:2px;background:linear-gradient(90deg,{t['accent']},transparent)}}
+.lfeat div{{transition:transform .15s,border-color .15s}}.lfeat div:hover{{transform:translateY(-2px);border-color:{t['accent']}}}
+.hero h1{{text-shadow:0 2px 12px rgba(0,0,0,.35)}}
+@media (max-width:640px){{.podium{{grid-template-columns:1fr}}.hero h1{{font-size:1.5rem}}.hero img{{height:48px;width:48px}}}}
 </style>"""
 
 
@@ -393,8 +434,8 @@ def login():
     st.markdown(css("admin"), unsafe_allow_html=True)
     _, mid, _ = st.columns([1, 1.4, 1])
     with mid:
-        st.markdown('<div class="hero"><div><h1>🏁 PLL Assistant</h1><p>Your Pit Lane Legends pit wall</p></div></div>'
-                    '<div class="lfeat"><div>🔧 Plan car upgrades and see what they cost</div><div>🃏 Build loadouts from your stash</div>'
+        st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🏁 PLL Assistant</h1><p>Your Pit Lane Legends pit wall</p></div></div>'
+                    '<div class="flagbar"></div><div class="lfeat"><div>🔧 Plan car upgrades and see what they cost</div><div>🃏 Build loadouts from your stash</div>'
                     '<div>📈 Track your results and rank</div><div>🔗 Find combos worth chasing</div></div>', unsafe_allow_html=True)
         with st.form("login"):
             user = st.text_input("Username")
@@ -881,6 +922,53 @@ def partner_map(pairs):
         m[r["Driver A"]] = (r["Driver B"], r["Pair rank"], r["Known synergy"])
         m[r["Driver B"]] = (r["Driver A"], r["Pair rank"], r["Known synergy"])
     return m
+
+
+def ribbon(d, role, admin, mine_drivers):
+    """Row of headline tiles under the hero (drivers, best rank, team average, league leader)."""
+    try:
+        ovr = d["ovr"]
+        ranked = ovr[pd.notna(ovr["Composite"])]
+        tiles = []
+        if admin:
+            tiles.append(("Drivers", str(len(ovr)), "all teams"))
+        else:
+            tm = ovr[ovr["Team"] == role]
+            tiles.append(("Team drivers", str(len(tm)), role))
+            tr = tm[pd.notna(tm["Composite"])]
+            if not tr.empty:
+                tiles.append(("Team average", f"{tr['Composite'].mean():.2f}", "composite, lower is better"))
+        if not ranked.empty:
+            top = ranked.sort_values("Composite").iloc[0]
+            tiles.append(("League leader", html_mod.escape(str(top["Driver"])), f"{top['Composite']:.2f}"))
+        mine = ovr[ovr["Driver"].isin(mine_drivers or [])]
+        mine = mine[pd.notna(mine["Rank"])]
+        if not mine.empty and len(mine_drivers or []) <= 3:
+            b = mine.sort_values("Rank").iloc[0]
+            tiles.append(("Your best rank", f"#{int(b['Rank'])}", html_mod.escape(str(b["Driver"]))))
+        if not tiles:
+            return
+        st.markdown('<div class="ribbon">' + "".join(f'<div class="rtile"><small>{a}</small><b>{b}</b><i>{c}</i></div>' for a, b, c in tiles) + "</div>",
+                    unsafe_allow_html=True)
+    except Exception:
+        pass
+
+
+def podium(ovr):
+    """Top three by overall rank as podium steps (P2, P1, P3 left to right)."""
+    try:
+        top = ovr[pd.notna(ovr["Rank"])].sort_values("Rank").head(3)
+        if len(top) < 3:
+            return
+        cells = []
+        order = [(top.iloc[1], "p2", "🥈"), (top.iloc[0], "p1", "🥇"), (top.iloc[2], "p3", "🥉")]
+        for r, cls, medal in order:
+            comp = f"{r['Composite']:.2f}" if pd.notna(r.get("Composite")) else "-"
+            cells.append(f'<div class="pstep {cls}"><div class="pm">{medal}</div><div class="pn2">{html_mod.escape(str(r["Driver"]))}</div>'
+                         f'<div class="pt">{html_mod.escape(str(r.get("Team", "")))}</div><div class="pc">{comp}</div></div>')
+        st.markdown('<div class="podium">' + "".join(cells) + "</div>", unsafe_allow_html=True)
+    except Exception:
+        pass
 
 
 def driver_card(d, name, o):
@@ -1744,6 +1832,7 @@ def tab_standings(d, pairs, admin, role):
     ovr["Pair rank"] = ovr["Driver"].map(lambda n: pm.get(n, ("", "", ""))[1])
     medal = {1: "🥇", 2: "🥈", 3: "🥉"}
     ovr["#"] = ovr["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
+    podium(ovr)
     st.caption("Lower is better. Pair rank orders all pairs by their average composite.")
     if admin:
         st.dataframe(ovr.sort_values("Rank"), hide_index=True, width="stretch", column_config=NUM_CFG)
@@ -2093,7 +2182,9 @@ def main():
         mine_drivers = sorted(x for x in st.session_state.get("own", {}) if x in set(d["drivers"]["Driver"]))
 
     with st.sidebar:
-        st.write(f"Logged in as **{st.session_state.get('user') or role}**" + (f" ({role})" if st.session_state.get("user") else ""))
+        _u = str(st.session_state.get("user") or role)
+        st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
+                    f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
         if st.button("Refresh data"):
             load.clear()
             st.rerun()
@@ -2105,8 +2196,10 @@ def main():
     st.markdown(css(role), unsafe_allow_html=True)
     who = st.session_state.get("user")
     chips = f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
-    st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><h1>PLL Assistant</h1>'
-                f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><div class="htag">Pit Lane Legends</div><h1>PLL Assistant</h1>'
+                f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>'
+                '<div class="flagbar"></div>', unsafe_allow_html=True)
+    ribbon(d, role, admin, mine_drivers)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
               "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
