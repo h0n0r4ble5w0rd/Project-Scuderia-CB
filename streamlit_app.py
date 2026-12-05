@@ -9,7 +9,10 @@ import os
 import pandas as pd
 import streamlit as st
 
+import importlib
 import pll_logic as L
+if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
+    L = importlib.reload(L)
 
 st.set_page_config(page_title="PLL Assistant", page_icon="🏁", layout="wide")
 
