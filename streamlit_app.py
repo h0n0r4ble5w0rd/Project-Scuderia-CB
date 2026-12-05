@@ -278,8 +278,12 @@ def load():
         emap = L.parse_effect_map(to_df(stats.worksheet("Settings").get_values("G1:I60")).to_dict("records"))
     except Exception:
         emap = dict(L.DEFAULT_EFFECT_CAT)
+    try:  # coins a card sells for, by rarity (table on the Driver tab)
+        sells = L.sell_values(stats.worksheet("Driver").get_values("J1:O60"))
+    except Exception:
+        sells = {}
     ratings = {"Skill": L.card_ratings(skills.to_dict("records")), "Sponsor": L.card_ratings(sponsors.to_dict("records"))}
-    return dict(emap=emap, ratings=ratings, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
+    return dict(sells=sells, emap=emap, ratings=ratings, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
                 skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign, stash=stash)
 
 
@@ -937,10 +941,11 @@ def tab_loadout(d, name):
     st.caption(f"**{skill} {srar}:** {L.effects_text(skrow, 'Skill')}  \n**{spon} {sprar}:** {L.effects_text(sprow, 'Sponsor')}")
 
     for kd, nm, rw in (("Skill", skill, skrow), ("Sponsor", spon, sprow)):
-        sp_ = L.sell_price(rw)
+        sp_ = L.sell_price(rw, srar if kd == "Skill" else sprar, d.get("sells"))
         extra = (f" · sells for {sp_:g}" if sp_ is not None else "")
+        adv = L.sell_advice(d.get("ratings", {}).get(kd, {}).get(nm.lower()), srar if kd == "Skill" else sprar)
         if stars_for(d, kd, nm) or extra:
-            st.caption(f"{nm}: {stars_for(d, kd, nm)}{extra}")
+            st.caption(f"{nm}: {stars_for(d, kd, nm)}{extra}" + (f" · {adv} (by rating)" if adv else ""))
     st.caption("A card is used once on the Daily and stays active for all the non-ranked rounds that day.")
     mode = str(base.get("Mode", "") or "")  # the recommendation style it came from, if any
     place = st.text_input("Placement (leave blank to just record the loadout)", value=str(base.get("Placement", "")) if cur else "", key=f"lo_pl_{name}_{sid}")
@@ -1015,8 +1020,10 @@ def tab_stash(d, name):
         m1.metric("Cards", len(ents))
         m2.metric("Total cards", sum(e["Uses"] for e in ents))
         m3.metric("Skills / Sponsors", f"{sum(e['Type'] == 'Skill' for e in ents)} / {sum(e['Type'] == 'Sponsor' for e in ents)}")
-        worth = sum(e["Uses"] * (L.sell_price(card_row(d, e["Type"], e["Name"], e["Rarity"])) or 0) for e in ents)
-        m4.metric("Sell value", f"{worth:,.0f}" if worth else "—")
+        sells = d.get("sells")
+        worth = sum(e["Uses"] * (L.sell_price(card_row(d, e["Type"], e["Name"], e["Rarity"]), e["Rarity"], sells) or 0) for e in ents
+                    if L.sell_advice(d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower()), e["Rarity"]) == "Sell")
+        m4.metric("Worth selling", f"{worth:,.0f}" if worth else "—", help="Coins from cards your ratings say to sell (1 star: any rarity, 2: Platinum and below, 3: Gold and below).")
         f1, f2 = st.columns(2)
         tf = f1.radio("Show", ["All", "Skill", "Sponsor"], horizontal=True, key=f"stash_tf_{name}")
         so = f2.selectbox("Sort", ["Rarity (best first)", "Name", "Most", "Fewest", "Best rated"], key=f"stash_so_{name}")
@@ -1029,11 +1036,12 @@ def tab_stash(d, name):
             row = card_row(d, e["Type"], e["Name"], e["Rarity"])
             known = L.skill_profile(row) if e["Type"] == "Skill" else L.sponsor_profile(row)
             rows.append({"Type": e["Type"], "Card": e["Name"], "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"]), "Count": e["Uses"],
-                         "Stacks": L.uses_text(e["Uses"], L.stack_size(row)) if L.stack_size(row) else "", "Sell": L.sell_price(row),
+                         "Stacks": L.uses_text(e["Uses"], L.stack_size(row)) if L.stack_size(row) else "", "Sell value": L.sell_price(row, e["Rarity"], d.get("sells")),
+                         "Advice": L.sell_advice(d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower()), e["Rarity"]),
                          "In loadout": "✔" if (e["Type"], e["Name"], e["Rarity"]) in in_lo else "", "Card data": "✔" if known else "—"})
         if rows:
             ed = st.data_editor(pd.DataFrame(rows), hide_index=True, width="stretch", key=f"stash_ed_{name}_{len(ents)}_{tf}_{so}",
-                                disabled=["Type", "Card", "Rarity", "Rating", "Stacks", "Sell", "In loadout", "Card data"],
+                                disabled=["Type", "Card", "Rarity", "Rating", "Stacks", "Sell value", "Advice", "In loadout", "Card data"],
                                 column_config={"Count": st.column_config.NumberColumn(min_value=0, step=1)})
             st.caption("Change a number in Count and press Save. Set Count to 0 to take a card out of the stash. "
                        "Card data shows whether the sheet knows what the card does yet.")
@@ -1291,6 +1299,11 @@ def tab_cards(d):
     sub = sub.sort_values("_o").drop(columns="_o")
     keep = [c for c in sub.columns if c in ("Name", "Rarity") or (c not in ("Type", "Rating") and (sub[c].astype(str).str.strip() != "").any())]
     shown = sub[keep].drop(columns="Name").rename(columns={"Use Count": "Uses per stack"})
+    if "Sell" not in " ".join(shown.columns) and d.get("sells"):
+        shown.insert(1, "Sell value", shown["Rarity"].map(d["sells"]))
+    rating = d.get("ratings", {}).get("Skill" if kind == "Skills" else "Sponsor", {}).get(str(pick).lower())
+    if rating:
+        shown["Advice"] = shown["Rarity"].map(lambda r: L.sell_advice(rating, r))
     shown["Rarity"] = shown["Rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
     st.markdown(f"**{pick}** {stars_for(d, 'Skill' if kind == 'Skills' else 'Sponsor', pick)}: {len(sub)} rarit{'y' if len(sub) == 1 else 'ies'} in the sheet")
     st.dataframe(shown, hide_index=True, width="stretch")

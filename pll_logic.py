@@ -491,11 +491,34 @@ def stars(n) -> str:
     return "★" * n + "☆" * (5 - n) if n else ""
 
 
-def sell_price(row: dict):
+def sell_values(rows) -> dict:
+    """Find the 'Rarity / Sell Value' table in rows of cells (any columns) -> {rarity: coins}."""
+    out = {}
+    for r in rows or []:
+        cells = [str(c).strip() for c in r]
+        for i, c in enumerate(cells[:-1]):
+            if c in RARITY_ORDER and num(cells[i + 1], None) is not None and cells[i + 1] != "":
+                out[c] = num(cells[i + 1])
+    return out
+
+
+def sell_price(row: dict, rarity=None, table=None):
+    """Sell value of a card: a price/sell column on the card row wins, else the rarity table."""
     for k, v in (row or {}).items():
         if any(w in str(k).lower() for w in ("sell", "price")) and str(v).strip():
-            return num(v, None)
-    return None
+            n = num(v, None)
+            if n is not None:
+                return n
+    return (table or {}).get(rarity)
+
+
+SELL_BELOW = {1: 4, 2: 3, 3: 2}  # rating -> highest rarity index worth selling (Diamond, Platinum, Gold)
+
+
+def sell_advice(rating, rarity) -> str:
+    """1 star: sell at any rarity. 2 stars: Platinum and below. 3 stars: Gold and below. 4-5 stars or unrated: keep."""
+    lim = SELL_BELOW.get(int(rating or 0))
+    return "Sell" if lim is not None and rarity_index(rarity) <= lim else ("Keep" if rating else "")
 
 
 def build_strength(levels: dict | None):
