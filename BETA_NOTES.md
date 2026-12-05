@@ -5,6 +5,7 @@ The beta is the `beta` branch of this repo. The live app keeps running from `mai
 ## What is different in the beta
 - **Admins only.** Anyone else who logs in sees a "closed beta" page and no data is loaded for them.
 - **BETA chip** in the header, a warning on the login page, and the browser tab says "(beta)".
+- **🧭 Menu layout (experimental):** the left menu holds Home, Profile, Knowledge and Ranked (plus an Admin group for admins: Synergy, Accounts, Trends). Home is the standings, with Teams as a sub section (admins see every team, a team login sees its own). The page is kept in the address (`?page=Ranked`), so a refresh stays put. A toggle at the bottom of the menu switches back to the old tabs.
 - **📈 Trends tab (admin):** Vej and Ladder by day, who is improving or slipping, odd results (you pick how odd), team medians, driver comparison lines, and builds vs results.
 - Version shows as **2.1-beta** in the patch notes (kept in `patch_notes_beta.py`, so `patch_notes.py` is identical on both branches).
 

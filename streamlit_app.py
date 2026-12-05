@@ -123,6 +123,12 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .sbar .sb{{flex:1;height:7px;border-radius:5px;background:rgba(127,127,127,.28);overflow:hidden}}
 .sbar .sb div{{height:100%;border-radius:5px;background:linear-gradient(90deg,{t['accent']}aa,{t['accent']})}}
 .stApp [data-testid="stSidebar"] h3,.stApp [data-testid="stSidebar"] .sidehead{{font:700 .78rem 'Rajdhani',sans-serif;letter-spacing:.14em;text-transform:uppercase;opacity:.7}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"]{{gap:4px}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"] label{{width:100%;padding:8px 12px;border-radius:10px;border:1px solid transparent;cursor:pointer}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"] label>div:first-child{{display:none}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"] label:hover{{background:{t['card']};border-color:{t['border']}}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){{background:{t['accent']};color:{on};border-color:{t['accent']}}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p{{color:{on};font-weight:700}}
 .pn-ver{{display:flex;align-items:center;gap:8px;margin:10px 0 4px}}
 .pn-ver b{{font:700 1.05rem 'Rajdhani',sans-serif}}
 .pn-tag{{font-size:.66rem;font-weight:700;padding:1px 8px;border-radius:999px;background:{t['accent']};color:{on}}}
@@ -2017,6 +2023,79 @@ def tab_profile(d, mine_drivers, pairs):
             tab_scan_driver(d, name)
 
 
+PAGE_LABEL = {"Home": "🏠 Home", "Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Synergy": "🔗 Synergy",
+              "Accounts": "🔑 Accounts", "Trends": "📈 Trends", "Assistant": "🤖 Assistant"}
+
+
+def nav_menu(main_pages, admin_pages):
+    """Sidebar page picker. Remembers the page in the address (?page=...) so a refresh stays put. Two groups, one selection."""
+    allp = main_pages + admin_pages
+    page = st.session_state.get("page")
+    if page not in allp:
+        try:
+            page = st.query_params.get("page")
+        except Exception:
+            page = None
+    if page not in allp:
+        page = allp[0]
+    st.markdown('<div class="sidehead">Menu</div>', unsafe_allow_html=True)
+    # the key carries the current page, so both groups are rebuilt with the right selection after every change
+    m = st.radio("Menu", main_pages, index=main_pages.index(page) if page in main_pages else None, key=f"nav_m_{page}",
+                 format_func=PAGE_LABEL.get, label_visibility="collapsed")
+    a = None
+    if admin_pages:
+        st.markdown('<div class="sidehead" style="margin-top:10px">Admin</div>', unsafe_allow_html=True)
+        a = st.radio("Admin", admin_pages, index=admin_pages.index(page) if page in admin_pages else None, key=f"nav_a_{page}",
+                     format_func=PAGE_LABEL.get, label_visibility="collapsed")
+    new = m if (m is not None and m != page) else a if (a is not None and a != page) else page
+    st.session_state["page"] = new
+    try:
+        st.query_params["page"] = new
+    except Exception:
+        pass
+    if new != page:
+        st.rerun()
+    return new
+
+
+def tab_teams(d, admin, role):
+    teams = d["teams"]
+    if teams.empty:
+        st.caption("No team data yet.")
+        return
+    if not admin:
+        teams = teams[teams.iloc[:, 0].astype(str).str.strip() == role]
+    st.dataframe(teams, hide_index=True, width="stretch")
+
+
+def page_body(page, d, pairs, role, admin, mine_drivers):
+    """What each menu page shows (experimental menu layout)."""
+    if page == "Home":
+        ribbon(d, role, admin, mine_drivers)
+        t1, t2 = st.tabs(["🏆 Standings", "👥 Teams"])
+        with t1:
+            tab_standings(d, pairs, admin, role)
+        with t2:
+            tab_teams(d, admin, role)
+    elif page == "Profile":
+        tab_profile(d, mine_drivers, pairs)
+    elif page == "Knowledge":
+        tab_knowledge(d, role, mine_drivers)
+    elif page == "Ranked":
+        tab_ranked(d)
+    elif page == "Synergy" and admin:
+        st.dataframe(d["syn"], hide_index=True, width="stretch")
+    elif page == "Accounts" and admin:
+        tab_accounts_admin(d)
+    elif page == "Trends" and admin and beta_on():
+        tab_trends(d)
+    elif page == "Assistant" and ai_on():
+        if admin:
+            tab_assistant(d, mine_drivers, "admin (all teams)", pairs.to_csv(index=False) if not pairs.empty else "")
+        else:
+            tab_assistant(d, mine_drivers, f"a driver on team {role}", pairs[pairs["Team"] == role].to_csv(index=False) if not pairs.empty else "")
+
+
 @st.cache_data(ttl=300, show_spinner="Reading trends...")
 def trend_data():
     track = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
@@ -2465,10 +2544,18 @@ def main():
     if st.session_state.get("user") and not admin:  # a personal login sees only the drivers it has claimed
         mine_drivers = sorted(x for x in st.session_state.get("own", {}) if x in set(d["drivers"]["Driver"]))
 
+    drivers_assistant = ai_on() and str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
+    menu_layout = beta_on() and st.session_state.get("exp_layout", True)  # experimental: pages in the side menu instead of tabs
+    page = None
     with st.sidebar:
         _u = str(st.session_state.get("user") or role)
         st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
                     f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
+        if menu_layout:
+            main_pages = ["Home", "Profile", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else [])
+            admin_pages = ["Synergy", "Accounts", "Trends"] + (["Assistant"] if ai_on() else []) if admin else []
+            page = nav_menu(main_pages, admin_pages)
+            st.divider()
         change_password_panel()
         patch_notes_panel()
         if st.button("Refresh data"):
@@ -2482,6 +2569,8 @@ def main():
         st.link_button("🏁 Open the game leaderboard", SITE, width="stretch")
         for h in sorted({v for v in st.session_state.get("own", {}).values() if v})[:3]:
             st.link_button(f"👤 My game profile: {h}", f"https://racing.mdesigns.dk/racers/{h}", width="stretch")
+        if beta_on():
+            st.toggle("Menu layout (experimental)", value=True, key="exp_layout", help="Off = the old tabs along the top.")
 
     st.markdown(css(role), unsafe_allow_html=True)
     who = st.session_state.get("user")
@@ -2489,11 +2578,14 @@ def main():
     st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><div class="htag">Pit Lane Legends</div><h1>PLL Assistant</h1>'
                 f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>'
                 '<div class="flagbar"></div>', unsafe_allow_html=True)
+    if menu_layout:
+        page_body(page, d, pairs, role, admin, mine_drivers)
+        st.markdown('<div class="foot">PLL Assistant · a fan-made helper for Pit Lane Legends</div>', unsafe_allow_html=True)
+        return
     ribbon(d, role, admin, mine_drivers)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
               "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Trends": "📈 Trends"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
-    drivers_assistant = ai_on() and str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
     if admin:
         names += ["Teams", "Synergy", "Accounts"] + (["Trends"] if beta_on() else []) + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
