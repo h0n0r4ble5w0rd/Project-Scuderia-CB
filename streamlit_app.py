@@ -1262,6 +1262,39 @@ def tab_scan(d, drivers, default):
     st.caption("Ladder placements per day are usually not on the profile, so Ladder only gets the league tier unless the site lists a ladder race.")
 
 
+def tab_scan_driver(d, name):
+    """Driver view: set your handle and scan your own results. The all-driver panel is admin only."""
+    st.subheader("Update my race results")
+    info = d["handles"].get(name, {})
+    st.caption("Add your handle from your profile link on the game site (the part after /racers/). Then scan and your Daily, Vej and league tier fill in for you. "
+               "Nothing that is already filled in gets changed.")
+    h = st.text_input("Your site handle", value=info.get("handle", ""), key=f"hd_one_{name}", placeholder="for example nobleman_robert")
+    if h.strip().lstrip("@") != info.get("handle", "") and st.button("Save handle", key=f"hd_one_save_{name}"):
+        try:
+            save_handles(d, {name: h})
+            st.rerun()
+        except Exception as e:
+            save_error(e)
+    if info.get("last"):
+        st.caption(f"Last scan: {info['last']}")
+    if st.button("Scan my results", type="primary", key=f"scan_one_{name}", disabled=not info.get("handle")):
+        try:
+            with st.spinner("Reading your profile..."):
+                st.session_state[f"scan_one_out_{name}"] = scan_profiles(d, [name], write=True)[0]
+        except Exception as e:
+            save_error(e)
+    r = st.session_state.get(f"scan_one_out_{name}")
+    if r:
+        if r["Filled"]:
+            st.success(f"Added {r['Filled']} result(s): " + ", ".join(f"{w['tab']} {w['date']}" if w["kind"] != "tier" else f"league tier {w['value']}" for w in r["writes"]))
+        else:
+            st.info(r["Status"] if r["Status"] not in ("Scanned", "Ready") else "Everything on your profile is already in the sheet.")
+        for n in r["Notes"]:
+            st.caption(n)
+    if not info.get("handle"):
+        st.caption("Add your handle above to turn on scanning.")
+
+
 def tab_profile(d, mine_drivers, pairs):
     if not mine_drivers:
         st.info("No drivers found for this login.")
@@ -1279,7 +1312,10 @@ def tab_profile(d, mine_drivers, pairs):
     with t5:
         tab_stash(d, name)
     with t6:
-        tab_scan(d, mine_drivers, name)
+        if is_admin():
+            tab_scan(d, mine_drivers, name)
+        else:
+            tab_scan_driver(d, name)
 
 
 def tab_ranked(d):
