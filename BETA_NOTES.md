@@ -12,6 +12,7 @@ The beta is the `beta` branch of this repo. The live app keeps running from `mai
 - **👤 My profile** is not in the menu. Tap the avatar card at the top: it drops down with My profile (Overview, Race data), Account settings (change password, link another game account; personal accounts only) and Log out. The admin panel is still Admin, Accounts.
 - **👁 View as (admins, beta only):** a selector under the pill shows the app as the Edge, BMW, Carbon or Ferrari team login (their theme, their drivers, claimed drivers view-only). Anything saved while viewing is saved for real. Pick Admin to go back. A team login can never switch.
 - A toggle at the bottom of the menu switches back to the old tabs.
+- **🎨 Art (beta only):** all drawn in code in `pll_art.py` (nothing to download, nothing copied from a real logo). Menu and section icons take the menu's text colour. Medals for 1st to 3rd on the Standings podium, a tier hexagon and a top-10 medal on the driver card, racing header art on every page and the login, small pictures for empty pages (no drivers, no data, closed beta), and a favicon (`assets/art/`). Your four team logos are untouched. The icons rely on Streamlit's key-based styling classes, like the user pill.
 - **📈 Trends tab (admin):** Vej and Ladder by day, who is improving or slipping, odd results (you pick how odd), team medians, driver comparison lines, and builds vs results.
 - Version shows as **2.1-beta** in the patch notes (kept in `patch_notes_beta.py`, so `patch_notes.py` is identical on both branches).
 

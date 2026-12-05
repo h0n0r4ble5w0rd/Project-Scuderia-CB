@@ -16,6 +16,7 @@ import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
 import pll_trends as TR
+import pll_art as ART
 if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
@@ -27,7 +28,14 @@ def beta_on() -> bool:
         return False
 
 
-st.set_page_config(page_title="PLL Assistant (beta)" if beta_on() else "PLL Assistant", page_icon="🧪" if beta_on() else "🏁", layout="wide")
+def _page_icon():
+    from pathlib import Path
+    f = Path(__file__).parent / "assets" / "art" / "favicon.png"
+    return str(f) if beta_on() and f.exists() else ("🧪" if beta_on() else "🏁")
+
+
+st.set_page_config(page_title="PLL Assistant (beta)" if beta_on() else "PLL Assistant", page_icon=_page_icon(), layout="wide")
+HERO_ART = ART.data_uri(ART.hero_art())
 
 TEAMS = ["Edge", "BMW", "Carbon", "Ferrari"]
 PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": (40, 47)}  # 1-based data rows on Pairs
@@ -64,6 +72,7 @@ def _on(hex_color):
 def css(role):
     t = THEMES.get(role, THEMES["admin"])
     on = _on(t["accent"])
+    art_css = (".hero{background:url(\"" + HERO_ART + "\") right center/cover no-repeat," + t["hero_bg"] + "}.hero:after{display:none}") if beta_on() else ""
     return f"""<style>
 @import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Inter:wght@400;500;600&display=swap');
 html,body,.stApp{{font-family:'Inter',system-ui,sans-serif}}
@@ -167,6 +176,7 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .prow .pb div{{height:100%}}
 .csec{{font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;opacity:.65;margin-top:8px}}
 .hero .htag{{font-size:.74rem;font-weight:700;letter-spacing:.18em;text-transform:uppercase;opacity:.8}}
+{art_css}
 .flagbar{{height:10px;border-radius:6px;margin:0 0 14px;opacity:.85;
   background:repeating-conic-gradient(#fff 0 25%,#111 0 50%) 0 0/20px 20px}}
 .ribbon{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:0 0 14px}}
@@ -182,7 +192,8 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
   padding:12px 8px 10px;box-shadow:0 6px 18px rgba(0,0,0,.28)}}
 .pstep.p1{{padding-top:22px;border-color:#E8B923;box-shadow:0 6px 22px #E8B92344}}
 .pstep.p2{{border-color:#B8C0CC}}.pstep.p3{{border-color:#C9804B}}
-.pstep .pm{{font-size:1.7rem}}
+.pstep .pm{{font-size:1.7rem;display:flex;justify-content:center;min-height:52px;align-items:center}}
+.dbadge{{display:inline-flex;vertical-align:middle;margin-left:2px}}
 .pstep .pn2{{font:700 1.25rem 'Rajdhani',sans-serif;letter-spacing:.03em}}
 .pstep .pt{{font-size:.72rem;opacity:.7;text-transform:uppercase;letter-spacing:.08em}}
 .pstep .pc{{font-size:.8rem;font-weight:700;margin-top:4px;color:{t['accent']}}}
@@ -1125,6 +1136,8 @@ def podium(ovr):
         cells = []
         order = [(top.iloc[1], "p2", "🥈"), (top.iloc[0], "p1", "🥇"), (top.iloc[2], "p3", "🥉")]
         for r, cls, medal in order:
+            if beta_on():
+                medal = ART.rank_badge(int(r["Rank"]), 52) or medal
             comp = f"{r['Composite']:.2f}" if pd.notna(r.get("Composite")) else "-"
             cells.append(f'<div class="pstep {cls}"><div class="pm">{medal}</div><div class="pn2">{html_mod.escape(str(r["Driver"]))}</div>'
                          f'<div class="pt">{html_mod.escape(str(r.get("Team", "")))}</div><div class="pc">{comp}</div></div>')
@@ -1142,6 +1155,10 @@ def driver_card(d, name, o):
     if o is not None and not o.empty and pd.notna(o.iloc[0]["Rank"]):
         pills.append(f'<span class="dpill hot">Rank #{int(o.iloc[0]["Rank"])}</span>')
     bars = "".join(f'<div class="sbar"><span>{html_mod.escape(k)}</span><div class="sb"><div style="width:{min(v, 10) * 10}%"></div></div><b>{v}</b></div>' for k, v in stats.items())
+    if beta_on() and o is not None and not o.empty:  # league tier hexagon, and a medal for the top ten
+        tb = ART.tier_badge(o.iloc[0].get("Tier"), 30)
+        rb = ART.rank_badge(o.iloc[0]["Rank"], 34) if pd.notna(o.iloc[0]["Rank"]) else None
+        pills += [f'<span class="dbadge" title="League tier">{tb}</span>' if tb else "", f'<span class="dbadge" title="Overall rank">{rb}</span>' if rb else ""]
     st.markdown(f'<div class="dcard"><div class="davatar">{html_mod.escape(name[:2].upper())}</div><div class="dmain"><div class="dname">{html_mod.escape(name)}</div>'
                 f'<div class="dpills">{"".join(pills)}</div></div><div class="dstats">{bars}</div></div>', unsafe_allow_html=True)
 
@@ -2016,7 +2033,7 @@ def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
 
 def tab_profile(d, mine_drivers, pairs, section=None):
     if not mine_drivers:
-        st.info("No drivers found for this login.")
+        empty_state("garage", "No drivers found for this login.")
         return
     own = [x for x in st.session_state.get("own", {}) if x in mine_drivers]
     if is_admin() and own:
@@ -2062,6 +2079,12 @@ def tab_profile(d, mine_drivers, pairs, section=None):
 
 PAGE_LABEL = {"Home": "🏠 Home", "Build": "🔧 Build", "Profile": "👤 My profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Synergy": "🔗 Synergy",
               "Accounts": "🔑 Accounts", "Trends": "📈 Trends", "Assistant": "🤖 Assistant"}
+PLAIN_LABEL = {"Profile": "My profile"}  # the menu draws its own icons, so labels are plain text
+
+
+def nav_icons(key, names):
+    """Draw the icon set in front of a radio's items (matched by the widget key)."""
+    st.markdown(f"<style>{ART.icon_css(f'.st-key-{key}', names)}</style>", unsafe_allow_html=True)
 
 
 SUBS = {"Home": ["Standings", "Teams"], "Build": ["Car Planner", "Driver Skills", "Loadout", "Stash"], "Profile": ["Overview", "Race data", "Account"],
@@ -2098,10 +2121,11 @@ def nav_menu(main_pages, admin_pages, hidden=()):
                 q = None
             st.session_state[key] = q if q in subs else subs[0]
         with st.container(key="navsub"):
-            sub = st.radio("Sections", subs, key=key, format_func=lambda x: f"{SUB_ICON.get(x, '•')} {x}", label_visibility="collapsed")
+            sub = st.radio("Sections", subs, key=key, label_visibility="collapsed")
+            nav_icons(key, subs)
 
     if page in hidden:  # a page reached from the user pill: its sections show at the top of the menu
-        st.markdown(f'<div class="sidehead">{PAGE_LABEL[page]}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="sidehead">{PLAIN_LABEL.get(page, page)}</div>', unsafe_allow_html=True)
         sections()
     for gi, (title, group) in enumerate([("Menu", main_pages), ("Admin", admin_pages)]):
         if not group:
@@ -2115,7 +2139,9 @@ def nav_menu(main_pages, admin_pages, hidden=()):
         for opts, idx, seg in parts:
             if not opts:
                 continue
-            pick = st.radio(title, opts, index=idx, key=f"nav_{gi}{seg}_{page}", format_func=PAGE_LABEL.get, label_visibility="collapsed")
+            nk = f"nav_{gi}{seg}_{page}"
+            pick = st.radio(title, opts, index=idx, key=nk, format_func=lambda x: PLAIN_LABEL.get(x, x), label_visibility="collapsed")
+            nav_icons(nk, opts)
             if pick is not None and pick != page and clicked is None:
                 clicked = pick
             if idx is not None:
@@ -2138,7 +2164,7 @@ def nav_menu(main_pages, admin_pages, hidden=()):
 def tab_teams(d, admin, role):
     teams = d["teams"]
     if teams.empty:
-        st.caption("No team data yet.")
+        empty_state("garage", "No team data yet.")
         return
     if not admin:
         teams = teams[teams.iloc[:, 0].astype(str).str.strip() == role]
@@ -2204,7 +2230,7 @@ def trend_data():
 
 def _trend_block(series, what, key):
     if not series:
-        st.info(f"No {what} results yet.")
+        empty_state("chart", f"No {what} results yet.")
         return
     days = TR.by_day(series)
     sm = TR.summary(series)
@@ -2244,7 +2270,7 @@ def _trend_block(series, what, key):
 def _trend_builds(d, vej, lad):
     df, cors = TR.build_vs_results(d["car"], d["ovr"], vej, lad)
     if df.empty:
-        st.info("No builds filled in yet.")
+        empty_state("garage", "No builds filled in yet.")
         return
     st.caption(f"{len(df)} drivers have a build in the sheet. Totals add Engine to ECU, like the sheet. Negative = more stats, better finishes.")
     st.dataframe(cors, hide_index=True, width="stretch", column_config={c2: st.column_config.NumberColumn(c2, format="%.2f") for c2 in ["Total stats", "Engine only"]})
@@ -2269,6 +2295,15 @@ def tab_trends(d, section=None):
     for tab, fn in zip(st.tabs(list(shows)), shows.values()):
         with tab:
             fn()
+
+
+def empty_state(kind, text):
+    role = st.session_state.get("role") or "admin"
+    acc = THEMES.get(role, THEMES["admin"])["accent"]
+    if not beta_on():
+        st.info(text)
+        return
+    st.markdown(f'<div style="text-align:center;padding:18px 0;opacity:.9">{ART.empty_svg(kind, acc)}<div style="margin-top:6px">{html_mod.escape(text)}</div></div>', unsafe_allow_html=True)
 
 
 def tab_ranked(d):
@@ -2648,7 +2683,7 @@ def main():
     if beta_on() and role != "admin":
         st.markdown(css(role), unsafe_allow_html=True)
         st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🧪 Closed beta</h1><p>This version is not open yet.</p></div></div><div class="flagbar"></div>', unsafe_allow_html=True)
-        st.info("This is the private test version. The normal PLL Assistant is still where you left it.")
+        empty_state("beta", "This is the private test version. The normal PLL Assistant is still where you left it.")
         if st.button("Log out"):
             forget()
             st.rerun()
