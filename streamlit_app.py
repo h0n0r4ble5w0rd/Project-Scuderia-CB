@@ -123,6 +123,9 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .sbar .sb{{flex:1;height:7px;border-radius:5px;background:rgba(127,127,127,.28);overflow:hidden}}
 .sbar .sb div{{height:100%;border-radius:5px;background:linear-gradient(90deg,{t['accent']}aa,{t['accent']})}}
 .stApp [data-testid="stSidebar"] h3,.stApp [data-testid="stSidebar"] .sidehead{{font:700 .78rem 'Rajdhani',sans-serif;letter-spacing:.14em;text-transform:uppercase;opacity:.7}}
+.stApp [data-testid="stSidebar"] .st-key-pill_profile button{{width:100%;justify-content:flex-start;background:{t['card']};border:1px solid {t['border']};border-radius:999px;padding:6px 14px;font-weight:700}}
+.stApp [data-testid="stSidebar"] .st-key-pill_profile button:hover{{border-color:{t['accent']}}}
+.stApp [data-testid="stSidebar"] .st-key-pill_logout button{{width:100%;border-radius:999px;padding:2px 14px;min-height:0;opacity:.85}}
 .stApp [data-testid="stSidebar"] [role="radiogroup"]{{gap:4px}}
 .stApp [data-testid="stSidebar"] [role="radiogroup"] label{{width:100%;padding:8px 12px;border-radius:10px;border:1px solid transparent;cursor:pointer}}
 .stApp [data-testid="stSidebar"] [role="radiogroup"] label>div:first-child{{display:none}}
@@ -2549,8 +2552,16 @@ def main():
     page = None
     with st.sidebar:
         _u = str(st.session_state.get("user") or role)
-        st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
-                    f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
+        if menu_layout:  # the logged-in pill opens your profile, and Log out sits right under it
+            st.markdown('<div class="sidehead">Logged in as</div>', unsafe_allow_html=True)
+            st.button(f"👤 {_u}" + (f"  ·  {role}" if st.session_state.get("user") else ""), key="pill_profile", width="stretch",
+                      help="Open your profile", on_click=lambda: st.session_state.update(page="Profile"))
+            if st.button("Log out", key="pill_logout", width="stretch"):
+                forget()
+                st.rerun()
+        else:
+            st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
+                        f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
         if menu_layout:
             main_pages = ["Home", "Profile", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else [])
             admin_pages = ["Synergy", "Accounts", "Trends"] + (["Assistant"] if ai_on() else []) if admin else []
@@ -2561,7 +2572,7 @@ def main():
         if st.button("Refresh data"):
             load.clear()
             st.rerun()
-        if st.button("Log out"):
+        if not menu_layout and st.button("Log out"):
             forget()
             st.rerun()
         ago = int((__import__("time").time() - d.get("loaded_at", __import__("time").time())) / 60)
