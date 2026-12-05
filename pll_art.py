@@ -30,6 +30,9 @@ ICONS = {
     "Vej": '<path d="M8.5 3 4 21M15.5 3 20 21"/><path d="M12 4v3M12 10.5v3M12 17v3"/>',
     "Ladder": '<path d="M7 3v18M17 3v18M7 7.5h10M7 12h10M7 16.5h10"/>',
     "Builds vs results": '<path d="M6 20.5V11M12 20.5V4M18 20.5v-6.5"/><path d="M3.5 20.5h17"/>',
+    "Maps": '<path d="M9 4 3 6.5v13L9 17l6 3 6-2.5v-13L15 7z"/><path d="M9 4v13M15 7v13"/>',
+    "Strategy": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 3v5.5M12 15.5V21M3 12h5.5M15.5 12H21"/>',
+    "Basic knowledge": '<path d="M4 5a2 2 0 0 1 2-2h13v15H6a2 2 0 0 0-2 2z"/><path d="M4 20a2 2 0 0 0 2 1h13v-3"/><path d="M9 7.5h6"/>',
     "Stats": '<path d="M5 20V10M12 20V4M19 20v-8"/>',
 }
 

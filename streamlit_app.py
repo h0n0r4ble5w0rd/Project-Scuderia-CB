@@ -17,6 +17,7 @@ import pll_accounts as AC
 import pll_session as SS
 import pll_trends as TR
 import pll_art as ART
+import pll_ranked as RK
 if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
@@ -201,6 +202,19 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
   padding:12px 8px 10px;box-shadow:0 6px 18px rgba(0,0,0,.28)}}
 .pstep.p1{{padding-top:22px;border-color:#E8B923;box-shadow:0 6px 22px #E8B92344}}
 .pstep.p2{{border-color:#B8C0CC}}.pstep.p3{{border-color:#C9804B}}
+.mapgrid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px;margin:8px 0 14px}}
+.mcard{{background:linear-gradient(135deg,color-mix(in srgb,var(--pc) 16%,{t['card']}),{t['card']} 60%);border:1px solid {t['border']};border-left:6px solid var(--pc);border-radius:14px;padding:12px 14px}}
+.mhead{{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}}
+.mhead b{{font:700 1.2rem 'Rajdhani',sans-serif;letter-spacing:.03em}}
+.rchip{{display:inline-block;font-size:.7rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:2px 10px;border-radius:999px;background:var(--pc);color:#fff}}
+.rlegend{{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 6px}}.rlegend small{{opacity:.7;margin-right:4px}}
+.mcols{{display:grid;grid-template-columns:1fr 1fr;gap:6px 16px}}.mcols small,.tlabel{{display:block;font-size:.68rem;text-transform:uppercase;letter-spacing:.1em;opacity:.65;margin-bottom:3px}}
+.rb{{display:flex;align-items:center;gap:6px;font-size:.76rem;margin:2px 0}}.rb span{{width:50px;opacity:.85}}.rb b{{width:20px;text-align:right}}
+.rbt{{flex:1;height:6px;border-radius:4px;background:rgba(127,127,127,.28);overflow:hidden}}.rbt div{{height:100%;border-radius:4px}}
+.rfoot{{margin-top:8px;font-size:.8rem;opacity:.9}}
+.rnote{{margin-top:8px;font-size:.8rem}}.rnote summary{{cursor:pointer;opacity:.8}}.rnote p{{margin:6px 0 0;opacity:.9;line-height:1.45}}
+.tlabel{{margin-top:6px}}.tgrid{{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}}
+.tc{{background:rgba(127,127,127,.14);border-radius:8px;padding:5px 7px;min-width:0}}.tc small{{display:block;font-size:.64rem;opacity:.65}}.tc b{{font-size:.8rem;word-break:break-word}}.tc.empty b{{opacity:.4;font-weight:500}}
 .pstep .pm{{font-size:1.7rem;display:flex;justify-content:center;min-height:52px;align-items:center}}
 .dbadge{{display:inline-flex;vertical-align:middle;margin-left:2px}}
 .pstep .pn2{{font:700 1.25rem 'Rajdhani',sans-serif;letter-spacing:.03em}}
@@ -2099,7 +2113,7 @@ def nav_icons(key, names):
 
 
 SUBS = {"Home": ["Standings", "Teams"], "Build": ["Car Planner", "Driver Skills", "Loadout", "Stash"], "Profile": ["Overview", "Race data", "Account"],
-        "Knowledge": ["Cards", "Combos", "Prices"], "Trends": ["Vej", "Ladder", "Builds vs results"]}
+        "Knowledge": ["Cards", "Combos", "Prices"], "Ranked": ["Maps", "Strategy", "Basic knowledge"], "Trends": ["Vej", "Ladder", "Builds vs results"]}
 SUB_ICON = {"Standings": "🏆", "Teams": "👥", "Overview": "📊", "Car Planner": "🔧", "Driver Skills": "🧠", "Loadout": "🎯", "Stash": "📦", "Race data": "🔄", "Account": "⚙️",
             "Cards": "🃏", "Combos": "🔗", "Prices": "💰", "Vej": "🛣️", "Ladder": "🪜", "Builds vs results": "🔧"}
 
@@ -2221,7 +2235,7 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
     elif page == "Knowledge":
         tab_knowledge(d, role, mine_drivers, section=sub)
     elif page == "Ranked":
-        tab_ranked(d)
+        tab_ranked(d, section=sub)
     elif page == "Synergy" and admin:
         st.dataframe(d["syn"], hide_index=True, width="stretch")
     elif page == "Accounts" and admin:
@@ -2320,14 +2334,89 @@ def empty_state(kind, text):
     st.markdown(f'<div style="text-align:center;padding:18px 0;opacity:.9">{ART.empty_svg(kind, acc)}<div style="margin-top:6px">{html_mod.escape(text)}</div></div>', unsafe_allow_html=True)
 
 
-def tab_ranked(d):
-    q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search")
+@st.cache_data(ttl=300, show_spinner=False)
+def ranked_notes():
+    """Optional 'Ranked Basics' tab (Topic, Text) for team notes under each basic-knowledge block. Missing tab = no notes."""
+    try:
+        return RK.notes_by_topic(client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Ranked Basics").get_all_values())
+    except Exception:
+        return {}
+
+
+def _ranked_maps(d):
     rk = d["ranked"]
-    if q.strip():
-        rk = rk[rk["Map"].astype(str).str.contains(q.strip(), case=False, regex=False)]
-    st.dataframe(rk, hide_index=True, width="stretch")
-    if rk.empty:
-        st.caption("No maps match.")
+    c1, c2 = st.columns([2, 3])
+    q = c1.text_input("Search maps", placeholder="Type a map name", key="rk_search")
+    pr = c2.radio("Priority", ["All"] + list(RK.PRIO_COLORS), horizontal=True, key="rk_prio")
+    st.markdown(RK.legend_html(), unsafe_allow_html=True)
+    rk = RK.filter_maps(rk, q, pr)
+    html = RK.map_cards_html(rk)
+    if html:
+        st.markdown(html, unsafe_allow_html=True)
+    else:
+        empty_state("garage", "No maps match." if len(d["ranked"]) else "No ranked maps logged yet.")
+
+
+def _ranked_strategy(d):
+    rk = d["ranked"]
+    st.caption("Tire and fuel plans tested per map, for each run length. A plan reads as the team logged it.")
+    q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search_s")
+    html = RK.strategy_html(RK.filter_maps(rk, q))
+    if html:
+        st.markdown(html, unsafe_allow_html=True)
+    else:
+        empty_state("garage", "No maps match." if len(rk) else "No ranked maps logged yet.")
+
+
+def _ranked_basics(d):
+    notes = ranked_notes()
+
+    def team_notes(topic):
+        for t in notes.get(topic, []):
+            st.markdown(f"> {t}")
+    st.markdown("### 🛞 Tire duration")
+    st.caption("What has been tested for each run length. The word in brackets is the approach logged with the plan (for example Balanced, Conserve, Push).")
+    st.dataframe(RK.tire_summary(d["ranked"]), hide_index=True, width="stretch")
+    team_notes("tire duration")
+    st.markdown("### ⚙️ Systems")
+    st.caption("The car parts grouped by the area they feed. A map's priority colour tells you which area it leans on: red Engine, green Handling, blue Aero, amber Reliability.")
+    st.dataframe(RK.systems_table(L.PART_CAT, L.CATEGORY), hide_index=True, width="stretch")
+    team_notes("systems")
+    st.markdown("### ⚡ Nitro usage")
+    st.caption("Nitro Power and Nitro Charge belong to Engine. Nitro Charge is a count, not a percentage. Cards that give them:")
+    nc = RK.nitro_cards(d.get("skills"), d.get("sponsors"))
+    if nc.empty:
+        st.caption("No cards with a Nitro effect are logged yet.")
+    else:
+        st.dataframe(nc, hide_index=True, width="stretch")
+    team_notes("nitro usage")
+    known = {"tire duration", "systems", "nitro usage"}
+    more = {k: v for k, v in notes.items() if k not in known}
+    if more:
+        st.markdown("### 📝 More notes")
+        for k, v in more.items():
+            st.markdown(f"**{k.title()}**")
+            for t in v:
+                st.markdown(f"> {t}")
+    if not notes and is_admin():
+        st.caption("Team notes: add a tab named Ranked Basics to PLLStats with two columns, Topic and Text. Topics Tire duration, Systems and Nitro usage show under their blocks. Any other topic shows under More notes.")
+
+
+def tab_ranked(d, section=None):
+    if section == "Maps":
+        _ranked_maps(d)
+    elif section == "Strategy":
+        _ranked_strategy(d)
+    elif section == "Basic knowledge":
+        _ranked_basics(d)
+    else:  # the old tab layout
+        q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search")
+        rk = d["ranked"]
+        if q.strip():
+            rk = rk[rk["Map"].astype(str).str.contains(q.strip(), case=False, regex=False)]
+        st.dataframe(rk, hide_index=True, width="stretch")
+        if rk.empty:
+            st.caption("No maps match.")
 
 
 def tab_standings(d, pairs, admin, role):

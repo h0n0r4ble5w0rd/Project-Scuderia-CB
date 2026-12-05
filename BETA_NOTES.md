@@ -9,6 +9,9 @@ The beta is the `beta` branch of this repo. The live app keeps running from `mai
   - Home: Standings, Teams (admins see every team, a team login sees its own).
   - Build: Car Planner, Driver Skills, Loadout, Stash. A claimed driver is view-only for team logins.
   - Knowledge: Cards, Combos, Prices. Trends: Vej, Ladder, Builds vs results.
+  - Ranked: Maps (opens first: a card per map coloured by priority, red Engine, green Handling, blue Aero, amber Reliability, with the car split, the driver stats used, pit plan and notes; search and a priority filter), Strategy (tire and fuel plans per map for 4, 6, 8 and 10 laps) and Basic knowledge (tire duration, systems, nitro usage, built from the sheet).
+  - Optional: a PLLStats tab named `Ranked Basics` (Topic, Text) adds team notes under Tire duration, Systems and Nitro usage. Any other topic shows under More notes. No tab, no notes.
+  - A current/next ranked round is not built: the game site's Ranked page shows nothing public to read.
 - **👤 My profile** is not in the menu. Tap the avatar card at the top: it drops down with My profile (Overview, Race data), Account settings (change password, link another game account; personal accounts only) and Log out. The admin panel is still Admin, Accounts.
 - **👁 View as (admins, beta only):** a selector under the pill shows the app as the Edge, BMW, Carbon or Ferrari team login (their theme, their drivers, claimed drivers view-only). Anything saved while viewing is saved for real. Pick Admin to go back. A team login can never switch.
 - A toggle at the bottom of the menu switches back to the old tabs.
