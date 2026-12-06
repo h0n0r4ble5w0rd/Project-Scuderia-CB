@@ -19,6 +19,8 @@ import pll_trends as TR
 import pll_art as ART
 import pll_ranked as RK
 import pll_link as PLK
+import pll_garage as PLG
+import pll_sync as PSY
 if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
@@ -1756,7 +1758,7 @@ def save_handles(d, changes):
     load.clear()
 
 
-def scan_profiles(d, drivers, write):
+def scan_profiles(d, drivers, write, profs=None):
     """Read each driver's profile and fill empty cells on the Daily, Vej and Ladder tabs. Returns one result dict per driver."""
     if write:
         for x in drivers:
@@ -1777,7 +1779,7 @@ def scan_profiles(d, drivers, write):
         try:
             if i:
                 time.sleep(0.4)
-            prof = site_profile(h)
+            prof = (profs or {}).get(drv) or site_profile(h)
         except Exception as e:
             res["Status"] = "Could not read the profile" + (f": {e}" if is_admin() else "")
             out.append(res)
@@ -2228,7 +2230,8 @@ def _open_profile(sub="Overview"):
 
 # ---------------------------------------------------------------- direct link to the game account (beta, admins)
 LINK_HEADER = ["Owner", "Sealed session", "Linked", "Last sync", "Status"]
-INV_HEADER = ["Time", "Owner", "Coins", "Pit Bucks"]
+INV_HEADER = ["Time", "Owner", "Coins", "Pit Bucks", "Level", "Ladder rank", "League tier", "Season rank", "Ballast %", "Engine", "Handling", "Aero", "Reliability", "Nitro", "Cards"]
+CARD_HEADER = ["Owner", "Type", "Name", "Rarity", "Copies", "Uses left", "Uses total", "Equipped", "Updated"]
 
 
 def link_key():
@@ -2296,18 +2299,112 @@ def link_mark(owner, status):
         ws.update(range_name=f"D{hit[0]}:E{hit[0]}", values=[[dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), status]], value_input_option="RAW")
 
 
-def inv_log(owner, hud):
+def _tab(name, header, rows=2000):
     import gspread
     sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
     try:
-        ws = sh.worksheet("PLL Inventory")
+        ws = sh.worksheet(name)
     except gspread.exceptions.WorksheetNotFound:
-        ws = sh.add_worksheet("PLL Inventory", rows=2000, cols=len(INV_HEADER))
-        ws.append_row(INV_HEADER)
-    ws.append_row([dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), owner, hud.get("coins"), hud.get("pit_bucks")], value_input_option="RAW")
+        ws = sh.add_worksheet(name, rows=rows, cols=len(header))
+        ws.append_row(header)
+        return ws
+    if ws.col_count < len(header):
+        ws.add_cols(len(header) - ws.col_count)
+    if (ws.get_values("A1:A1") or [[""]])[0][0] == header[0]:
+        ws.update(range_name="A1", values=[header])
+    return ws
 
 
-def pll_link_panel():
+def inv_log(owner, g, inv):
+    """One row per sync on the PLL Inventory tab, and the latest card list per owner on the PLL Cards tab."""
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+    car, lad, ss, bal = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}, g.get("ballast") or {}
+    _tab("PLL Inventory", INV_HEADER).append_row([now, owner, g.get("coins"), g.get("pit_bucks"), (g.get("driver") or {}).get("level"), lad.get("rank"), lad.get("tier"), ss.get("rank"),
+                                                  bal.get("pct"), car.get("engine"), car.get("handling"), car.get("aero"), car.get("reliability"), car.get("nitro"),
+                                                  sum(c["Copies"] for c in (inv or {}).get("cards", []))], value_input_option="RAW")
+    if inv:
+        ws = _tab("PLL Cards", CARD_HEADER, rows=3000)
+        keep = [r for r in ws.get_values("A2:I3000") if r and r[0] != owner]
+        new = [[owner, c["Type"], c["Name"], c["Rarity"], c["Copies"], c["Uses left"], c["Uses total"], c["Equipped"], now] for c in inv["cards"]]
+        ws.batch_clear(["A2:I3000"])
+        if keep + new:
+            ws.update(range_name="A2", values=keep + new, value_input_option="RAW")
+
+
+def _pll_results(g, inv, d):
+    """What the last sync found, with buttons that copy it onto the sheet. Nothing is written until a button is pressed."""
+    car, lad, ss = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}
+    m = st.columns(4)
+    m[0].metric("Coins", f"{g['coins']:,}")
+    m[1].metric("Pit Bucks", g["pit_bucks"])
+    m[2].metric("Ladder", f"P{lad['rank']} of {lad['of']}" if lad.get("rank") else "-", f"tier {lad['tier']}" if lad.get("tier") is not None else None, delta_color="off")
+    m[3].metric("Daily season", f"P{ss['rank']} of {ss['of']}" if ss.get("rank") else "-", delta_color="off")
+    drv = PSY.driver_for_handle(d["handles"], g.get("handle")) if d else None
+    if not drv:
+        st.info(f"No driver on the sheet has the handle {g.get('handle') or '(unknown)'} saved yet. Save it under Build, Race data (Save handles), then sync again to copy anything over.")
+    else:
+        st.caption(f"Matches driver **{drv}** on the sheet.")
+    t_car, t_drv, t_cards, t_res = st.tabs(["Car", "Driver", "Cards", "Results"])
+    with t_car:
+        st.caption(f"Car model {car.get('model') or '-'}. Nitro {car.get('nitro')} of {car.get('nitro_cap')}.")
+        if drv:
+            rows, write = PSY.car_diff(car_levels(d, drv) or {}, g.get("parts", {}), car_parts(d))
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            if write and st.button(f"Update {len(write)} part level(s) for {drv}", key="plk_ap_car"):
+                try:
+                    write_car(drv, write)
+                    st.success("Car tab updated.")
+                except Exception as e:
+                    save_error(e)
+        else:
+            st.dataframe(pd.DataFrame([{"Part": k, "Game": v} for k, v in g.get("parts", {}).items()]), hide_index=True, width="stretch")
+        if g.get("combos"):
+            st.caption("Combos in the game: " + ", ".join(f"{c['name']} {c['pct']}%" for c in g["combos"]))
+    with t_drv:
+        gd = g.get("driver") or {}
+        if drv and gd:
+            sst, slv = driver_stats(d, drv)
+            rows, stats, lv, changed = PSY.driver_diff(sst, slv, gd)
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            if changed and st.button(f"Update {drv}'s stats and level", key="plk_ap_drv"):
+                try:
+                    write_driver(drv, stats, lv)
+                    st.success("Driver tab updated.")
+                except Exception as e:
+                    save_error(e)
+        else:
+            st.write(gd.get("stats") or "No driver data.")
+    with t_cards:
+        if not inv:
+            st.caption("The card page did not read. Try again, or check it still opens in the game.")
+        else:
+            st.caption(f"{sum(c['Copies'] for c in inv['cards'])} cards, {len(inv['chests'])} chest(s) waiting, slots: skill {inv['slots'].get('skill')}, sponsor {inv['slots'].get('sponsor')}.")
+            if drv:
+                held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, drv)}
+                entries, rows = PSY.stash_plan(held, inv["cards"])
+                if rows:
+                    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+                    if st.button(f"Update {drv}'s stash ({len(entries)} change(s))", key="plk_ap_cards"):
+                        try:
+                            save_stash(team_of(d, drv), drv, entries)
+                            st.success("Stash updated.")
+                        except Exception as e:
+                            save_error(e)
+                else:
+                    st.success("The stash already matches the game.")
+            st.dataframe(pd.DataFrame(inv["cards"]), hide_index=True, width="stretch")
+    with t_res:
+        races = g.get("races", [])
+        st.dataframe(pd.DataFrame([{"Race": r["race"], "Date": str(r["date"]), "Finish": r["finish"]} for r in races]), hide_index=True, width="stretch")
+        if drv and st.button("Fill Daily, Vej and Ladder from this", key="plk_ap_res"):
+            try:
+                res = scan_profiles(d, [drv], write=True, profs={drv: PLG.to_profile(g)})
+                st.success(f"{res[0]['Filled']} cell(s) written. " + (" ".join(res[0]["Notes"][:3]) if res[0]["Notes"] else ""))
+            except Exception as e:
+                save_error(e)
+
+
+def pll_link_panel(d=None):
     """Connect the game account with the game's own email code. Only the sealed session is kept; never the email or the code."""
     owner = link_owner()
     with st.expander(lbl("🔗", "Connect my PLL account (beta)"), expanded=True):
@@ -2327,16 +2424,24 @@ def pll_link_panel():
                 if code == 401:
                     link_mark(owner, "expired")
                     st.warning("The game ended that session. Connect again below.")
-                elif hud:
-                    inv_log(owner, hud)
-                    link_mark(owner, "connected")
-                    st.metric("Coins", f"{hud['coins']:,}" if isinstance(hud.get("coins"), int) else str(hud.get("coins")))
-                    st.metric("Pit Bucks", str(hud.get("pit_bucks")))
+                    return
+                g, inv = PLK.get_garage(saved), PLK.get_inventory(saved)
+                if not g:
+                    st.warning("The game answered, but the garage page did not look the way I expect. It may have changed.")
                 else:
-                    st.warning("The game did not answer. Try again in a minute.")
+                    st.session_state["plk_last"] = {"g": g, "inv": inv, "owner": owner}
+                    try:
+                        inv_log(owner, g, inv)
+                        link_mark(owner, "connected")
+                    except Exception as e:
+                        save_error(e)
             if c2.button("Disconnect and delete", key="plk_off"):
                 link_delete(owner)
+                st.session_state.pop("plk_last", None)
                 st.rerun()
+            last = st.session_state.get("plk_last")
+            if last and last.get("owner") == owner:
+                _pll_results(last["g"], last["inv"], d)
             return
         st.caption("The game emails you a 6-digit code. The app swaps it for a session and keeps that sealed. The email and the code are not stored. "
                    "Only connect an account that is yours.")
@@ -2374,10 +2479,10 @@ def pll_link_panel():
                 st.rerun()
 
 
-def account_panel():
+def account_panel(d=None):
     """Account settings for personal logins: password and extra game accounts. Team and admin logins are shared, so nothing to change here."""
     if beta_on() and is_admin():
-        pll_link_panel()
+        pll_link_panel(d)
     user = st.session_state.get("user")
     if not user:
         st.info("This is a shared team login, so there are no personal settings here. Make your own login from the login page (Claim your profile) to get a password and game accounts of your own."
@@ -2401,7 +2506,7 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
         tab_profile(d, mine_drivers, pairs, section=sub)
     elif page == "Profile":
         if sub == "Account":
-            account_panel()
+            account_panel(d)
         else:
             tab_profile(d, mine_drivers, pairs, section=sub)
     elif page == "Knowledge":

@@ -169,3 +169,17 @@ def get_page(path, cookies, base=None):
         return 0, ""
     st, _, body, _ = _request(path, cookies=cookies, base=base)
     return st, body
+
+
+def get_garage(cookies, base=None):
+    """The player's own garage, parsed (see pll_garage), or None when the session has ended or the page changed."""
+    import pll_garage
+    st, html = get_page("/garage", cookies, base)
+    return pll_garage.parse_garage(html) if st == 200 else None
+
+
+def get_inventory(cookies, base=None):
+    """The player's own card inventory, parsed, or None."""
+    import pll_garage
+    st, html = get_page("/inventory", cookies, base)
+    return pll_garage.parse_inventory(html) if st == 200 else None
