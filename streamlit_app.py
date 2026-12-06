@@ -35,6 +35,17 @@ NUM_CFG = {
     "Spread": st.column_config.NumberColumn("Spread", format="%.2f"),
     "Coins": st.column_config.NumberColumn("Coins", format="%d"),
 }
+NUM_FMT = {"Composite": "{:.2f}", "Avg composite": "{:.2f}", "Daily AVG": "{:.1f}", "Ballast": "{:.2f}", "Daily Skill": "{:.1f}", "Ladder Skill": "{:.2f}", "Vej": "{:.1f}",
+           "Spread": "{:.2f}", "Median composite": "{:.2f}", "Median Daily average": "{:.1f}", "Best Daily average": "{:.1f}", "Tier gap": "{:.0f}"}
+
+
+def show_table(df, **kw):
+    """One look for every standings table: the same decimals for the same column everywhere, and a dash instead of 'None' where there is no value yet."""
+    df = df.copy()
+    fm = {c: f for c, f in NUM_FMT.items() if c in df.columns}
+    for c in fm:
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+    st.dataframe(df.style.format(na_rep="–").format(fm, na_rep="–"), hide_index=True, width="stretch", **kw)
 THEMES = {
     "Edge": dict(bg="#0B2E22", text="#F2F4F8", hero_bg="#1E8E3E", hero_text="#FFFFFF", card="#12402F", border="#1E6B4A", accent="#2ECC71"),
     "BMW": dict(bg="#0A3A7A", text="#FFFFFF", hero_bg="#D4AF37", hero_text="#1A1A1A", card="#0F4A9A", border="#2F66B3", accent="#D4AF37"),
@@ -1045,6 +1056,9 @@ def team_ranking(teams):
     num = lambda c: pd.to_numeric(t[c], errors="coerce") if c in t else pd.Series([float("nan")] * len(t), index=t.index)
     t["_m"], t["_d"] = num("Median composite"), num("Median Daily average")
     t = t[t["Team"].astype(str).str.strip() != ""].sort_values(["_m", "_d"], na_position="last", kind="stable").drop(columns=["_m", "_d"]).reset_index(drop=True)
+    for c in ("Median composite", "Median Daily average", "Best Daily average"):
+        if c in t:
+            t[c] = pd.to_numeric(t[c], errors="coerce")
     medal = {1: "🥇", 2: "🥈", 3: "🥉"}
     t.insert(0, "#", [medal.get(i, str(i)) for i in range(1, len(t) + 1)])
     return t
@@ -2115,29 +2129,31 @@ def tab_standings(d, pairs, admin, role):
         ovr["Driver"] = ovr["Driver"].map(lambda n: f"{n} ⭐" if n in own else n)
     st.caption("Lower is better. Pair rank orders the CURRENT pairs by their average composite (a pair waiting on a first result is listed last)." + (" ⭐ marks your drivers." if own else ""))
     if admin:
-        st.dataframe(by_rank(ovr), hide_index=True, width="stretch", column_config=NUM_CFG)
-        st.bar_chart(ovr.set_index("Driver")["Composite"].sort_values().head(15), color="#E10600")
+        show_table(by_rank(ovr))
+        top = ovr.dropna(subset=["Composite"]).nsmallest(15, "Composite")[["Driver", "Composite"]]
+        try:
+            st.bar_chart(top, x="Driver", y="Composite", sort="Composite", color="#E10600")  # best (lowest) first, not alphabetical
+        except TypeError:
+            st.bar_chart(top.set_index("Driver")["Composite"], color="#E10600")
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]
     else:
         st.markdown(f"**{role}**")
-        st.dataframe(by_rank(ovr[ovr["Team"] == role])[["#", "Driver", "Composite", "Daily AVG", "Partner", "Pair rank"]],
-                     hide_index=True, width="stretch", column_config=NUM_CFG)
+        show_table(by_rank(ovr[ovr["Team"] == role])[["#", "Driver", "Composite", "Daily AVG", "Partner", "Pair rank"]])
         st.markdown("**League**")
-        st.dataframe(by_rank(ovr)[["#", "Driver", "Team", "Composite", "Partner", "Pair rank"]], hide_index=True, width="stretch", column_config=NUM_CFG)
+        show_table(by_rank(ovr)[["#", "Driver", "Team", "Composite", "Partner", "Pair rank"]])
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Known synergy"]
     st.markdown("**Team ranking**")
     tr = team_ranking(d["teams"])
     if tr is None or tr.empty:
         st.caption("No team data yet.")
     else:
-        st.dataframe(tr[[c for c in ["#", "Team", "Median composite", "Best driver (Daily)", "Best Daily average", "Median Daily average", "Drivers in composite top 10", "Drivers with a Daily average"] if c in tr]],
-                     hide_index=True, width="stretch")
+        show_table(tr[[c for c in ["#", "Team", "Median composite", "Best driver (Daily)", "Best Daily average", "Median Daily average", "Drivers in composite top 10", "Drivers with a Daily average"] if c in tr]])
         st.caption("Teams are ordered by their median composite, best first. Lower is better.")
     st.markdown("**Pair ranking**")
     if pairs.empty:
         st.caption("No pairs yet.")
     else:
-        st.dataframe(pairs[cols], hide_index=True, width="stretch", column_config=NUM_CFG)
+        show_table(pairs[cols])
 
 
 def tab_knowledge(d, role, mine_drivers):
@@ -2515,7 +2531,7 @@ def main():
         tab_standings(d, pairs, admin, role)
     if admin:
         with tabs["Teams"]:
-            st.dataframe(team_ranking(d["teams"]), hide_index=True, width="stretch")
+            show_table(team_ranking(d["teams"]))
         with tabs["Synergy"]:
             st.dataframe(d["syn"], hide_index=True, width="stretch")
         with tabs["Accounts"]:
