@@ -100,11 +100,13 @@ def garage_from_text(s):
         if v is not None:
             parts[name] = v
     dev = obj_after(s, '"dev":') or {}
+    out["dev"] = {}
     for t in dev.get("trees") or []:
         stat = t.get("stat")
         lvl = _int(t.get("statLevel"), 0, 40)  # already the level the game shows (up to statMaxDev); devSpent is points invested, not extra levels
         if stat in MAIN_PART and lvl is not None:
             parts[MAIN_PART[stat]] = min(lvl, _int(t.get("statMaxDev"), 0, 40) or 40)
+            out["dev"][MAIN_PART[stat]] = {"level": parts[MAIN_PART[stat]], "spent": _int(t.get("devSpent"), 0, 1000) or 0}
         for b in t.get("branches") or []:
             lab, lv = _txt(b.get("label"), 40), _int(b.get("level"), 0, 40)
             if lab and lv is not None:

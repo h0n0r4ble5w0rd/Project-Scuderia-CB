@@ -1,8 +1,12 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "2.1-beta.6"
+BETA_VERSION = "2.1-beta.7"
 
 BETA_PATCHES = [
+    dict(v="2.1-beta.7", tag="BETA", date="Dec 5", series="Beta", title="Dev points check",
+         new=[
+             "**Dev points check** on Sync: each Main part above level 10 is checked against the dev points invested in it, using the Point Cost table on the Car tab (level 13 takes 4, level 15 takes 9). It says OK, or which level the points add up to when they don't match.",
+         ]),
     dict(v="2.1-beta.6", tag="BETA", date="Dec 5", series="Beta", title="Queue card and phone layout",
          new=[
              "**Currently queued** card in the round banner: how many drivers are waiting for the next ranked round, and how many are racing now.",

@@ -113,6 +113,20 @@ def dev_points(costs, cur: int, tgt: int) -> float:
     return sum(costs["dev_points"].get(l, 0.0) for l in range(max(int(cur), 10) + 1, int(tgt) + 1))
 
 
+def dev_check(costs, level, spent):
+    """Checks a Main part's game level against the dev points invested in it, using the sheet's Point Cost table (levels 11 and up).
+    -> {'level', 'spent', 'expected' (points the sheet says that level takes), 'implied' (the level those points add up to exactly, or None), 'ok'}"""
+    level, spent = int(level), float(spent or 0)
+    expected = dev_points(costs, 10, level) if level > 10 else 0.0
+    implied, run, lv = (10 if spent == 0 else None), 0.0, 10
+    while run < spent and lv < 40:
+        lv += 1
+        run += costs["dev_points"].get(lv, 0.0)
+        if run == spent:
+            implied = lv
+    return {"level": level, "spent": spent, "expected": expected, "implied": implied, "ok": expected == spent}
+
+
 def dev_sequence(costs, n=80):
     """The sheet's Dev columns (10 levels each, six columns) form ONE price list of 60 prices, one per dev point:
     5000, 5400, ... 28600. Dev points are shared across the whole car, so the nth point ever spent costs the nth price."""

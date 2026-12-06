@@ -2824,6 +2824,19 @@ def _pll_results(g, inv, d, rounds=None):
                     save_error(e)
         else:
             st.dataframe(pd.DataFrame([{"Part": k, "Game": v} for k, v in g.get("parts", {}).items()]), hide_index=True, width="stretch")
+        dev_rows = []
+        for part, v in (g.get("dev") or {}).items():
+            if v["level"] > 10 or v["spent"]:
+                c = L.dev_check(d["costs"], v["level"], v["spent"])
+                note = "OK" if c["ok"] else (f"Points add up to level {c['implied']}" if c["implied"] else "Points don't match the sheet's table")
+                dev_rows.append({"Part": part, "Game level": c["level"], "Dev points invested": c["spent"], "Sheet says it takes": c["expected"], "Check": note})
+        if dev_rows:
+            st.markdown("**Dev points check**")
+            st.dataframe(pd.DataFrame(dev_rows), hide_index=True, width="stretch", column_config={
+                "Dev points invested": st.column_config.NumberColumn(format="%d"), "Sheet says it takes": st.column_config.NumberColumn(format="%d")})
+            bad = [r["Part"] for r in dev_rows if r["Check"] != "OK"]
+            st.caption("Each level above 10 costs the dev points on the Car tab's Point Cost table (for example level 13 takes 4, level 15 takes 9). "
+                       + (f"{', '.join(bad)} do not match, so check the game or the table. The level written is the one the game shows." if bad else "All match."))
         if g.get("combos"):
             st.caption("Combos in the game: " + ", ".join(f"{c['name']} {c['pct']}%" for c in g["combos"]))
     with t_drv:
