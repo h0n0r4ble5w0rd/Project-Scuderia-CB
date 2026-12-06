@@ -3018,8 +3018,8 @@ def rounds_banner(role):
     components.html(PR.banner_html(sched, PR.next_daily_ms(now, hm) if hm else None, now, THEMES.get(role, THEMES["admin"])["accent"], why), height=118)
 
 
-def wallet_chip():
-    """Coins and Pit Bucks chips for the top of the page (beta, linked admins): one pair per linked game account, fresh from the last sync, else from the last logged one."""
+def wallet_card():
+    """Coins and Pit Bucks for the side menu (beta, linked admins): one row per linked game account, fresh from the last sync, else from the last logged one."""
     if not (beta_on() and is_admin() and len(link_key()) >= 24):
         return ""
     owner = link_owner()
@@ -3033,15 +3033,15 @@ def wallet_chip():
     if not w:
         return ""
     slots = sorted(w, key=lambda x: int(x.split("#")[1]) if "#" in x else 1)
-    dot = lambda c: f'<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:{c};margin-right:5px"></span>'
-    out = ""
+    dot = lambda c: f'<i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:{c};margin-right:5px"></i>'
+    rows = ""
     for slot in slots:
         coins, pb, when = w[slot]
-        tag = (f'<b style="opacity:.75;margin-right:6px">Acct {slot.split("#")[1] if "#" in slot else 1}</b>' if len(slots) > 1 else "")
-        tip = html_mod.escape(f"Last synced {when}")
-        out += (f'<span class="hchip" title="{tip}">{tag}{dot("#F5C542")}{coins:,} coins</span>'
-                f'<span class="hchip" title="{tip}">{dot("#5AA9FF")}{pb:,} PB</span>')
-    return out
+        tag = f'<small style="opacity:.7;display:block;margin-top:4px">Account {slot.split("#")[1] if "#" in slot else 1}</small>' if len(slots) > 1 else ""
+        rows += (f'<div title="{html_mod.escape("Last synced " + str(when))}">{tag}<div style="display:flex;gap:12px;font-weight:700;font-size:.85rem">'
+                 f'<span>{dot("#F5C542")}{coins:,}</span><span>{dot("#5AA9FF")}{pb:,}</span></div></div>')
+    return ('<div style="border:1px solid rgba(128,128,128,.3);border-radius:12px;padding:8px 12px;margin:4px 0 8px">'
+            '<small style="opacity:.7">Coins &nbsp;·&nbsp; Pit Bucks</small>' + rows + '</div>')
 
 
 def _link_one(d, owner):
@@ -3628,7 +3628,7 @@ def tab_combos(d, role, mine_drivers):
     else:
         t = THEMES.get(role, THEMES["admin"])
         car_all = [{"n": p, "c": L.PART_CAT.get(p, "P"), "top": 20 if L.part_group(p) == "Main" else 10} for p in car] if beta_on() else None
-        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all), height=(330 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
+        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all), height=(370 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
         st.caption("Pin ring = the area a part improves. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
                    "Which category a combo improves comes from the Settings tab.")
     comp = {r["Driver"]: float(r["Composite"]) for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}
@@ -3987,6 +3987,9 @@ def _main(pov=None):
         else:
             st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
                         f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
+        _wc = wallet_card()
+        if _wc:
+            st.markdown(_wc, unsafe_allow_html=True)
         if beta_on() and (pov or st.session_state.get("role") == "admin"):
             st.selectbox(lbl("👁", "View as"), ["Admin"] + TEAMS, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
         if menu_layout:
@@ -4021,7 +4024,7 @@ def _main(pov=None):
 
     st.markdown(css(role), unsafe_allow_html=True)
     who = st.session_state.get("user")
-    chips = ('<span class="hchip">🧪 BETA</span>' if beta_on() else "") + f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "") + wallet_chip()
+    chips = ('<span class="hchip">🧪 BETA</span>' if beta_on() else "") + f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
     st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><div class="htag">Pit Lane Legends</div><h1>PLL Assistant</h1>'
                 f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>'
                 '<div class="flagbar"></div>', unsafe_allow_html=True)

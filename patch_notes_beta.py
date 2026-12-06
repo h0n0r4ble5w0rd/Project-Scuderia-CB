@@ -1,8 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "2.1-beta.10"
+BETA_VERSION = "2.1-beta.11"
 
 BETA_PATCHES = [
+    dict(v="2.1-beta.11", tag="BETA", date="Dec 6", series="Beta", title="Game-style car, wallet in the menu",
+         added=[
+             "**New car on the Combos page:** a top-down car in the game's white and blue look, with the four tyre slots, front and rear wings. Parts sit on it as level pins: handling and anti-roll at the rear tyres, brake discs at the front, engine parts in the engine cover.",
+         ],
+         fixed=[
+             "**Coins and Pit Bucks moved out of the header pill** into the side menu, right under your account card, one row per linked account.",
+         ]),
     dict(v="2.1-beta.10", tag="BETA", date="Dec 6", series="Beta", title="Combo map is back, coins per account",
          added=[
              "**Combo map, redone:** parts on the left, combos on the right, and no lines until you pick something. Pick a combo to see a line from each part it needs (the weakest one is dotted red), or pick a part to see the combos it feeds. Everything else fades.",

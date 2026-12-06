@@ -1,45 +1,47 @@
-"""An original formula-style race car, drawn side-on as SVG, and where each part's pin sits on it.
-The drawing is plain (no glow); combo_visual adds one numbered pin per part at PIN_POS. Names match the sheet's car parts.
-Nothing here copies a real team or manufacturer."""
+"""An original top-down formula car, drawn as SVG in the look of the game's garage screen (white and blue livery, four grey tyre slots,
+front and rear wings), and where each part's pin sits on it. combo_visual adds one numbered pin per part at PIN_POS. Names match the sheet's car parts.
+Nothing here copies a real team or manufacturer. The car faces right."""
 
 CAR_SVG = r"""
-<svg id="car" viewBox="0 30 700 192" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Formula car with one pin per part">
+<svg id="car" viewBox="0 0 700 320" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Formula car seen from above with one pin per part">
   <defs>
-    <linearGradient id="bg1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--body)" stop-opacity=".95"/><stop offset="1" stop-color="var(--body2)"/></linearGradient>
-    <linearGradient id="bg2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--body)" stop-opacity=".6"/><stop offset="1" stop-color="var(--body2)" stop-opacity=".9"/></linearGradient>
+    <linearGradient id="cb" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0E3FB8"/><stop offset="1" stop-color="#2F6FE8"/></linearGradient>
+    <linearGradient id="cw" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F4F7FC"/><stop offset=".5" stop-color="#FFFFFF"/><stop offset="1" stop-color="#C9D3E6"/></linearGradient>
+    <linearGradient id="cf" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0B34A0"/><stop offset="1" stop-color="#1F5FDB"/></linearGradient>
   </defs>
-  <path class="gnd" d="M40 212H670" stroke-width="2" stroke-linecap="round" stroke-dasharray="2 9"/>
-  <g stroke-width="1.6" stroke-linejoin="round" class="shape">
-    <!-- floor and diffuser -->
-    <path d="M104 178H612L626 186H98Z" fill="url(#bg2)"/>
-    <path d="M104 180L204 178L208 150L134 146Z" fill="url(#bg2)"/>
-    <!-- rear wing -->
-    <path d="M100 56L174 50L176 62L100 68Z" fill="url(#bg1)"/><path d="M100 76L162 72L164 82L100 88Z" fill="url(#bg1)"/>
-    <path d="M126 88L142 140" class="line" stroke-width="5" stroke-linecap="round"/>
-    <rect x="93" y="46" width="7" height="66" rx="2" fill="url(#bg1)"/>
-    <!-- engine cover, airbox, gearbox -->
-    <path d="M190 152L204 118L238 96L296 80L314 102L314 152Z" fill="url(#bg1)"/>
-    <path class="soft" d="M250 98L270 60L302 58L306 102Z"/>
-    <!-- monocoque and nose -->
-    <path d="M300 152L312 114L352 106L372 84L400 84L414 108L470 124L560 152L612 166V180H300Z" fill="url(#bg1)"/>
-    <!-- sidepod -->
-    <path class="soft" d="M326 128L446 132L458 174H318Z"/>
-    <!-- halo and driver -->
-    <path class="line" d="M354 106Q378 64 412 104" stroke-width="4" stroke-linecap="round"/>
-    <circle cx="384" cy="95" r="11" fill="url(#bg1)"/>
-    <!-- front wing -->
-    <path d="M566 180L650 184V194L566 192Z" fill="url(#bg1)"/><rect x="640" y="168" width="8" height="30" rx="2" fill="url(#bg1)"/>
+  <ellipse cx="360" cy="176" rx="290" ry="50" fill="#000" opacity=".28"/>
+  <!-- tyre slots: four grey boxes, a dot in each -->
+  <g fill="#1b2029" stroke="#3a4250" stroke-width="2">
+    <rect x="150" y="16" width="104" height="76" rx="10"/><rect x="150" y="228" width="104" height="76" rx="10"/>
+    <rect x="462" y="20" width="102" height="70" rx="10"/><rect x="462" y="230" width="102" height="70" rx="10"/>
   </g>
-  <!-- wheels -->
-  <circle cx="170" cy="158" r="44" class="tyre"/><circle cx="170" cy="158" r="27" class="rim"/><circle cx="170" cy="158" r="6" class="tyre"/>
-  <circle cx="540" cy="168" r="34" class="tyre"/><circle cx="540" cy="168" r="21" class="rim"/><circle cx="540" cy="168" r="5" class="tyre"/>
+  <g fill="#9aa3b2"><circle cx="202" cy="54" r="9"/><circle cx="202" cy="266" r="9"/><circle cx="513" cy="55" r="9"/><circle cx="513" cy="265" r="9"/></g>
+  <!-- rear wing -->
+  <rect x="28" y="40" width="58" height="14" rx="5" fill="#12161d"/><rect x="28" y="266" width="58" height="14" rx="5" fill="#12161d"/>
+  <rect x="40" y="52" width="36" height="216" rx="7" fill="url(#cf)"/><rect x="55" y="68" width="7" height="184" rx="3.5" fill="#0a1a4d"/>
+  <!-- body -->
+  <path d="M84 132L188 118C236 100 300 96 352 108C392 118 424 134 474 146L640 154L664 160L640 166L474 174C424 186 392 202 352 212C300 224 236 220 188 202L84 188Z" fill="url(#cw)" stroke="#9fb0d0" stroke-width="2"/>
+  <path d="M94 142L190 134L330 134L470 152L640 158L470 168L330 186L190 186L94 178Z" fill="none"/>
+  <path d="M110 160H650" stroke="#1d5ae0" stroke-width="9" opacity=".95"/><path d="M110 160H650" stroke="#5CC8FF" stroke-width="2.5"/>
+  <path d="M186 124C250 118 320 126 392 140M186 196C250 202 320 194 392 180" fill="none" stroke="#1d4fd0" stroke-width="7" stroke-linecap="round"/>
+  <path d="M186 140L300 150M186 180L300 170" stroke="#5CC8FF" stroke-width="2.5" fill="none"/>
+  <!-- vents -->
+  <g fill="none" stroke="#12161d" stroke-width="5" stroke-linecap="round"><path d="M276 108Q292 118 292 132"/><path d="M296 106Q312 118 312 134"/><path d="M276 212Q292 202 292 188"/><path d="M296 214Q312 202 312 186"/></g>
+  <!-- cockpit and driver -->
+  <circle cx="410" cy="160" r="30" fill="#12161d"/><circle cx="410" cy="160" r="21" fill="#E8EDF8"/><circle cx="410" cy="160" r="9" fill="#3B8BFF"/>
+  <rect x="428" y="153" width="38" height="14" rx="6" fill="#12161d"/>
+  <!-- front wing -->
+  <rect x="612" y="32" width="56" height="13" rx="5" fill="#12161d"/><rect x="612" y="275" width="56" height="13" rx="5" fill="#12161d"/>
+  <rect x="622" y="44" width="36" height="232" rx="8" fill="url(#cf)"/><rect x="636" y="60" width="7" height="200" rx="3.5" fill="#0a1a4d"/>
 </svg>
 """
 
 # part name -> (x, y) in the drawing's own units
 PIN_POS = {
-    "Variable Intake": (278, 62), "Compressor": (255, 98), "Injectors": (232, 128), "Engine": (282, 134), "Launch Map": (200, 126),
-    "Dynamic Wing": (132, 62), "Diffuser": (112, 166), "Aerodynamics": (450, 100), "Bodywork": (378, 152), "Front Wing": (612, 170),
-    "Anti-Roll": (172, 158), "Handling": (292, 172), "Brake Discs": (540, 168), "Steering Rack": (506, 130), "Ride Height": (410, 194),
-    "ECU": (298, 104), "Chassis": (330, 130), "Cooling": (414, 138), "Impact": (586, 148), "Reliability": (348, 176),
+    "Dynamic Wing": (58, 160), "Diffuser": (104, 160), "Launch Map": (146, 160), "Engine": (190, 160),
+    "Compressor": (228, 124), "Injectors": (228, 196), "Variable Intake": (268, 160),
+    "Handling": (202, 54), "Anti-Roll": (202, 266),
+    "ECU": (330, 160), "Cooling": (322, 112), "Bodywork": (322, 208), "Chassis": (372, 120), "Reliability": (372, 200),
+    "Aerodynamics": (456, 126), "Ride Height": (456, 194), "Steering Rack": (492, 160), "Impact": (564, 160),
+    "Brake Discs": (513, 55), "Front Wing": (640, 160),
 }

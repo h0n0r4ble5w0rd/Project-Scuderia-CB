@@ -19,19 +19,14 @@ TEMPLATE = r"""
   button{font:inherit;color:inherit;cursor:pointer}
   .btn{border:1px solid __BORDER__;background:transparent;border-radius:8px;padding:3px 10px;font-size:12px}
   .btn:hover{border-color:__ACCENT__}
-  #carwrap{background:__CARD__;border:1px solid __BORDER__;border-radius:14px;padding:6px 8px 8px;margin-bottom:12px;
+  #carwrap{background:repeating-linear-gradient(135deg,transparent 0 14px,rgba(255,255,255,.03) 14px 28px),__CARD__;border:1px solid __BORDER__;border-radius:14px;padding:6px 8px 8px;margin-bottom:12px;
     }
-  #car .shape *{fill:__TEXT__;fill-opacity:.12;stroke:__TEXT__;stroke-opacity:.5}
-  #car .shape .soft{fill-opacity:.06;stroke-opacity:.3}
-  #car .shape .line{fill:none;stroke-opacity:.5}
-  #car .tyre{fill:__TEXT__;fill-opacity:.3;stroke:none}#car .rim{fill:__TEXT__;fill-opacity:.16;stroke:__TEXT__;stroke-opacity:.35}
-  #car .gnd{stroke:__TEXT__;stroke-opacity:.3}
-  #car{width:100%;height:auto;display:block;max-height:270px}
+  #car{width:100%;height:auto;display:block;max-height:310px}
   #cartip{display:flex;justify-content:space-between;gap:10px;align-items:center;font-size:12px;min-height:22px;flex-wrap:wrap;padding:2px 4px 0}
   .leg{display:flex;gap:12px;flex-wrap:wrap;opacity:.9}.leg i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;border:2px solid;vertical-align:-1px}
   .pin{cursor:pointer;transition:opacity .2s}
   .pk{transform:scale(var(--k,1))}
-  .pin circle.dot{stroke-width:3.2;transition:r .15s}
+  .pin circle.dot{filter:drop-shadow(0 1px 2px rgba(0,0,0,.55));stroke-width:3.2;transition:r .15s}
   .pin text.n{font:800 11px system-ui,sans-serif;fill:#fff;text-anchor:middle;dominant-baseline:central;pointer-events:none}
   .pin text.lab{font:700 11px system-ui,sans-serif;fill:__TEXT__;paint-order:stroke;stroke:__CARD__;stroke-width:4px;stroke-linejoin:round;text-anchor:middle;pointer-events:none;opacity:0}
   .pin.on text.lab,.pin:hover text.lab{opacity:1}
