@@ -64,8 +64,8 @@ def _page_icon():
 st.set_page_config(page_title="PLL Assistant (beta)" if beta_on() else "PLL Assistant", page_icon=_page_icon(), layout="wide")
 HERO_ART = ART.data_uri(ART.hero_art())
 
-TEAMS = ["Edge", "BMW", "Carbon", "Ferrari"]
-PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": (40, 47)}  # 1-based data rows on Pairs
+TEAMS = ["Edge", "BMW", "Carbon", "Ferrari", "Snow"]
+PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": (40, 47), "Snow": (51, 58)}  # 1-based data rows on Pairs
 STAT_COLS = ["Pace", "Focus", "Control", "Craft", "Intel", "Nerve"]
 RARITIES = ["Bronze", "Silver", "Gold", "Platinum", "Diamond"]
 RARITY_ICON = {"Bronze": "🟤", "Silver": "⚪", "Gold": "🟡", "Platinum": "🔷", "Diamond": "💎"}
@@ -83,6 +83,7 @@ THEMES = {
     "Edge": dict(bg="#0B2E22", text="#F2F4F8", hero_bg="#1E8E3E", hero_text="#FFFFFF", card="#12402F", border="#1E6B4A", accent="#2ECC71"),
     "BMW": dict(bg="#0A3A7A", text="#FFFFFF", hero_bg="#D4AF37", hero_text="#1A1A1A", card="#0F4A9A", border="#2F66B3", accent="#D4AF37"),
     "Ferrari": dict(bg="#B00000", text="#FFFFFF", hero_bg="#FFD200", hero_text="#1A1A1A", card="#C41A1A", border="#E04040", accent="#FFD200"),
+    "Snow": dict(bg="#000000", text="#F2F4F8", hero_bg="#87CEEB", hero_text="#0A0A0A", card="#0B0F12", border="#2A5A73", accent="#87CEEB"),
     "Carbon": dict(bg="#0A0A0A", text="#F2F4F8", hero_bg="#D00000", hero_text="#FFFFFF", card="#171717", border="#2E2E2E", accent="#D00000"),
     "admin": dict(bg="#0E1117", text="#F2F4F8", hero_bg="linear-gradient(90deg,#E10600 0%,#7A0300 100%)", hero_text="#FFFFFF", card="#161B26", border="#2A3142", accent="#E10600"),
 }
@@ -710,7 +711,7 @@ def _load_once():
     stats = gc.open_by_key(st.secrets["app"]["PLLSTATS_ID"])
 
     ovr_g = _vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0]
-    teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I8", "Pairs!F1:O47", "Synergy!A4:E100"])
+    teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I9", "Pairs!F1:O58", "Synergy!A4:E100"])
     core = ["Driver!A1:I60", "Car!A1:Z60", "Car!AA1:AJ60", "Skills!A1:AD400", "Sponsors!A1:AD200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
     opt = ["Stash!A1:G3000", "Settings!A1:P60"]
     try:
@@ -3549,7 +3550,7 @@ def assistant_system(d, scope_drivers, scope_label, pairs_text):
         "then give a short recommendation with the numbers from the tools. Trends come from few drivers, so state the sample size (drivers_with_data) and keep claims modest. "
         "Rules: car parts level 1-10 for subs, Main parts (Engine, Handling, Aerodynamics, Reliability) go to 20; levels above 10 cost dev points "
         f"(shared, cap {L.DEV_CAP} per car). A combo needs all its parts at 5+ and its bonus is lowest part level x 10%. "
-        "Each driver stat runs 1-10 and each stat point is one level. Ferrari and Carbon car/driver data is not public, so it is blank. "
+        "Each driver stat runs 1-10 and each stat point is one level. Ferrari, Carbon and Snow car/driver data is not public, so it is blank. "
         f"You are talking to: {scope_label}. Drivers you can look up: {', '.join(scope_drivers)}.\n\nRANKINGS:\n{ovr.to_csv(index=False)}"
         f"\n\nCOMBOS:\n{pd.DataFrame(combos).to_csv(index=False)}\n\nPAIRS:\n{pairs_text}")
 
