@@ -9,7 +9,7 @@ BETA_PATCHES = [
              "**A page for every driver:** the PLLDrivers sheet now has a tab for each driver, not only those with an account. New ones start from what the stats sheet holds and fill in on the first game sync. Admins can add pages for new drivers with one button.",
              "**Claim when your names differ:** if your Discord name does not match your driver name, an admin lists your Discord ID once and the claim code works.",
          ],
-         changed=[
+         better=[
              "**Discord bot answers faster:** a slow lookup no longer holds up commands.",
          ]),
     dict(v="1.0-alpha.15", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Discord bot and safer profile claims",
