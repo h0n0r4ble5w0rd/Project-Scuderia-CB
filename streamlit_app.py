@@ -1020,7 +1020,9 @@ def all_pairs(raw):
     df["Avg composite"] = pd.to_numeric(df["Avg composite"], errors="coerce")
     df["_spread"] = pd.to_numeric(df["Spread"], errors="coerce")
     df = df.sort_values(["Avg composite", "_spread"], na_position="last").drop(columns="_spread").reset_index(drop=True)  # best average first; the closer pair wins a tie
-    df.insert(0, "Pair rank", range(1, len(df) + 1))
+    scored = df["Avg composite"].notna()  # a pair with a driver who has no composite yet is listed last and not ranked
+    df.insert(0, "Pair rank", pd.array([None] * len(df), dtype="Int64"))
+    df.loc[scored, "Pair rank"] = range(1, int(scored.sum()) + 1)
     return df
 
 
@@ -1061,8 +1063,9 @@ def live_watch(d):
 def partner_map(pairs):
     m = {}
     for _, r in pairs.iterrows():
-        m[r["Driver A"]] = (r["Driver B"], r["Pair rank"], r["Known synergy"])
-        m[r["Driver B"]] = (r["Driver A"], r["Pair rank"], r["Known synergy"])
+        pr = "" if pd.isna(r["Pair rank"]) else int(r["Pair rank"])
+        m[r["Driver A"]] = (r["Driver B"], pr, r["Known synergy"])
+        m[r["Driver B"]] = (r["Driver A"], pr, r["Known synergy"])
     return m
 
 
@@ -2106,7 +2109,7 @@ def tab_standings(d, pairs, admin, role):
     own = set(st.session_state.get("own", {}))
     if own:
         ovr["Driver"] = ovr["Driver"].map(lambda n: f"{n} ⭐" if n in own else n)
-    st.caption("Lower is better. Pair rank orders all pairs by their average composite." + (" ⭐ marks your drivers." if own else ""))
+    st.caption("Lower is better. Pair rank orders the CURRENT pairs by their average composite (a pair waiting on a first result is listed last)." + (" ⭐ marks your drivers." if own else ""))
     if admin:
         st.dataframe(by_rank(ovr), hide_index=True, width="stretch", column_config=NUM_CFG)
         st.bar_chart(ovr.set_index("Driver")["Composite"].sort_values().head(15), color="#E10600")
