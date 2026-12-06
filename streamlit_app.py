@@ -3573,7 +3573,7 @@ def tab_combos(d, role, mine_drivers):
     import streamlit.components.v1 as components
     import combo_visual
 
-    st.caption("Parts on the left feed the combos on the right. Click a part or a combo to follow its links, and use − and + to try levels." + (" The car lights up the parts involved." if beta_on() else ""))
+    st.caption("Each card is a combo and lists the parts it needs. Pick a combo or a part to light it up on the car, and use − and + to try other levels." + (" Pins on the car show every part's level." if beta_on() else ""))
     opts = ["All parts at 5"] + list(mine_drivers)
     pick = st.selectbox("Start from", opts, key="cv_driver")
     car = car_parts(d)
@@ -3593,8 +3593,8 @@ def tab_combos(d, role, mine_drivers):
     else:
         t = THEMES.get(role, THEMES["admin"])
         car_all = [{"n": p, "c": L.PART_CAT.get(p, "P"), "top": 20 if L.part_group(p) == "Main" else 10} for p in car] if beta_on() else None
-        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all), height=max(560, 42 * len(parts) + 190) + (230 if car_all else 0), scrolling=True)
-        st.caption("E = Engine, H = Handling, A = Aero, R = Reliability. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
+        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all), height=(330 if car_all else 90) + 175 * ((len(combos) + 1) // 2), scrolling=True)
+        st.caption("Pin ring = the area a part improves. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
                    "Which category a combo improves comes from the Settings tab.")
     comp = {r["Driver"]: float(r["Composite"]) for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}
     all_levels = {}
