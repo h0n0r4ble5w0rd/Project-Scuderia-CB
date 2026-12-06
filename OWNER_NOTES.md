@@ -4,15 +4,15 @@ Release log for the password-locked Streamlit site on top of the PLLTrack and PL
 Status: **paused**. The AI features are built but hidden (see "Paused" at the end).
 
 ## Access and security
-- One password per team (Edge, BMW, Carbon, Ferrari) plus an admin password. Passwords are stored as salted PBKDF2-SHA256 hashes in the Streamlit secrets, never in the repo.
+- One password per team (Edge, BMW, Carbon, Ferrari, Snow) plus an admin password. Passwords are stored as salted PBKDF2-SHA256 hashes in the Streamlit secrets, never in the repo.
 - 5 wrong attempts lock the login for that session.
 - A team login sees only its own team's detail. Admin sees everything.
 - Owner-only information (composite internals, Teams, Synergy, error details) is hidden from drivers.
-- Ferrari and Carbon driver and car stats stay blank, because they are not publicly visible.
+- Ferrari, Carbon and Snow driver and car stats stay blank, because they are not publicly visible.
 - Data is read through a Google service account and cached for 5 minutes. "Refresh data" in the sidebar forces a reload.
 
 ## Look and feel
-- Per-team themes and logos: Edge green on dark green, BMW gold on blue, Ferrari yellow on red, Carbon red on black, admin keeps the dark red scheme.
+- Per-team themes and logos: Edge green on dark green, BMW gold on blue, Ferrari yellow on red, Carbon red on black, Snow sky blue on black, admin keeps the dark red scheme.
 - Driver car image on the profile when an image is added to `assets/cars/<Driver>.png`.
 
 ## Tabs
