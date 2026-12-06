@@ -57,3 +57,7 @@ Turns on when `LINK_KEY` is set under `[app]` in the **beta's** Secrets: a long 
 - **Card names:** `pll_sync.match_card_name` maps the game's names to the Skills and Sponsors tab names (words in order, last word may be a longer word). Names with no match are listed and never written.
 - **Stay signed in:** the signed token is kept in a cookie and in the page address (`?s=`) for browsers that refuse the cookie. Treat the address like a password.
 - **Advice pages:** with the new menu on, Stash and Loadout only advise (`reco_stash`, `reco_loadout`); the old edit pages stay for the tab layout. Sync writes the Stash tab and Loadout Log itself (`apply_sync`).
+
+- **Planner takes (`pll_advice.py`):** value steps, combo takes, section rows and a side-by-side of the four ways to spend the same coins. Pit is weighted lower because few maps lean on it.
+- **Driver Skills advice:** `reco_skills` with four takes. The stats are written by Sync (`apply_sync` now also writes car levels and driver stats when they differ).
+- **Ranked admin editing:** `ranked_write_map` (Ranked tab row by map name, adds the map if new) and `ranked_notes_save` (rewrites the Ranked Basics tab, creating it if missing). Both refuse non-admins. The service account needs Editor on PLLStats, which it already has.

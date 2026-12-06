@@ -22,6 +22,7 @@ import pll_link as PLK
 import pll_garage as PLG
 import pll_sync as PSY
 import pll_driver_page as DP
+import pll_advice as AD
 if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
@@ -1321,27 +1322,60 @@ def tab_planner(d, name):
         st.warning("No car data on file for this driver. Fill in the Current column; it is saved to the sheet as you go.")
         sheet_cur = {p: 0 for p in car_parts(d)}
     parts = list(sheet_cur)
-    rec = L.recommend_combo_upgrades(d["costs"], sheet_cur, d["costs"]["combos"])
-    st.markdown("**Recommended upgrades**")
-    st.caption("Unlock means every listed part at 5. Complete means every part at 10. Cheapest first.")
-    if rec:
-        st.dataframe(pd.DataFrame(rec).drop(columns=["_parts", "_target"]).head(6), hide_index=True, width="stretch", column_config=NUM_CFG)
-    else:
-        st.caption("Every combo is complete.")
+    costs_, combos_ = d["costs"], d["costs"]["combos"]
+    try:
+        trends = trends_for(d)
+    except Exception:
+        trends = {}
+    ranked_rows = d["ranked"].to_dict("records") if "ranked" in d and not d["ranked"].empty else []
+    rec = AD.combo_takes(costs_, sheet_cur, combos_, d.get("assign"))
+    val = AD.value_steps(costs_, sheet_cur, combos_, trends, top=8)
+    sec = AD.section_rows(costs_, sheet_cur, combos_, trends, ranked_rows, d.get("assign"))
+    st.markdown("**What to upgrade next: three ways to look at it**")
+    if trends.get("drivers_with_data"):
+        st.caption(f"Based on your car, {trends['drivers_with_data']} drivers with data, and what the Ranked maps ask for. Pick a view, then start the targets below from it.")
+    t_val, t_cmb, t_sec, t_cmp = st.tabs(["Best value now", "Combos", "By section", "Side by side"])
+    with t_val:
+        st.caption("Each step is scored on what it gives for its coins today: the base stat, whether it is below what the better drivers run or what Ranked maps ask, and how far it moves a combo. Higher value is better.")
+        if val:
+            st.dataframe(pd.DataFrame(val)[["Step", "Coins", "Combos", "Why", "Value"]], hide_index=True, width="stretch", column_config=NUM_CFG)
+        else:
+            st.caption("Nothing left to buy.")
+    with t_cmb:
+        st.caption("Unlock means every listed part at 5, complete means every part at 10. Ranked by coins for each 10% of combo strength. 'Also lifts' lists other combos that share a part you would raise.")
+        if rec:
+            st.dataframe(pd.DataFrame(rec).drop(columns=["_parts", "_target", "_gain"]), hide_index=True, width="stretch", column_config=NUM_CFG)
+        else:
+            st.caption("Every combo is complete.")
+    with t_sec:
+        st.caption("Which area is worth feeding. It weighs how weak the area is, how many Ranked maps lean on it, the gap to the better drivers, and how many combos it feeds. Pit counts less because maps do not rank on it.")
+        if sec:
+            st.dataframe(pd.DataFrame(sec).drop(columns=["_score", "_c", "_parts", "_coins"], errors="ignore"), hide_index=True, width="stretch", column_config=NUM_CFG)
+    with t_cmp:
+        cmpr = AD.compare_takes(costs_, sheet_cur, combos_, trends, ranked_rows, d.get("assign"))
+        if cmpr:
+            st.dataframe(pd.DataFrame(cmpr), hide_index=True, width="stretch", column_config=NUM_CFG)
+            st.caption("The three views often disagree. Combos buy the biggest jump in one go, a section builds a base the maps lean on, and best value is the cheapest gain this minute.")
     stats_block(d, name)
 
     plans = plans_for(name)
     opts = ["Start fresh"] + [f"{pl['Plan name']} ({pl['Status']}, {pl['Updated'] or pl['Date']})" for _, pl in plans]
     pick = st.selectbox("Reopen a saved plan", opts, key=f"pl_open_{name}")
     reopened = plans[opts.index(pick) - 1][1] if pick != opts[0] else None
-    srcs = ["My current car"] + [f"Combo: {r['Combo']} ({r['Step'].lower()})" for r in rec[:6]]
+    srcs = ["My current car"] + (["Best value: the first 3 picks"] if val else []) + [f"Section: {r['Section']}, every part to 10" for r in sec[:2] if r["All to 10"] > 0] \
+        + [f"Combo: {r['Combo']} ({r['Step'].lower()})" for r in rec[:6]]
     src = st.selectbox("Start the targets from", srcs, key=f"pl_src_{name}", disabled=reopened is not None)
     start = dict(sheet_cur)
     if reopened:
         lv = L.parse_levels(reopened["Levels"])
         start = {p: lv.get(p, sheet_cur[p]) for p in parts}
+    elif src.startswith("Best value"):
+        start = AD.targets_after(sheet_cur, val[:3])
+    elif src.startswith("Section: "):
+        r = next(x for x in sec if src.startswith(f"Section: {x['Section']},"))
+        start = L.targets_for_combo(sheet_cur, r["_parts"], 10)
     elif src.startswith("Combo: "):
-        r = rec[srcs.index(src) - 1]
+        r = next(x for x in rec if src.startswith(f"Combo: {x['Combo']} "))
         start = L.targets_for_combo(sheet_cur, r["_parts"], r["_target"])
     auto_key = f"auto_{name}"
     if ai_on():
@@ -2109,6 +2143,42 @@ def view_stash(d, name):
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
 
+def reco_skills(d, name):
+    """Driver Skills as advice only: where the next stat points do the most good, from four angles. The stats themselves come from the game sync."""
+    stats, level = driver_stats(d, name)
+    if not stats:
+        empty_state("garage", "No driver stats yet. Sync your game account under Profile, Account and the advice appears here.")
+        return
+    try:
+        trends = trends_for(d)
+    except Exception:
+        trends = {}
+    total = sum(stats.values())
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Driver level", level or "-")
+    m2.metric("Stat points used", f"{total - 6} of 54")
+    m3.metric("Weakest stat", min(stats, key=stats.get) + f" {min(stats.values())}")
+    st.dataframe(pd.DataFrame(AD.stat_table(stats, trends)), hide_index=True, width="stretch", column_config={"Now": st.column_config.ProgressColumn("Now", min_value=0, max_value=10, format="%d")})
+    if all(v >= 10 for v in stats.values()):
+        st.success("Every stat is at 10. Nothing left to buy here.")
+        return
+    takes = AD.skill_takes(stats, trends, n=8)
+    if trends.get("drivers_with_data"):
+        st.caption(f"Better drivers = the top half of {trends['drivers_with_data']} drivers with data. Ranked maps ask = the average stat the Ranked maps list.")
+    st.markdown("**Spend your next points like this**")
+    first = {k: v[0]["Step"] for k, v in takes.items() if v}
+    for tab, (take, steps) in zip(st.tabs(list(takes)), takes.items()):
+        with tab:
+            if not steps:
+                st.caption("Every stat is already at 10.")
+                continue
+            st.markdown(f"### Next: {steps[0]['Step']}")
+            st.caption(steps[0]["Why"])
+            st.dataframe(pd.DataFrame(steps)[["Point", "Step", "Why"]], hide_index=True, width="stretch")
+    if len(set(first.values())) > 1:
+        st.caption("The views disagree on the first point: " + "; ".join(f"{k}: {v}" for k, v in first.items()) + ". The blend is the safest single answer.")
+
+
 def _stash_view(d, name):
     """The stash, the latest loadout cards, and what this driver can recommend from them."""
     ents = stash_entries(d, name)
@@ -2237,7 +2307,7 @@ def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
     elif sec == "Car Planner":
         tab_planner(d, name)
     elif sec == "Driver Skills":
-        tab_skills(d, name)
+        reco_skills(d, name) if menu_on() else tab_skills(d, name)
     elif sec == "Loadout":
         reco_loadout(d, name) if menu_on() else (view_loadout(d, name) if view_only else tab_loadout(d, name))
     elif sec == "Stash":
@@ -2565,6 +2635,22 @@ def apply_sync(d, drv, g, inv, cards, eq_cards, left):
         out.append(f"{write_driver_page(d, drv, g, inv, cards, eq_cards, left)}'s page in PLLDrivers updated.")
     except Exception as e:
         out.append(f"Driver page not written: {type(e).__name__}: {str(e)[:160]}")
+    try:
+        _, write = PSY.car_diff(car_levels(d, drv) or {}, g.get("parts", {}), car_parts(d))
+        if write:
+            write_car(drv, write)
+        out.append(f"Car: {len(write)} part level(s) written." if write else "Car already matched the game.")
+    except Exception as e:
+        out.append(f"Car not written: {type(e).__name__}: {str(e)[:160]}")
+    try:
+        gd = g.get("driver") or {}
+        sst, slv = driver_stats(d, drv)
+        _, stats, lv, changed = PSY.driver_diff(sst, slv, gd)
+        if changed:
+            write_driver(drv, stats, lv)
+        out.append("Driver stats and level written." if changed else "Driver stats already matched the game.")
+    except Exception as e:
+        out.append(f"Driver stats not written: {type(e).__name__}: {str(e)[:160]}")
     try:
         held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, drv)}
         entries, _ = PSY.stash_plan(held, cards)
@@ -3002,12 +3088,123 @@ def _ranked_maps(d):
         empty_state("search" if len(d["ranked"]) else "garage", "No maps match." if len(d["ranked"]) else "No ranked maps logged yet.")
 
 
+def ranked_write_map(map_name, fields):
+    """Admin: set cells on one map's row of the Ranked tab, adding the map when it is new. fields = {column header: text}."""
+    if not is_admin():
+        raise PermissionError("Only admins can change the Ranked tab.")
+    from gspread.utils import rowcol_to_a1
+    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Ranked")
+    vals = _with_retry(lambda: ws.get_values("A1:V200"))
+    hdr = vals[0]
+    name = map_name.strip()
+    if not name:
+        raise ValueError("The map needs a name.")
+    r = next((i + 1 for i, row in enumerate(vals) if i > 0 and row and row[0].strip().lower() == name.lower()), None)
+    if r is None:
+        r = max(len(vals), 1) + 1
+        fields = {"Map": name, **fields}
+        if r > ws.row_count:
+            ws.add_rows(r - ws.row_count + 10)
+    ups = [{"range": rowcol_to_a1(r, hdr.index(c) + 1), "values": [[str(v).strip()]]} for c, v in fields.items() if c in hdr]
+    if ups:
+        _with_retry(lambda: ws.batch_update(ups, value_input_option="USER_ENTERED"))
+    load.clear()
+    return r
+
+
+def ranked_notes_rows():
+    """The Ranked Basics tab as [Topic, Text] rows (no header), read fresh. [] when the tab does not exist yet."""
+    try:
+        g = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Ranked Basics").get_all_values()
+    except Exception:
+        return []
+    return [[(r[0] if r else "").strip(), (r[1] if len(r) > 1 else "").strip()] for r in g[1:] if r and (r[0].strip() or (len(r) > 1 and r[1].strip()))]
+
+
+def ranked_notes_save(rows):
+    """Admin: rewrite the Ranked Basics tab with these [Topic, Text] rows. Creates the tab when missing."""
+    if not is_admin():
+        raise PermissionError("Only admins can change the Ranked Basics tab.")
+    import gspread
+    sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    try:
+        ws = sh.worksheet("Ranked Basics")
+    except gspread.exceptions.WorksheetNotFound:
+        ws = sh.add_worksheet("Ranked Basics", rows=300, cols=2)
+    clean = [[t.strip(), x.strip()] for t, x in rows if t.strip() and x.strip()]
+    _with_retry(lambda: ws.batch_clear(["A1:B1000"]))
+    if ws.row_count < len(clean) + 5:
+        ws.add_rows(len(clean) + 5 - ws.row_count)
+    _with_retry(lambda: ws.update(range_name="A1", values=[["Topic", "Text"]] + clean, value_input_option="RAW"))
+    ranked_notes.clear()
+    return len(clean)
+
+
+def _strategy_editor(d):
+    """Admin: edit one map's tire plans, pits, priority and notes straight into the Ranked tab."""
+    rk = d["ranked"]
+    maps = [str(m).strip() for m in rk["Map"].tolist() if str(m).strip()] if not rk.empty else []
+    with st.expander("✏️ Edit strategy (admin)"):
+        st.caption("Writes straight to the Ranked tab. Pick a map, change what you want, press Save. Leave a tire box empty for not tested yet.")
+        pick = st.selectbox("Map", ["New map"] + maps, key="rk_ed_map")
+        row = rk[rk["Map"].astype(str).str.strip() == pick].iloc[0].to_dict() if pick != "New map" else {}
+        k = f"rk_ed_{pick}"
+        name = pick if pick != "New map" else st.text_input("New map name", key=f"{k}_name")
+        prios = [""] + list(RK.PRIO_COLORS)
+        cur_p = str(row.get("Priority", "")).strip()
+        pr = st.selectbox("Priority", prios, index=prios.index(cur_p) if cur_p in prios else 0, key=f"{k}_prio")
+        pits = st.text_input("Pits", value=str(row.get("Pits", "") or ""), key=f"{k}_pits", help="For example 6/4/1/1")
+        plain, fuel = RK.tire_cols(rk)
+        vals = {}
+        for label, cols in (("Tires", plain), ("Tires with fuel", fuel)):
+            if cols:
+                st.markdown(f"**{label}**")
+                cc = st.columns(len(cols))
+                for c_, (n, col) in zip(cc, cols):
+                    vals[col] = c_.text_input(f"{n} laps", value=str(row.get(col, "") or ""), key=f"{k}_{col}", help="For example H(Balanced) or S/S(Push)")
+        ncol = next((c for c in rk.columns if str(c).lower().startswith("notes")), None)
+        notes = st.text_area("Notes", value=str(row.get(ncol, "") or "") if ncol else "", key=f"{k}_notes", disabled=ncol is None) if ncol else ""
+        if st.button("Save to the Ranked tab", key=f"{k}_save", type="primary"):
+            try:
+                f = {"Priority": pr, "Pits": pits, **vals}
+                if ncol:
+                    f[ncol] = notes
+                r = ranked_write_map(name, f)
+                st.success(f"{name} saved (row {r}).")
+                st.rerun()
+            except Exception as e:
+                save_error(e)
+
+
+def _notes_editor():
+    """Admin: add, change and remove team notes on the Ranked Basics tab."""
+    with st.expander("✏️ Edit team notes (admin)"):
+        st.caption("Each note is a Topic and some Text. Topics Tire duration, Systems and Nitro usage show under their blocks; push, attack, fuel, pit and nitro replace that system's tip; "
+                   "any other topic shows under More notes. Add rows at the bottom, delete rows with the row menu, then press Save.")
+        cur = ranked_notes_rows()
+        base = pd.DataFrame(cur or [["", ""]], columns=["Topic", "Text"])
+        ed = st.data_editor(base, num_rows="dynamic", hide_index=True, width="stretch", key=f"rk_notes_ed_{len(cur)}",
+                            column_config={"Topic": st.column_config.TextColumn(width="small"), "Text": st.column_config.TextColumn(width="large")})
+        new = [[str(a or ""), str(b or "")] for a, b in zip(ed["Topic"], ed["Text"])]
+        keep = [r for r in new if r[0].strip() and r[1].strip()]
+        st.caption(f"{len(keep)} note(s) will be saved." + (" Rows missing a topic or text are dropped." if len(keep) != len([r for r in new if r[0].strip() or r[1].strip()]) else ""))
+        if st.button("Save team notes", key="rk_notes_save", type="primary"):
+            try:
+                n = ranked_notes_save(keep)
+                st.success(f"{n} note(s) saved to Ranked Basics.")
+                st.rerun()
+            except Exception as e:
+                save_error(e)
+
+
 def _ranked_strategy(d):
     rk = d["ranked"]
     st.caption("Tire and fuel plans tested per map, for each run length. A plan reads as the team logged it.")
     with st.expander("By run length", expanded=True):
         st.caption("What has been tested for each run length, with the maps. The word in brackets after a plan is the approach logged with it.")
         st.dataframe(RK.tire_summary(rk), hide_index=True, width="stretch")
+    if is_admin():
+        _strategy_editor(d)
     q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search_s")
     html = RK.strategy_html(RK.filter_maps(rk, q))
     if html:
@@ -3026,7 +3223,7 @@ def _ranked_basics(d):
     st.caption("The tire plans tested for each run length live on the Strategy page, per map and in one table by run length.")
     team_notes("tire duration")
     hico("Systems", "Systems")
-    st.caption("The modes you set for a run, plus the pit and nitro systems. The wording follows the names. Where the team knows the exact effect, add it in Ranked Basics.")
+    st.caption("The modes you set for a run, plus the pit and nitro systems. The wording follows the names. Where the team knows the exact effect, an admin can add it under Edit team notes below.")
     for title, key, opts, tip in RK.SYSTEM_GUIDE:
         hico(key if key in ART.ICONS else {"push": "Push", "attack": "Attack", "fuel": "Fuel", "pit": "Pit", "nitro": "Nitro"}[key], title, 4)
         for name, meaning in opts:
@@ -3060,8 +3257,10 @@ def _ranked_basics(d):
             st.markdown(f"**{k.title()}**")
             for t in v:
                 st.markdown(f"> {t}")
+    if is_admin():
+        _notes_editor()
     if not notes and is_admin():
-        st.caption("Team notes: add a tab named Ranked Basics to PLLStats with two columns, Topic and Text. Topics Tire duration, Systems and Nitro usage show under their blocks. Topics push, attack, fuel, pit and nitro replace the tip under that system. Any other topic shows under More notes.")
+        st.caption("No team notes yet. Use Edit team notes above to add the first one.")
 
 
 def tab_ranked(d, section=None):
