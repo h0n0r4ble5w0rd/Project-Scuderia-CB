@@ -698,7 +698,42 @@ def client():
 @st.cache_resource(ttl=3600)
 def book(key):
     """A workbook handle by its Secrets name. Opening one costs a Google request, so each is opened once an hour, not on every read and write."""
-    return client().open_by_key(st.secrets["app"][key])
+    return _remember_tabs(client().open_by_key(st.secrets["app"][key]))
+
+
+def _remember_tabs(sh, keep=300):
+    """gspread asks Google for the tab list on every sh.worksheet(name), one read each. This keeps the list for a few minutes
+    (a missing tab refreshes it first, and adding a tab clears it), which cuts a sync's reads a lot."""
+    import time
+
+    memo = {"at": 0.0, "tabs": {}}
+    fetch, make = sh.worksheet, getattr(sh, "add_worksheet", None)
+
+    def worksheet(title):
+        if title in memo["tabs"] and time.time() - memo["at"] < keep:
+            return memo["tabs"][title]
+        ws = fetch(title)  # raises WorksheetNotFound when it is not there
+        if time.time() - memo["at"] >= keep:
+            memo["tabs"].clear()
+        memo["at"] = memo["at"] or time.time()
+        memo["tabs"][title] = ws
+        return ws
+
+    def add_worksheet(*a, **k):
+        memo["tabs"].clear()
+        memo["at"] = 0.0
+        return make(*a, **k)
+
+    sh.worksheet = worksheet
+    if make:
+        sh.add_worksheet = add_worksheet
+    return sh
+
+
+@st.cache_resource(ttl=3600, show_spinner=False)
+def book_by_id(sheet_id):
+    """A workbook by its ID (for example the PLLDrivers sheet), opened once an hour."""
+    return _remember_tabs(client().open_by_key(sheet_id))
 
 
 def to_df(grid, header_row=0):
@@ -948,7 +983,7 @@ def _with_retry(fn, tries=4):
         except Exception as e:
             if n == tries - 1 or not any(x in str(e) for x in ("429", "Quota", "500", "502", "503")):
                 raise
-            time.sleep(2 * (n + 1))
+            time.sleep((15 if ("429" in str(e) or "Quota" in str(e)) else 2) * (n + 1))  # the read quota is per minute, so a short wait does not help
 
 
 def save_stash(team, driver, entries):
@@ -2702,7 +2737,7 @@ def write_driver_page(d, drv, g, inv, cards, equipped, left):
     """Rewrites this driver's tab in the PLLDrivers sheet and adds one line to its history. Needs the sheet shared with the app's service account."""
     import gspread
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    sh = client().open_by_key(drivers_sheet_id())
+    sh = book_by_id(drivers_sheet_id())
     name = DP.safe_tab_name(drv)
     try:
         ws = sh.worksheet(name)
