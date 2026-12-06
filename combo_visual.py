@@ -9,6 +9,7 @@ TEMPLATE = r"""
   *{box-sizing:border-box}
   body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:__TEXT__}
   #wrap{position:relative;display:grid;grid-template-columns:minmax(210px,1fr) 70px minmax(230px,1.1fr);gap:0;padding:4px 2px}
+  @media (max-width:560px){#wrap{grid-template-columns:minmax(0,1fr) 34px minmax(0,1.05fr)}.part{padding:4px 5px;gap:4px;font-size:12px}}
   #lines{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
   .col{display:flex;flex-direction:column;gap:6px;z-index:1}
   .hd{font-size:11px;letter-spacing:.07em;text-transform:uppercase;opacity:.65;margin:0 0 2px}

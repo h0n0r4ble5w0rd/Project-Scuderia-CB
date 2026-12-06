@@ -1,8 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "2.1-beta.5"
+BETA_VERSION = "2.1-beta.6"
 
 BETA_PATCHES = [
+    dict(v="2.1-beta.6", tag="BETA", date="Dec 5", series="Beta", title="Queue card and phone layout",
+         new=[
+             "**Currently queued** card in the round banner: how many drivers are waiting for the next ranked round, and how many are racing now.",
+         ],
+         better=[
+             "**Easier on a phone held upright:** tighter margins, a tab bar you swipe sideways, metric tiles two across, bigger tap targets, and the podium with 1st place on top.",
+             "**Round banner swipes sideways** on narrow screens instead of stacking tall.",
+             "**Combo diagram fits narrow screens** without sideways scrolling.",
+         ]),
     dict(v="2.1-beta.5", tag="BETA", date="Dec 5", series="Beta", title="Dev levels and the round banner",
          fixed=[
              "**Levels above 10 sync correctly:** Engine, Handling, Aero and Reliability were adding the dev points spent on top of the level the game already shows (15 read as 17, 12 as 15). They now match the game.",

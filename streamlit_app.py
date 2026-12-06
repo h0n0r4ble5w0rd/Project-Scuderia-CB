@@ -63,7 +63,7 @@ def _page_icon():
     return str(f) if beta_on() and f.exists() else ("🧪" if beta_on() else "🏁")
 
 
-st.set_page_config(page_title="PLL Assistant (beta)" if beta_on() else "PLL Assistant", page_icon=_page_icon(), layout="wide")
+st.set_page_config(page_title="PLL Assistant (beta)" if beta_on() else "PLL Assistant", page_icon=_page_icon(), layout="wide", initial_sidebar_state="auto")
 HERO_ART = ART.data_uri(ART.hero_art())
 
 TEAMS = ["Edge", "BMW", "Carbon", "Ferrari", "Snow"]
@@ -272,7 +272,21 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .stApp hr{{border:0;height:2px;background:linear-gradient(90deg,{t['accent']},transparent)}}
 .lfeat div.lfeat div:hover{{border-color:{t['accent']}}}
 .hero h1{{text-shadow:0 2px 12px rgba(0,0,0,.35)}}
-@media (max-width:640px){{.podium{{grid-template-columns:1fr}}.hero h1{{font-size:1.5rem}}.hero img{{height:48px;width:48px}}}}
+@media (max-width:768px){{
+.block-container{{padding:1rem .8rem 3rem !important}}
+.hero{{padding:12px 14px;gap:12px;border-radius:14px}}.hero:after{{display:none}}.hero p{{font-size:.82rem}}.hchip{{font-size:.68rem;padding:2px 8px}}
+.stTabs [data-baseweb="tab-list"]{{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}}.stTabs [data-baseweb="tab-list"]::-webkit-scrollbar{{display:none}}
+.stTabs [data-baseweb="tab"]{{padding:6px 12px;white-space:nowrap;flex:0 0 auto}}
+[data-testid="stMetric"]{{padding:8px 10px}}[data-testid="stMetricValue"]{{font-size:1.35rem}}
+[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"])>[data-testid="stColumn"]{{min-width:calc(50% - .5rem) !important;flex:1 1 calc(50% - .5rem) !important}}
+.dcard{{padding:12px 14px;gap:12px}}.dmain,.dstats{{min-width:0;flex-basis:100%}}.dname{{font-size:1.4rem}}
+.tgrid{{grid-template-columns:repeat(2,1fr)}}.cgrid{{grid-template-columns:1fr}}.ribbon{{grid-template-columns:repeat(2,1fr)}}.rtile b{{font-size:1.3rem}}
+.podium{{grid-template-columns:1fr}}.pstep.p1{{order:-1}}.pstep{{padding:10px}}.pstep .pm{{min-height:36px}}
+.stApp button,.stApp [data-baseweb="select"]>div,.stApp [role="radiogroup"] label{{min-height:42px}}
+[data-testid="stExpander"] summary{{padding:.6rem .7rem}}
+.stApp h1{{font-size:1.7rem}}.stApp h2{{font-size:1.35rem}}.stApp h3{{font-size:1.15rem}}
+}}
+@media (max-width:640px){{.hero h1{{font-size:1.5rem}}.hero img{{height:48px;width:48px}}}}
 </style>"""
 
 

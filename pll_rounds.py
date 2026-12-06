@@ -233,11 +233,16 @@ def banner_html(r, daily_ms, now_ms, accent="#E10600", why=""):
         cells.append(f'<div class="c"><div class="k">{title}</div><div class="m">{esc(rd["mode"])}</div><div class="s">{" · ".join(sub)}</div>{when}</div>')
     if not cells:
         cells.append('<div class="c"><div class="k">Ranked</div><div class="m">Schedule unavailable</div><div class="s">The game did not answer' + (f" ({esc(why)})" if why else "") + '. Timers return on the next refresh.</div></div>')
+    if r:
+        q, rc = r["queued"], r["racing"]
+        who = f"{q} waiting" if q else "Nobody waiting"
+        extra = f"{rc} racing now" if rc else ("Round in progress" if r["active"] else "Queue is open")
+        cells.append(f'<div class="c q"><div class="k">Currently queued</div><div class="m">{who}</div><div class="s">{extra}</div><span class="t qn">{q}</span></div>')
     daily = (f'<div class="c d"><div class="k">Daily race</div><div class="m">Daily round</div><div class="s">{time.strftime("%H:%M", time.gmtime(daily_ms / 1000))} UTC</div><span class="t" data-at="{daily_ms}" data-hms="1">--:--:--</span></div>'
              if daily_ms else '<div class="c d"><div class="k">Daily race</div><div class="m">Time unavailable</div></div>')
-    css = ("body{margin:0;font-family:system-ui,sans-serif;color:#e8ecf4}.bar{display:flex;gap:10px;flex-wrap:wrap}"
-           f".c{{flex:1 1 170px;min-width:150px;background:#10141d;border:1px solid #262c3a;border-left:4px solid {accent};border-radius:10px;padding:8px 12px}}"
-           ".c.d{border-left-color:#5AA9FF}.k{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#8e98ad}"
+    css = ("body{margin:0;font-family:system-ui,sans-serif;color:#e8ecf4}.bar{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x proximity;padding-bottom:6px;-webkit-overflow-scrolling:touch}"
+           f".c{{flex:1 0 160px;scroll-snap-align:start;background:#10141d;border:1px solid #262c3a;border-left:4px solid {accent};border-radius:10px;padding:8px 12px}}"
+           ".c.d{border-left-color:#5AA9FF}.c.q{border-left-color:#F5C542}.t.qn{color:#F5C542}.k{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#8e98ad}"
            ".m{font-weight:700;font-size:16px;margin-top:1px}.s{font-size:12px;color:#aab3c5;min-height:16px}"
            ".t{display:block;font-size:22px;font-weight:800;font-variant-numeric:tabular-nums;margin-top:3px}.t.live{color:#3ddc84}.t.soon{color:#F5C542}.t.now{color:#3ddc84}")
     js = ("function f(ms,h){var s=Math.max(0,Math.floor(ms/1000)),a=Math.floor(s/3600),m=Math.floor(s%3600/60),c=s%60,p=function(n){return String(n).padStart(2,'0')};"
