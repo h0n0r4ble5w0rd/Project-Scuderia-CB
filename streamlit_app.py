@@ -704,6 +704,18 @@ def _vals(sh, ranges, render=None):
     return [vr.get("values", []) for vr in res.get("valueRanges", [])]
 
 
+def _stamp(ovr_rows):
+    """Short fingerprint of the OVR tab (drivers, composites, ranks). The pairs and team tables follow from it, so when it changes every leaderboard changes."""
+    return hashlib.md5(json.dumps(ovr_rows, default=str).encode()).hexdigest()
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def data_stamp():
+    """One cheap read of OVR, shared by every open session, at most once a minute."""
+    track = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
+    return _stamp(_vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0])
+
+
 def _load_once():
     import gspread
     gc = client()
@@ -772,7 +784,7 @@ def _load_once():
         except ValueError:
             pass
     ratings = {"Skill": L.card_ratings(skills.to_dict("records")), "Sponsor": L.card_ratings(sponsors.to_dict("records"))}
-    return dict(ballast_rec=ballast_rec, handles=handles, sells=sells, emap=emap, ratings=ratings, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
+    return dict(stamp=_stamp(ovr_g), ballast_rec=ballast_rec, handles=handles, sells=sells, emap=emap, ratings=ratings, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
                 skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign, stash=stash)
 
 
@@ -1143,9 +1155,44 @@ def all_pairs(raw):
         return df
     df = df[~df["Driver B"].astype(str).isin(["", "(unpaired)"])].copy()
     df["Avg composite"] = pd.to_numeric(df["Avg composite"], errors="coerce")
-    df = df.sort_values("Avg composite").reset_index(drop=True)
+    df["_spread"] = pd.to_numeric(df["Spread"], errors="coerce")
+    df = df.sort_values(["Avg composite", "_spread"], na_position="last").drop(columns="_spread").reset_index(drop=True)  # best average first; the closer pair wins a tie
     df.insert(0, "Pair rank", range(1, len(df) + 1))
     return df
+
+
+def by_rank(df):
+    """Drivers best first: overall rank, then composite. Drivers with no rank yet go last."""
+    out = df.copy()
+    out["_c"] = pd.to_numeric(out.get("Composite"), errors="coerce")
+    return out.sort_values(["Rank", "_c"], na_position="last", kind="stable").drop(columns="_c")
+
+
+def team_ranking(teams):
+    """The Teams tab best first: lowest median composite, then lowest median Daily average. Teams with no ranked drivers go last."""
+    if teams is None or teams.empty:
+        return teams
+    t = teams.copy()
+    num = lambda c: pd.to_numeric(t[c], errors="coerce") if c in t else pd.Series([float("nan")] * len(t), index=t.index)
+    t["_m"], t["_d"] = num("Median composite"), num("Median Daily average")
+    t = t[t["Team"].astype(str).str.strip() != ""].sort_values(["_m", "_d"], na_position="last", kind="stable").drop(columns=["_m", "_d"]).reset_index(drop=True)
+    medal = {1: "🥇", 2: "🥈", 3: "🥉"}
+    t.insert(0, "#", [medal.get(i, str(i)) for i in range(1, len(t) + 1)])
+    return t
+
+
+@st.fragment(run_every="60s")
+def live_watch(d):
+    """Every minute, checks whether the sheet's standings moved. If so, reloads, so drivers, teams and pairs all re-sort without a manual refresh."""
+    try:
+        now = data_stamp()
+    except Exception:
+        return
+    seen = st.session_state.setdefault("_stamp_seen", d.get("stamp"))
+    if now and now != d.get("stamp") and now != seen:
+        st.session_state["_stamp_seen"] = now  # act once per change, so a lagging cache cannot cause a reload loop
+        load.clear()
+        st.rerun()
 
 
 def partner_map(pairs):
@@ -3294,16 +3341,24 @@ def tab_standings(d, pairs, admin, role):
         ovr["Driver"] = ovr["Driver"].map(lambda n: f"{n} ⭐" if n in own else n)
     st.caption("Lower is better. Pair rank orders all pairs by their average composite." + (" ⭐ marks your drivers." if own else ""))
     if admin:
-        st.dataframe(ovr.sort_values("Rank"), hide_index=True, width="stretch", column_config=NUM_CFG)
+        st.dataframe(by_rank(ovr), hide_index=True, width="stretch", column_config=NUM_CFG)
         st.bar_chart(ovr.set_index("Driver")["Composite"].sort_values().head(15), color=THEMES["admin"]["accent"])
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]
     else:
         st.markdown(f"**{role}**")
-        st.dataframe(ovr[ovr["Team"] == role].sort_values("Rank")[["#", "Driver", "Composite", "Daily AVG", "Partner", "Pair rank"]],
+        st.dataframe(by_rank(ovr[ovr["Team"] == role])[["#", "Driver", "Composite", "Daily AVG", "Partner", "Pair rank"]],
                      hide_index=True, width="stretch", column_config=NUM_CFG)
         st.markdown("**League**")
-        st.dataframe(ovr.sort_values("Rank")[["#", "Driver", "Team", "Composite", "Partner", "Pair rank"]], hide_index=True, width="stretch", column_config=NUM_CFG)
+        st.dataframe(by_rank(ovr)[["#", "Driver", "Team", "Composite", "Partner", "Pair rank"]], hide_index=True, width="stretch", column_config=NUM_CFG)
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Known synergy"]
+    st.markdown("**Team ranking**")
+    tr = team_ranking(d["teams"])
+    if tr is None or tr.empty:
+        st.caption("No team data yet.")
+    else:
+        st.dataframe(tr[[c for c in ["#", "Team", "Median composite", "Best driver (Daily)", "Best Daily average", "Median Daily average", "Drivers in composite top 10", "Drivers with a Daily average"] if c in tr]],
+                     hide_index=True, width="stretch")
+        st.caption("Teams are ordered by their median composite, best first. Lower is better.")
     st.markdown("**Pair ranking**")
     if pairs.empty:
         st.caption("No pairs yet.")
@@ -3677,6 +3732,7 @@ def _main(pov=None):
             load.clear()
             st.rerun()
         return
+    live_watch(d)
     pairs = all_pairs(d["pairs"])
     mine = TEAMS if admin else [role]
     mine_drivers = sorted(d["drivers"][d["drivers"]["Team"].isin(mine)]["Driver"].unique())
@@ -3770,7 +3826,7 @@ def _main(pov=None):
         tab_standings(d, pairs, admin, role)
     if admin:
         with tabs["Teams"]:
-            st.dataframe(d["teams"], hide_index=True, width="stretch")
+            st.dataframe(team_ranking(d["teams"]), hide_index=True, width="stretch")
         with tabs["Synergy"]:
             st.dataframe(d["syn"], hide_index=True, width="stretch")
         with tabs["Accounts"]:

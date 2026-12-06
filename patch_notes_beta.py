@@ -2,6 +2,7 @@
 BETA_VERSION = "2.1-beta"
 BETA_PATCHES = [
     ("2.1-beta", "BETA", "Dec 5", [
+        "🏆 **Leaderboards re-sort on their own:** the sheet is checked every minute; drivers, teams and pairs reorder when standings change. New Team ranking in Standings.",
         "🧪 Closed beta: admins only, for testing new things before they go live.",
         "🧭 **New menu (experimental):** Home, Build, Knowledge and Ranked are in the left menu, and a page opens its sections right under it. Build holds Car Planner, Driver Skills, Loadout and Stash.",
         "👤 **My profile:** tap your name at the top for Profile (Overview, Race data) and Account settings (password, link game accounts). Log out is there too.",
