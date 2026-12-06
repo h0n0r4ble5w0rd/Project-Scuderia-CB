@@ -3,6 +3,7 @@ VERSION = "2.0.1"
 PATCHES = [
     ("2.0.1", "FIX", "Dec 5", [
         "❄️ **The Snow Show is in the data:** all 8 players are on Daily, Vej, Ladder and the standings (team \"Snow\"), with short names like the other teams: Noone, Exo, Nathan, Zie, Bari, Exc, Kayrac, Ukkasha. Their game accounts are saved, so Scan picks up their races.",
+        "🏆 **Leaderboards stay in order by themselves:** the app checks the sheet every minute and, when standings change, drivers, teams and pairs re-sort on their own. New **Team ranking** in Standings (best median composite first), and a tie in a pair ranking now goes to the closer pair.",
         "❄️ **Snow team page:** Snow now has its own login, a sky blue header on black, and pair suggestions like the other teams.",
         "🔧 **Car planner, more ways to decide:** Best value now, Combos, By section and Side by side. Start the targets from any of them.",
         "📊 **Recommendations lean on the data:** a part is scored by how many levels it sits below what the data asks: a blend of the better drivers, the league average and the Ranked maps, each weighted by how many drivers back it. This also drives the auto builds.",
