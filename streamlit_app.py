@@ -2168,7 +2168,10 @@ def reco_stash(d, name):
     else:
         st.success("Nothing to sell right now.")
     with st.expander(f"Keep these ({len(keep_rows)})"):
-        st.dataframe(pd.DataFrame(keep_rows), hide_index=True, width="stretch") if keep_rows else st.caption("Nothing.")
+        if keep_rows:
+            st.dataframe(pd.DataFrame(keep_rows), hide_index=True, width="stretch")
+        else:
+            st.caption("Nothing.")
     if unrated:
         st.caption("No star rating yet, so no advice: " + ", ".join(unrated[:12]) + (f" and {len(unrated) - 12} more." if len(unrated) > 12 else "."))
     recs, _ = reco_loadouts(d, name, ents)
@@ -2610,7 +2613,10 @@ def _pll_results(g, inv, d, rounds=None):
     else:
         st.caption(f"Writing to driver **{drv}**" + (" (picked by hand)." if pick else f" (handle {g.get('handle')})."))
     for line in st.session_state.get("plk_page") or []:
-        (st.error if "not written" in line or "Not written" in line else st.caption)(("📄 " if "not written" not in line else "") + line)
+        if "not written" in line:
+            st.error(line)
+        else:
+            st.caption("📄 " + line)
     if drv and d and st.button(f"Copy this to {drv}'s page, stash and loadout", key="plk_page_btn"):
         try:
             st.session_state["plk_page"] = apply_sync(d, drv, g, inv, cards, eq_cards, left)
