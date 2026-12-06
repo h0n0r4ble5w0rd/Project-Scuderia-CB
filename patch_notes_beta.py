@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.16"
+BETA_VERSION = "1.0-alpha.17"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.17", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="More pages open to every team",
+         added=[
+             "**Synergy and Trends for everyone:** every team login now has the Synergy page (its own pairs) and the Vej and Ladder trends. Before, they were admin only.",
+             "**Ladder, Vej and Tier in every driver profile.**",
+         ],
+         better=[
+             "**Live app looks like the new build:** the side menu, team icons and banners are on for everyone.",
+         ]),
     dict(v="1.0-alpha.16", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Pages for every driver, claims for every name",
          added=[
              "**A page for every driver:** the PLLDrivers sheet now has a tab for each driver, not only those with an account. New ones start from what the stats sheet holds and fill in on the first game sync. Admins can add pages for new drivers with one button.",

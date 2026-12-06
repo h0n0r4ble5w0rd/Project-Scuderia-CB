@@ -1535,7 +1535,7 @@ def profile_overview(d, name, pairs):
     m4.metric("Partner", pm[0] if pm else "-", delta=(f"Pair #{pm[1]}" if pm else None), delta_color="off")
     if pm and str(pm[2]) not in ("", "Not tested"):
         st.caption(f"Pair synergy: {pm[2]}")
-    if is_admin() and not o.empty:
+    if not o.empty:
         st.dataframe(o[["Ladder Skill", "Vej", "Tier"]], hide_index=True, width="stretch", column_config=NUM_CFG)
     left, right = st.columns(2)
     with left:
@@ -2642,6 +2642,8 @@ def nav_menu(main_pages, admin_pages, hidden=()):
     def sections():
         nonlocal sub
         subs = SUBS.get(page)
+        if page == "Trends" and not is_admin():
+            subs = [x for x in subs if x != "Builds vs results"]  # builds across all teams stay with the admins
         if not subs:
             return
         key = f"nav_s_{page}"
@@ -2703,6 +2705,17 @@ def tab_teams(d, admin, role):
     if not admin:
         teams = teams[teams["Team"].astype(str).str.strip() == role]
     show_table(teams)
+
+
+def tab_synergy(d, admin, role):
+    """Pair synergy. Admins see every team; a team login sees its own pairs."""
+    syn = d["syn"]
+    if syn is None or syn.empty:
+        empty_state("garage", "No synergy data yet.")
+        return
+    if not admin and "Team" in syn.columns:
+        syn = syn[syn["Team"].astype(str).str.strip() == role]
+    st.dataframe(syn, hide_index=True, width="stretch")
 
 
 def _open_profile(sub="Overview"):
@@ -3482,11 +3495,11 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
         tab_knowledge(d, role, mine_drivers, section=sub)
     elif page == "Ranked":
         tab_ranked(d, section=sub)
-    elif page == "Synergy" and admin:
-        st.dataframe(d["syn"], hide_index=True, width="stretch")
+    elif page == "Synergy":
+        tab_synergy(d, admin, role)
     elif page == "Accounts" and admin:
         tab_accounts_admin(d)
-    elif page == "Trends" and admin and beta_on():
+    elif page == "Trends":
         tab_trends(d, section=sub)
     elif page == "Assistant" and ai_on():
         if admin:
@@ -3561,8 +3574,9 @@ def tab_trends(d, section=None):
     except Exception as e:
         st.error("Could not read the Vej and Ladder tabs right now." + (f" ({e.__class__.__name__})" if is_admin() else ""))
         return
-    shows = {"Vej": lambda: _trend_block(vej, "Vej", "vej"), "Ladder": lambda: _trend_block(lad, "Ladder", "lad"),
-             "Builds vs results": lambda: _trend_builds(d, vej, lad)}
+    shows = {"Vej": lambda: _trend_block(vej, "Vej", "vej"), "Ladder": lambda: _trend_block(lad, "Ladder", "lad")}
+    if is_admin():  # every team's car builds next to their results: admins only
+        shows["Builds vs results"] = lambda: _trend_builds(d, vej, lad)
     if section:  # menu layout: one section at a time
         shows.get(section, shows["Vej"])()
         return
@@ -4263,8 +4277,8 @@ def _main(pov=None):
         if beta_on() and (pov or st.session_state.get("role") == "admin"):
             st.selectbox(lbl("👁", "View as"), ["Admin"] + TEAMS, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
         if menu_layout:
-            main_pages = ["Home", "Build", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
-            admin_pages = ["Announce", "Synergy", "Accounts", "Trends"] + (["Assistant"] if ai_on() else []) if admin else []
+            main_pages = ["Home", "Build", "Knowledge", "Ranked", "Synergy", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
+            admin_pages = ["Announce", "Accounts"] + (["Assistant"] if ai_on() else []) if admin else []
             page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
             st.divider()
         else:
@@ -4315,8 +4329,9 @@ def _main(pov=None):
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
               "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
+    names += ["Teams", "Synergy", "Trends"]
     if admin:
-        names += ["Teams", "Synergy", "Accounts"] + (["Trends"] if beta_on() else []) + (["Assistant"] if ai_on() else [])
+        names += ["Accounts"] + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
     names += ["Notes"]
@@ -4332,16 +4347,15 @@ def _main(pov=None):
         patch_notes_page()
     with tabs["Standings"]:
         tab_standings(d, pairs, admin, role)
+    with tabs["Teams"]:
+        show_table(team_ranking(d["teams"]))
+    with tabs["Synergy"]:
+        tab_synergy(d, admin, role)
+    with tabs["Trends"]:
+        tab_trends(d)
     if admin:
-        with tabs["Teams"]:
-            show_table(team_ranking(d["teams"]))
-        with tabs["Synergy"]:
-            st.dataframe(d["syn"], hide_index=True, width="stretch")
         with tabs["Accounts"]:
             tab_accounts_admin(d)
-        if beta_on():
-            with tabs["Trends"]:
-                tab_trends(d)
         if ai_on():
             with tabs["Assistant"]:
                 pairs_text = pairs.to_csv(index=False) if not pairs.empty else ""
