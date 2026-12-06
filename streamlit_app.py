@@ -454,37 +454,55 @@ def forget():
 
 
 def apply_cookie_op():
+    """Write the sign-in cookie. The script is drawn on every run while a cookie is wanted: a one-off draw was lost whenever the page
+    re-ran right after logging in, and drawing it each run also renews the 30 days."""
     op = st.session_state.pop("_cookie_op", None)
-    if not op:
+    if op:
+        st.session_state["_cookie_cur"] = (op[1], SS.MAX_AGE) if op[0] == "set" else ("", 0)
+    cur = st.session_state.get("_cookie_cur")
+    if not cur:
         return
-    val, age = (op[1], SS.MAX_AGE) if op[0] == "set" else ("", 0)
-    js = ('<script>try{var sec=location.protocol==="https:"?";Secure":"";'
+    val, age = cur
+    js = ('<script>try{var sec=(window.parent.location.protocol==="https:")?";Secure":"";'
           f'window.parent.document.cookie="{COOKIE}={val};max-age={age};path=/;SameSite=Lax"+sec;}}catch(e){{}}</script>')
     import streamlit.components.v1 as components
     components.html(js, height=0)
 
 
 def restore_session():
-    """Sign in from the cookie on a fresh page load. Passwords are never in the cookie; a changed password or removed account stops it working."""
+    """Sign in from the cookie on a fresh page load. Passwords are never in the cookie; a changed password or removed account stops it working.
+    The reason it did or did not work is kept in _restore_note so an admin can see it under Account settings."""
     if st.session_state.get("role") or st.session_state.get("signed_out"):
         return
+    note = "no sign-in cookie reached the app"
     try:
         tok = st.context.cookies.get(COOKIE)
-        got = SS.parse_token(_secret(), tok) if tok else None
-        if not got:
-            return
-        kind, ident, fp = got
-        if kind == "t":
-            role = next((r for r in TEAMS + ["admin"] if r == ident), None)
-            stored = st.secrets["passwords"].get(role) if role else None
-            if stored and SS.fingerprint(stored) == fp:
-                st.session_state["role"] = role
-        else:
-            links = AC.user_links(accounts_rows(), ident)
-            if links and SS.fingerprint(links[0]["Credential"]) == fp:
-                _apply_links(links, stamp=False)
-    except Exception:
-        return
+        if tok:
+            got = SS.parse_token(_secret(), tok)
+            if not got:
+                note = "cookie found but its signature or date is not valid (was SESSION_SECRET changed?)"
+            else:
+                kind, ident, fp = got
+                if kind == "t":
+                    role = next((r for r in TEAMS + ["admin"] if r == ident), None)
+                    stored = st.secrets["passwords"].get(role) if role else None
+                    if stored and SS.fingerprint(stored) == fp:
+                        st.session_state["role"] = role
+                        remember("t", role, fp)
+                        note = "restored from cookie"
+                    else:
+                        note = "cookie found but the password changed since"
+                else:
+                    links = AC.user_links(accounts_rows(), ident)
+                    if links and SS.fingerprint(links[0]["Credential"]) == fp:
+                        _apply_links(links, stamp=False)
+                        remember("u", ident, fp)
+                        note = "restored from cookie"
+                    else:
+                        note = "cookie found but the account or password changed since"
+    except Exception as e:
+        note = f"restore failed: {type(e).__name__}: {str(e)[:120]}"
+    st.session_state["_restore_note"] = note
 
 
 def set_handle_in_settings(driver, handle):
@@ -577,8 +595,8 @@ def claim_flow(p, user=None):
 
 
 def login():
-    apply_cookie_op()
     restore_session()
+    apply_cookie_op()
     if st.session_state.get("role"):
         return True
     st.markdown(css("admin"), unsafe_allow_html=True)
@@ -862,11 +880,24 @@ def stash_entries(d, driver):
     return [e for e in out if e["Uses"] > 0]
 
 
+def _with_retry(fn, tries=4):
+    """Run a sheet call again after a short wait when Google says it is going too fast (429 or 5xx)."""
+    import time
+    for n in range(tries):
+        try:
+            return fn()
+        except Exception as e:
+            if n == tries - 1 or not any(x in str(e) for x in ("429", "Quota", "500", "502", "503")):
+                raise
+            time.sleep(2 * (n + 1))
+
+
 def save_stash(team, driver, entries):
-    """entries = [(Type, Name, Rarity, total uses)]. Updates the matching row or adds one; 0 uses keeps the row at 0."""
+    """entries = [(Type, Name, Rarity, total uses)]. Updates the matching row or adds one; 0 uses keeps the row at 0.
+    One read and one write per 200 rows, each retried when Google is rate limiting."""
     need_edit(driver)
     ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Stash")
-    vals = ws.get_values("A1:G3000")
+    vals = _with_retry(lambda: ws.get_values("A1:G3000"))
     index = {(r[1], r[2], r[3], r[4]): i + 1 for i, r in enumerate(vals) if i > 0 and len(r) > 4}
     today, updates, new = str(dt.date.today()), [], []
     for t, n, rar, u in entries:
@@ -876,10 +907,15 @@ def save_stash(team, driver, entries):
             updates.append({"range": f"A{index[key]}:G{index[key]}", "values": [row]})
         else:
             new.append(row)
-    if updates:
-        ws.batch_update(updates, value_input_option="USER_ENTERED")
+    for k in range(0, len(updates), 200):
+        _with_retry(lambda k=k: ws.batch_update(updates[k:k + 200], value_input_option="USER_ENTERED"))
     if new:
-        ws.append_rows(new, value_input_option="USER_ENTERED")
+        # write below the last used row of the Stash data instead of letting Sheets guess where the table ends
+        start = max(len(vals), 1) + 1
+        need = start + len(new) - 1
+        if need > ws.row_count:
+            _with_retry(lambda: ws.add_rows(need - ws.row_count + 20))
+        _with_retry(lambda: ws.update(range_name=f"A{start}", values=new, value_input_option="USER_ENTERED"))
     load.clear()
 
 
@@ -2387,9 +2423,9 @@ def _pll_results(g, inv, d, rounds=None):
                     if st.button(f"Update {drv}'s stash ({len(entries)} change(s))", key="plk_ap_cards"):
                         try:
                             save_stash(team_of(d, drv), drv, entries)
-                            st.success("Stash updated.")
+                            st.success(f"Stash updated ({len(entries)} row(s)).")
                         except Exception as e:
-                            save_error(e)
+                            st.error(f"The stash update failed: {type(e).__name__}: {str(e)[:300]}")
                 else:
                     st.success("The stash already matches the game.")
             eq = inv.get("equipped") or []
@@ -2437,6 +2473,35 @@ def _pll_results(g, inv, d, rounds=None):
                 save_error(e)
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def _wallet_from_sheet(owner):
+    """Coins and Pit Bucks from this owner's latest row on the PLL Inventory tab (written at every sync)."""
+    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("PLL Inventory")
+    for r in reversed(ws.get_values("A2:D2000")):
+        if len(r) >= 4 and r[1] == owner:
+            return int(float(r[2])), int(float(r[3])), r[0]
+    return None
+
+
+def wallet_chip():
+    """The coins and Pit Bucks chip for the top of the page (beta, linked admins). Fresh from the last sync, else from the last logged one."""
+    if not (beta_on() and is_admin() and len(link_key()) >= 24):
+        return ""
+    owner, w = link_owner(), st.session_state.get("plk_wallet")
+    if not w or w[3] != owner:
+        try:
+            got = _wallet_from_sheet(owner)
+        except Exception:
+            got = None
+        if not got:
+            return ""
+        w = (*got, owner)
+    coins, pb, when = w[0], w[1], w[2]
+    dot = lambda c: f'<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:{c};margin-right:5px"></span>'
+    return (f'<span class="hchip" title="Last synced {html_mod.escape(str(when))}">{dot("#F5C542")}{coins:,} coins</span>'
+            f'<span class="hchip" title="Last synced {html_mod.escape(str(when))}">{dot("#5AA9FF")}{pb:,} PB</span>')
+
+
 def pll_link_panel(d=None):
     """Connect the game account with the game's own email code. Only the sealed session is kept; never the email or the code."""
     owner = link_owner()
@@ -2468,9 +2533,12 @@ def pll_link_panel(d=None):
                     except Exception:
                         pass
                     st.session_state["plk_last"] = {"g": g, "inv": inv, "owner": owner, "rounds": rounds}
+                    st.session_state["plk_wallet"] = (g["coins"], g["pit_bucks"], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), owner)
                     try:
                         inv_log(owner, g, inv)
                         link_mark(owner, "connected")
+                        _wallet_from_sheet.clear()
+                        st.rerun()  # redraws the page so the chip at the top shows the new coins
                     except Exception as e:
                         save_error(e)
             if c2.button("Disconnect and delete", key="plk_off"):
@@ -2521,6 +2589,16 @@ def account_panel(d=None):
     """Account settings for personal logins: password and extra game accounts. Team and admin logins are shared, so nothing to change here."""
     if beta_on() and is_admin():
         pll_link_panel(d)
+        with st.expander(lbl("🔒", "Stay signed in: check (beta)")):
+            try:
+                has = bool(st.context.cookies.get(COOKIE))
+            except Exception:
+                has = False
+            st.write(f"Cookie reached the app on this page load: **{'yes' if has else 'no'}**")
+            st.write(f"Last page-load check: **{st.session_state.get('_restore_note', 'not needed, you signed in on this page')}**")
+            st.write(f"SESSION_SECRET set in Secrets: **{'yes' if str(st.secrets.get('app', {}).get('SESSION_SECRET', '') or '') else 'no (falls back to the passwords)'}**")
+            st.caption("Reload the page after signing in with Keep me signed in ticked. If the cookie says no, the browser is refusing to store it, "
+                       "for example private mode or blocked third-party cookies for the app host.")
     user = st.session_state.get("user")
     if not user:
         st.info("This is a shared team login, so there are no personal settings here. Make your own login from the login page (Claim your profile) to get a password and game accounts of your own."
@@ -3208,7 +3286,7 @@ def _main(pov=None):
 
     st.markdown(css(role), unsafe_allow_html=True)
     who = st.session_state.get("user")
-    chips = ('<span class="hchip">🧪 BETA</span>' if beta_on() else "") + f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
+    chips = ('<span class="hchip">🧪 BETA</span>' if beta_on() else "") + f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "") + wallet_chip()
     st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><div class="htag">Pit Lane Legends</div><h1>PLL Assistant</h1>'
                 f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>'
                 '<div class="flagbar"></div>', unsafe_allow_html=True)
