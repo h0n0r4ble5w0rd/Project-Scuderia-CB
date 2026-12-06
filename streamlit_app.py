@@ -1336,7 +1336,7 @@ def tab_planner(d, name):
         st.caption(f"Based on your car, {trends['drivers_with_data']} drivers with data, and what the Ranked maps ask for. Pick a view, then start the targets below from it.")
     t_val, t_cmb, t_sec, t_cmp = st.tabs(["Best value now", "Combos", "By section", "Side by side"])
     with t_val:
-        st.caption("Each step is scored on what it gives for its coins today: the base stat, whether it is below what the better drivers run or what Ranked maps ask, and how far it moves a combo. Higher value is better.")
+        st.caption("Each step is scored on what it gives for its coins today: how many levels it closes toward what the data asks (a blend of the better drivers, the league average and the Ranked maps, each weighted by how many drivers back it), plus how far it moves a combo. Higher value is better.")
         if val:
             st.dataframe(pd.DataFrame(val)[["Step", "Coins", "Combos", "Why", "Value"]], hide_index=True, width="stretch", column_config=NUM_CFG)
         else:
@@ -1348,7 +1348,7 @@ def tab_planner(d, name):
         else:
             st.caption("Every combo is complete.")
     with t_sec:
-        st.caption("Which area is worth feeding. It weighs how weak the area is, how many Ranked maps lean on it, the gap to the better drivers, and how many combos it feeds. Pit counts less because maps do not rank on it.")
+        st.caption("Which area is worth feeding. It weighs how weak the area is, how many Ranked maps lean on it, the gap to what the data asks, and how many combos it feeds. Pit counts less because maps do not rank on it.")
         if sec:
             st.dataframe(pd.DataFrame(sec).drop(columns=["_score", "_c", "_parts", "_coins"], errors="ignore"), hide_index=True, width="stretch", column_config=NUM_CFG)
     with t_cmp:

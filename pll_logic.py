@@ -691,8 +691,44 @@ def league_trends(rows, ranked_rows):
     rk_stat = {s: _mean([num(r.get(s), None) if str(r.get(s, "")).strip() else None for r in ranked_rows]) for s in STATS}
     rk_car = {part: _mean([num(r.get(col), None) if str(r.get(col, "")).strip() else None for r in ranked_rows]) for col, part in RANKED_CAR.items()}
     clean = lambda d: {k: v for k, v in d.items() if v is not None}
+    stat_all = {s: _mean([r["stats"].get(s) for r in rows if r.get("stats")]) for s in STATS}  # everybody with data, not just the better half
+    all_parts = sorted({p for r in rows for p in (r.get("car") or {})})
+    car_all = {p: _mean([(r["car"] or {}).get(p) for r in rows if r.get("car")]) for p in all_parts}
+    maps = sum(1 for r in ranked_rows if any(str(r.get(k, "")).strip() for k in list(STATS) + list(RANKED_CAR)))
     return {"drivers_with_data": len(rows), "top_group": len(top), "stat_avg": clean(stat_avg), "car_avg": clean(car_avg),
+            "stat_all_avg": clean(stat_all), "car_all_avg": clean(car_all), "ranked_maps": maps,
             "ranked_stat": clean(rk_stat), "ranked_car": clean(rk_car)}
+
+
+def want_level(key, trends, kind="car"):
+    """What the data says a car part or driver stat should be. kind is "car" or "stat".
+    A weighted average of three readings: the better drivers, everybody with data, and what Ranked maps ask for. A reading backed by few
+    drivers counts for less (n / (n + 3)); the league-wide average counts half as much as the better half. Returns (level or None, [(label, value)])."""
+    trends = trends or {}
+    n_top, n_all, maps = trends.get("top_group", 0), trends.get("drivers_with_data", 0), trends.get("ranked_maps", 0)
+    reads = []
+    if key in trends.get(f"{kind}_avg", {}):
+        reads.append(("better drivers", trends[f"{kind}_avg"][key], n_top / (n_top + 3) if n_top else 0.5))
+    if key in trends.get(f"{kind}_all_avg", {}):
+        reads.append(("league average", trends[f"{kind}_all_avg"][key], 0.5 * n_all / (n_all + 3) if n_all else 0.25))
+    if key in trends.get(f"ranked_{kind}", {}):
+        reads.append(("Ranked maps", trends[f"ranked_{kind}"][key], maps / (maps + 2) if maps else 0.8))
+    w = sum(r[2] for r in reads)
+    if not reads or w <= 0:
+        return None, []
+    return sum(r[1] * r[2] for r in reads) / w, [(r[0], r[1]) for r in reads]
+
+
+def data_value(key, cur, trends, kind="car", top=10):
+    """How much one more level on this part or stat is worth, from the data alone. 1.0 when there is no data; more for each level still below
+    what the data asks (at most the part's top level); a bit less once the level is at or above it. Half again once at 10."""
+    want, _ = want_level(key, trends, kind)
+    if want is None:
+        v = 1.0
+    else:
+        short = max(0.0, min(want, top) - cur)
+        v = 1.0 + 0.5 * short if short > 0 else 0.6
+    return v * (0.5 if cur >= 10 else 1.0)
 
 
 def auto_driver_build(stats: dict, points: int, trends: dict):
@@ -701,9 +737,8 @@ def auto_driver_build(stats: dict, points: int, trends: dict):
     st_ = {s: int(stats.get(s, 1)) for s in STATS}
     w = {}
     for s in STATS:
-        parts = [trends.get("stat_avg", {}).get(s), trends.get("ranked_stat", {}).get(s)]
-        parts = [p / 10 for p in parts if p is not None]
-        w[s] = sum(parts) / len(parts) if parts else 0.5
+        want, _ = want_level(s, trends, "stat")
+        w[s] = want / 10 if want is not None else 0.5
     top = max(w.values()) or 1
     target = {s: 10 * w[s] / top for s in STATS}
     added = {s: 0 for s in STATS}
@@ -717,11 +752,7 @@ def auto_driver_build(stats: dict, points: int, trends: dict):
     why = {}
     for s in STATS:
         if added[s]:
-            bits = []
-            if s in trends.get("stat_avg", {}):
-                bits.append(f"better drivers average {trends['stat_avg'][s]:.1f}")
-            if s in trends.get("ranked_stat", {}):
-                bits.append(f"Ranked maps ask about {trends['ranked_stat'][s]:.1f}")
+            bits = [f"{lab} {v:.1f}" for lab, v in want_level(s, trends, "stat")[1]]
             why[s] = f"+{added[s]} {s}: " + (", ".join(bits) if bits else "no trend data yet, spread evenly")
     return {"stats": st_, "added": {k: v for k, v in added.items() if v}, "why": why, "weights": w}
 
@@ -745,12 +776,7 @@ def auto_car_plan(costs, current: dict, combos: list[dict], budget: float, trend
         return c + _dev_coins(seq, u, pts), pts
 
     def base_value(p, cur):
-        v = 1.0
-        if p in car_t and cur < car_t[p]:
-            v += 1.0
-        if p in rk and cur < rk[p]:
-            v += 1.5
-        return v * (0.5 if cur >= 10 else 1.0)
+        return data_value(p, cur, trends, "car", top_of(p))
 
     def strength(l):
         return {c["name"]: c["strength"] for c in combo_status(l, combos)}

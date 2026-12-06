@@ -20,12 +20,16 @@ def _next_target(cur):
 
 
 def _base_value(p, cur, trends):
-    v = 1.0
-    if p in trends.get("car_avg", {}) and cur < trends["car_avg"][p]:
-        v += 1.0
-    if p in trends.get("ranked_car", {}) and cur < trends["ranked_car"][p]:
-        v += 1.5
-    return v * (0.5 if cur >= 10 else 1.0)
+    """Worth of one more level on p, from the data: the more levels it sits below what the better drivers, the league average and the Ranked maps ask, the more it is worth."""
+    return L.data_value(p, cur, trends, "car", _top(p))
+
+
+def _data_note(p, cur, trends):
+    """'you 5, data asks 8.1 (better drivers 8.3, league average 6.1, Ranked maps 7.0)' or '' when there is no data for this part."""
+    want, reads = L.want_level(p, trends, "car")
+    if want is None or cur >= want:
+        return ""
+    return f"data asks {want:.1f} (" + ", ".join(f"{lab} {v:.1f}" for lab, v in reads) + f"), you are at {cur}"
 
 
 def _strength(levels, combos):
@@ -45,10 +49,9 @@ def _step(costs, levels, combos, trends, p, tgt):
     gain = sum(x[2] - x[1] for x in moved) / 10
     score = (_base_value(p, cur, trends) + 3 * gain) / max(total, 100) * 1000
     why = []
-    if p in trends.get("car_avg", {}) and cur < trends["car_avg"][p]:
-        why.append(f"better drivers run {trends['car_avg'][p]:.1f}")
-    if p in trends.get("ranked_car", {}) and cur < trends["ranked_car"][p]:
-        why.append(f"Ranked maps ask {trends['ranked_car'][p]:.1f}")
+    note = _data_note(p, cur, trends)
+    if note:
+        why.append(note)
     for n, x, y in moved:
         why.append(f"{n} unlocks at {y}%" if x == 0 else f"{n} {x}%→{y}%")
     if not why:
@@ -136,9 +139,15 @@ def section_rows(costs, levels, combos, trends=None, ranked_rows=None, assign=No
         c5, c10 = L.unlock_cost(costs, levels, parts, 5), L.unlock_cost(costs, levels, parts, 10)
         need = (10 - avg) / 10
         demand = leaning / maps_total
-        main_gap = 0.0
-        if c in MAIN_OF and MAIN_OF[c] in trends.get("car_avg", {}):
-            main_gap = max(0.0, (trends["car_avg"][MAIN_OF[c]] - levels.get(MAIN_OF[c], 0)) / 10)
+        main_gap = 0.0  # how far the data says the section's lead part still has to go
+        if c in MAIN_OF:
+            want, _ = L.want_level(MAIN_OF[c], trends, "car")
+            if want is not None:
+                main_gap = min(1.0, max(0.0, (want - levels.get(MAIN_OF[c], 0)) / 10))
+        else:
+            gaps = [(L.want_level(p, trends, "car")[0], levels[p]) for p in parts]
+            gaps = [max(0.0, (w - cur) / 10) for w, cur in gaps if w is not None]
+            main_gap = min(1.0, sum(gaps) / len(gaps)) if gaps else 0.0
         score = (0.45 * need + 0.30 * demand + 0.15 * main_gap + 0.10 * min(fed, 6) / 6) * (0.6 if c == "P" else 1.0)
         rows.append({"Section": name, "Average level": round(avg, 1), "Weakest part": f"{weakest} {levels[weakest]}", "Maps leaning on it": leaning,
                      "Combos it feeds": fed, "All to 5": c5, "All to 10": c10,
@@ -183,9 +192,11 @@ def stat_table(stats, trends=None, ranked_rows=None):
     for s in L.STATS:
         if s not in stats:
             continue
-        top, ask = trends.get("stat_avg", {}).get(s), trends.get("ranked_stat", {}).get(s)
-        rows.append({"Stat": s, "Now": stats[s], "Better drivers": round(top, 1) if top is not None else None, "Ranked maps ask": round(ask, 1) if ask is not None else None,
-                     "Gap to maps": round(ask - stats[s], 1) if ask is not None else None})
+        top, ask, allv = trends.get("stat_avg", {}).get(s), trends.get("ranked_stat", {}).get(s), trends.get("stat_all_avg", {}).get(s)
+        want, _ = L.want_level(s, trends, "stat")
+        rows.append({"Stat": s, "Now": stats[s], "Better drivers": round(top, 1) if top is not None else None, "League average": round(allv, 1) if allv is not None else None,
+                     "Ranked maps ask": round(ask, 1) if ask is not None else None, "Data target": round(want, 1) if want is not None else None,
+                     "Gap to target": round(want - stats[s], 1) if want is not None else None})
     return rows
 
 
@@ -231,11 +242,16 @@ def skill_takes(stats, trends=None, n=8):
         steps.append((s, cur[s], cur[s] + 1))
         cur[s] += 1
     out["Fix the weakest first"] = pack(steps, lambda s, a: f"your lowest stat is {a}")
-    w = {}
+    allv = trends.get("stat_all_avg", {})
+    if allv:
+        steps = _greedy(stats, n, {s: min(10, allv.get(s, 0)) for s in stats}, {s: allv.get(s, 0) for s in stats})
+        out["Reach the league average"] = pack(steps, lambda s, a: f"everyone with data averages {allv.get(s, 0):.1f}, you are at {a}")
+    w, tgt = {}, {}
     for s in stats:
-        parts = [p / 10 for p in (top.get(s), ask.get(s)) if p is not None]
-        w[s] = sum(parts) / len(parts) if parts else 0.5
+        want, _ = L.want_level(s, trends, "stat")
+        tgt[s] = want
+        w[s] = want / 10 if want is not None else 0.5
     mx = max(w.values()) or 1
     steps = _greedy(stats, n, {s: 10 * w[s] / mx for s in stats}, w)
-    out["Best right now (blend)"] = pack(steps, lambda s, a: "wanted by both the better drivers and the maps" if (top.get(s) and ask.get(s)) else "the weights point here")
+    out["Best right now (blend)"] = pack(steps, lambda s, a: (f"the data blend asks {tgt[s]:.1f}, you are at {a}" if tgt.get(s) is not None else "no data yet, spread evenly"))
     return out

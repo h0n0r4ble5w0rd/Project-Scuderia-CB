@@ -61,3 +61,5 @@ Turns on when `LINK_KEY` is set under `[app]` in the **beta's** Secrets: a long 
 - **Planner takes (`pll_advice.py`):** value steps, combo takes, section rows and a side-by-side of the four ways to spend the same coins. Pit is weighted lower because few maps lean on it.
 - **Driver Skills advice:** `reco_skills` with four takes. The stats are written by Sync (`apply_sync` now also writes car levels and driver stats when they differ).
 - **Ranked admin editing:** `ranked_write_map` (Ranked tab row by map name, adds the map if new) and `ranked_notes_save` (rewrites the Ranked Basics tab, creating it if missing). Both refuse non-admins. The service account needs Editor on PLLStats, which it already has.
+
+- **Data-driven recommendations:** `pll_logic.league_trends` also returns the league-wide averages (`car_all_avg`, `stat_all_avg`) and `ranked_maps`. `want_level` blends better drivers, league average and Ranked maps (weights n/(n+3), half weight for the league average, maps n/(n+2)); `data_value` scores a step by levels closed toward that target. Used by `pll_advice`, `auto_car_plan` and `auto_driver_build`.
