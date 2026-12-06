@@ -1,9 +1,13 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.17"
+BETA_VERSION = "1.0-alpha.18"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.18", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Longer announcements",
+         better=[
+             "**Announcements keep their formatting:** admins can paste a long note straight from Discord (up to 3,900 characters) and the bold text, bullet points and blank lines stay. Long notes show their start with a Read more button.",
+         ]),
     dict(v="1.0-alpha.17", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="More pages open to every team",
          added=[
              "**Trends for everyone:** every team login now has the Vej and Ladder trends. Before, they were admin only.",

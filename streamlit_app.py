@@ -3366,6 +3366,12 @@ def announcements_active():
     return out[::-1][:3]
 
 
+def ann_md(text):
+    """An announcement as markdown: the writer's line breaks are kept, so text pasted from Discord (bold, bullets, blank lines) looks the same.
+    Raw HTML is not drawn, because st.markdown leaves it as text."""
+    return "\n".join(l.rstrip() + "  " if l.strip() else "" for l in str(text).replace("\r\n", "\n").split("\n"))
+
+
 def announcement_banner():
     """Up to three live announcements at the top of every page. A player can hide one for this visit."""
     hidden = st.session_state.setdefault("ann_hidden", set())
@@ -3374,7 +3380,13 @@ def announcement_banner():
             continue
         with st.container(border=True):
             c1, c2 = st.columns([8, 1])
-            c1.markdown(f"📣 **{html_mod.escape(a['title'] or 'Announcement')}**  \n{html_mod.escape(a['message'])}")
+            c1.markdown(f"📣 **{(a['title'] or 'Announcement').replace('*', '')}**")
+            if len(a["message"]) > 500:  # a long note shows its start, the rest opens on a click
+                c1.markdown(ann_md(a["message"][:300].rsplit("\n", 1)[0] if "\n" in a["message"][:300] else a["message"][:300]) + " …")
+                with c1.expander("Read the full announcement"):
+                    st.markdown(ann_md(a["message"]))
+            else:
+                c1.markdown(ann_md(a["message"]))
             if c2.button("Hide", key=f"ann_hide_{a['row']}"):
                 hidden.add(a["row"])
                 st.rerun()
@@ -3383,10 +3395,10 @@ def announcement_banner():
 def page_announce(d=None):
     """Admin page: write an announcement everyone sees at the top of the app, and optionally send it to Discord."""
     st.subheader("Announcements")
-    st.caption("Shown at the top of every page until the end date. Plain text only.")
+    st.caption("Shown at the top of every page until the end date. You can paste straight from Discord: **bold**, bullet points, blank lines and links keep their look. Up to 3900 characters.")
     with st.form("ann_form", clear_on_submit=True):
-        title = st.text_input("Title", max_chars=80)
-        msg = st.text_area("Message", max_chars=600, height=110)
+        title = st.text_input("Title", max_chars=120)
+        msg = st.text_area("Message", max_chars=3900, height=260)
         until = st.date_input("Show until", value=dt.date.today() + dt.timedelta(days=7))
         can_dc = bool(dcfg("announce_webhook"))
         also = st.checkbox("Also post it in Discord", value=can_dc, disabled=not can_dc, help="Set announce_webhook under [discord] in Secrets to turn this on.")
@@ -3411,7 +3423,8 @@ def page_announce(d=None):
     st.markdown("**Live now**" if live else "_Nothing live._")
     for a in live:
         with st.container(border=True):
-            st.markdown(f"**{html_mod.escape(a['title'] or 'Announcement')}** · until {a['until'] or 'no end date'}  \n{html_mod.escape(a['message'])}")
+            st.markdown(f"**{(a['title'] or 'Announcement').replace('*', '')}** · until {a['until'] or 'no end date'}")
+            st.markdown(ann_md(a["message"]))
             if st.button("End now", key=f"ann_end_{a['row']}"):
                 try:
                     book("PLLSTATS_ID").worksheet("Announcements").update_acell(f"E{a['row']}", (dt.date.today() - dt.timedelta(days=1)).isoformat())
