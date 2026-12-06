@@ -2860,7 +2860,7 @@ def _wallet_from_sheet(owner):
     """Coins and Pit Bucks from this owner's latest row on the PLL Inventory tab (written at every sync)."""
     ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("PLL Inventory")
     for r in reversed(ws.get_values("A2:D2000")):
-        if len(r) >= 4 and r[1] == owner:
+        if len(r) >= 4 and (r[1] == owner or r[1].startswith(owner + "#")):
             return int(float(r[2])), int(float(r[3])), r[0]
     return None
 
@@ -2870,7 +2870,7 @@ def wallet_chip():
     if not (beta_on() and is_admin() and len(link_key()) >= 24):
         return ""
     owner, w = link_owner(), st.session_state.get("plk_wallet")
-    if not w or w[3] != owner:
+    if not w or not (w[3] == owner or str(w[3]).startswith(owner + "#")):
         try:
             got = _wallet_from_sheet(owner)
         except Exception:
@@ -2884,13 +2884,10 @@ def wallet_chip():
             f'<span class="hchip" title="Last synced {html_mod.escape(str(when))}">{dot("#5AA9FF")}{pb:,} PB</span>')
 
 
-def pll_link_panel(d=None):
-    """Connect the game account with the game's own email code. Only the sealed session is kept; never the email or the code."""
-    owner = link_owner()
-    with st.expander(lbl("🔗", "Connect my PLL account (beta)"), expanded=True):
-        if not link_key() or len(link_key()) < 24:
-            st.info("Not switched on yet. Add a long random LINK_KEY (24+ characters) under [app] in this app's Secrets, then reload.")
-            return
+def _link_one(d, owner):
+    """One game-account link, saved under its own slot id. Only the sealed session is kept; never the email or the code."""
+    sx = "_" + owner.replace("#", "_")  # widget and state keys differ per slot
+    if True:
         saved = None
         try:
             saved = link_load(owner)
@@ -2899,7 +2896,7 @@ def pll_link_panel(d=None):
         if saved:
             st.success("Connected. The app holds a sealed game session, not your email or any code.")
             c1, c2 = st.columns(2)
-            if c1.button("Sync now", key="plk_sync", type="primary"):
+            if c1.button("Sync now", key="plk_sync"+sx, type="primary"):
                 code, hud = PLK.get_hud(saved)
                 if code == 401:
                     link_mark(owner, "expired")
@@ -2914,7 +2911,7 @@ def pll_link_panel(d=None):
                         rounds = PLK.get_league_rounds(saved, (g.get("ladder") or {}).get("href", ""))
                     except Exception:
                         pass
-                    st.session_state["plk_last"] = {"g": g, "inv": inv, "owner": owner, "rounds": rounds}
+                    st.session_state["plk_last"+sx] = {"g": g, "inv": inv, "owner": owner, "rounds": rounds}
                     st.session_state["plk_wallet"] = (g["coins"], g["pit_bucks"], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), owner)
                     notes = []
                     try:
@@ -2929,32 +2926,32 @@ def pll_link_panel(d=None):
                             ["No driver matches this game account, so nothing was copied to the sheets. Pick one under Write to driver, or save the handle on Settings."]
                     st.session_state["plk_page"] = notes
                     st.rerun()  # redraws the page so the chip at the top shows the new coins
-            if c2.button("Disconnect and delete", key="plk_off"):
+            if c2.button("Disconnect and delete", key="plk_off"+sx):
                 link_delete(owner)
-                st.session_state.pop("plk_last", None)
+                st.session_state.pop("plk_last"+sx, None)
                 st.rerun()
-            last = st.session_state.get("plk_last")
+            last = st.session_state.get("plk_last"+sx)
             if last and last.get("owner") == owner:
                 _pll_results(last["g"], last["inv"], d, last.get("rounds"))
             return
         st.caption("The game emails you a 6-digit code. The app swaps it for a session and keeps that sealed. The email and the code are not stored. "
                    "Only connect an account that is yours.")
-        pend = st.session_state.get("plk_pending")
+        pend = st.session_state.get("plk_pending"+sx)
         if not pend:
-            em = st.text_input("Email you use for Pit Lane Legends", key="plk_email")
-            if st.button("Send code", key="plk_send"):
+            em = st.text_input("Email you use for Pit Lane Legends", key="plk_email"+sx)
+            if st.button("Send code", key="plk_send"+sx):
                 ok, msg = PLK.start_login(em)
                 if ok:
-                    st.session_state["plk_pending"] = em.strip()
-                    st.session_state.pop("plk_email", None)
+                    st.session_state["plk_pending"+sx] = em.strip()
+                    st.session_state.pop("plk_email"+sx, None)
                     st.rerun()
                 else:
                     st.warning(msg)
         else:
             st.caption("Code sent. Check your email.")
-            cd = st.text_input("6-digit code", key="plk_code", max_chars=7)
+            cd = st.text_input("6-digit code", key="plk_code"+sx, max_chars=7)
             c1, c2 = st.columns(2)
-            if c1.button("Connect", key="plk_go", type="primary"):
+            if c1.button("Connect", key="plk_go"+sx, type="primary"):
                 ok, ck, msg = PLK.verify_login(pend, cd)
                 if ok:
                     try:
@@ -2962,15 +2959,55 @@ def pll_link_panel(d=None):
                     except Exception:
                         st.error("Connected, but the session could not be saved. Nothing was kept.")
                         return
-                    st.session_state.pop("plk_pending", None)
-                    st.session_state.pop("plk_code", None)
+                    st.session_state.pop("plk_pending"+sx, None)
+                    st.session_state.pop("plk_code"+sx, None)
                     st.rerun()
                 else:
                     st.warning(msg)
-            if c2.button("Start over", key="plk_back"):
-                st.session_state.pop("plk_pending", None)
-                st.session_state.pop("plk_code", None)
+            if c2.button("Start over", key="plk_back"+sx):
+                st.session_state.pop("plk_pending"+sx, None)
+                st.session_state.pop("plk_code"+sx, None)
                 st.rerun()
+
+
+def link_used(owner):
+    """The slot ids this profile already has saved: its own name, then name#2, name#3 ..."""
+    ws = link_ws()
+    if not ws:
+        return []
+    ids = [r[0] for i, r in enumerate(ws.get_values("A1:A200")) if i and r and (r[0] == owner or r[0].startswith(owner + "#"))]
+    return sorted(ids, key=lambda x: int(x.split("#")[1]) if "#" in x else 1)
+
+
+def link_next(owner, used):
+    n = 1
+    while (owner if n == 1 else f"{owner}#{n}") in used:
+        n += 1
+    return n
+
+
+LINK_MAX = 6
+
+
+def pll_link_panel(d=None):
+    """Connect game accounts with the game's own email code. A profile can hold several (one per game account), each sealed on its own."""
+    owner = link_owner()
+    with st.expander(lbl("🔗", "Connect my PLL accounts (beta)"), expanded=True):
+        if not link_key() or len(link_key()) < 24:
+            st.info("Not switched on yet. Add a long random LINK_KEY (24+ characters) under [app] in this app's Secrets, then reload.")
+            return
+        try:
+            used = link_used(owner)
+        except Exception:
+            used = []
+            st.caption("Could not read the saved links just now.")
+        n = link_next(owner, used)
+        slots = list(used) + ([owner if n == 1 else f"{owner}#{n}"] if len(used) < LINK_MAX else [])
+        st.caption(f"{len(used)} game account(s) connected. You can connect up to {LINK_MAX}, one per account you play.")
+        for i, sid in enumerate(slots, start=1):
+            with st.container(border=True):
+                st.markdown(f"**Game account {i}**" + ("" if sid in used else " (new)"))
+                _link_one(d, sid)
 
 
 def account_panel(d=None):

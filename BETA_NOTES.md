@@ -43,6 +43,8 @@ The beta is the `beta` branch of this repo. The live app keeps running from `mai
 
 ## PLL account link (admins, beta only)
 
+- **Several game accounts per profile:** the panel shows one box per game account (up to 6). The first keeps the profile's name; the others are saved as `name#2`, `name#3` on the PLL Links tab. Each syncs on its own and goes to whichever driver its game handle matches.
+
 Turns on when `LINK_KEY` is set under `[app]` in the **beta's** Secrets: a long random value of 24+ characters you make up yourself (a different one from SESSION_SECRET and from the live app). Keep it out of chat and the repo.
 
 - Sign-in uses the game's own email code. Only the session cookie is kept, sealed with LINK_KEY and tied to the owner, on a `PLL Links` tab in PLLStats. The email and the code are never stored.
