@@ -75,3 +75,73 @@ def active_claim(rows, driver):
             if x["Driver"].strip().lower() == str(driver).strip().lower() and x["Status"] == "Active":
                 return {**x, "_row": i + 1}
     return None
+
+
+def resolve_access(links, teams, roster=None):
+    """What one username may see, worked out only from its Accounts rows.
+    -> {"role": "admin" | a team | None, "own": {driver: handle}, "why": text}.
+    Admin needs an Active row whose Role is exactly "admin" (any capitals); a pending, removed or mistyped row never counts.
+    A team is the current roster team of the driver when the roster knows it, else the Team written on the row, and it must be one of `teams`."""
+    roster = roster or {}
+    active = [x for x in links if str(x.get("Status", "")).strip().lower() == "active"]
+
+    def team_of(x):
+        t = (roster.get(x["Driver"], {}) or {}).get("team") or x.get("Team", "")
+        return next((c for c in teams if c.lower() == str(t).strip().lower()), "")
+
+    ok = [x for x in active if team_of(x)]
+    if not ok:
+        return {"role": None, "own": {}, "why": "no active claim"}
+    own = {x["Driver"]: x["Handle"] for x in ok}
+    if any(str(x.get("Role", "")).strip().lower() == "admin" for x in active):
+        return {"role": "admin", "own": own, "why": "Role column says admin"}
+    return {"role": team_of(ok[0]), "own": own, "why": "team of " + ok[0]["Driver"]}
+
+
+def audit(rows, teams, roster=None):
+    """One line per username for the admin page: what access it gets and anything that looks wrong. -> list of dicts."""
+    roster = roster or {}
+    names = []
+    for i, r in enumerate(rows):
+        if i and r and str(r[0]).strip() and str(r[0]).strip().lower() not in [n.lower() for n in names]:
+            names.append(str(r[0]).strip())
+    out = []
+    for n in names:
+        links = user_links(rows, n)
+        acc = resolve_access(links, teams, roster)
+        flags = []
+        for x in links:
+            role = x["Role"].strip()
+            if role and role.lower() != "admin":
+                flags.append(f"Role '{role}' is not admin, ignored (row {x['_row']})")
+            elif role and x["Status"].strip().lower() != "active":
+                flags.append(f"Role admin on a {x['Status'] or 'blank'} row, ignored (row {x['_row']})")
+            if x["Driver"] not in roster and roster:
+                flags.append(f"{x['Driver']} is not on the roster (row {x['_row']})")
+            else:
+                rt = (roster.get(x["Driver"], {}) or {}).get("team", "")
+                if rt and rt.lower() != x["Team"].strip().lower():
+                    flags.append(f"Row says team {x['Team'] or 'blank'}, roster says {rt} (row {x['_row']})")
+        out.append({"Username": n, "Access": acc["role"] or "none (waiting)", "Drivers": ", ".join(acc["own"]) or "-", "Flags": "; ".join(flags)})
+    return out
+
+
+def fixes(rows, teams, roster):
+    """Safe clean-ups for the Accounts tab: [(1-based row, column letter, new value, reason)].
+    Team follows the roster; a Role other than admin is blanked; 'Admin' is written as 'admin'. Never makes anyone an admin."""
+    out = []
+    for i, r in enumerate(rows):
+        if not (i and r and str(r[0]).strip()):
+            continue
+        x = _row(r)
+        rt = (roster.get(x["Driver"], {}) or {}).get("team", "")
+        rt = next((c for c in teams if c.lower() == rt.strip().lower()), "")
+        if rt and rt != x["Team"]:
+            out.append((i + 1, "D", rt, f"{x['Username']}: team {x['Team'] or 'blank'} to {rt}"))
+        role = x["Role"]
+        if role and role != "admin":
+            if role.lower() == "admin":
+                out.append((i + 1, "I", "admin", f"{x['Username']}: 'Admin' written as 'admin'"))
+            else:
+                out.append((i + 1, "I", "", f"{x['Username']}: stray Role '{role}' cleared"))
+    return out

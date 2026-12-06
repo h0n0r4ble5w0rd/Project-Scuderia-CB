@@ -1,9 +1,19 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.18"
+BETA_VERSION = "1.0-alpha.19"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.19", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Sync all, tighter roles",
+         added=[
+             "**Sync all connected accounts:** one button syncs every connected game account in turn and shows a result for each. One failing account never stops the rest.",
+             "**Access check for admins** (Accounts page): shows what access every login gets, lists the admin accounts, flags anything odd and offers safe fixes.",
+         ],
+         better=[
+             "**Admin is stricter:** it only comes from an Active row whose Role says admin. Pending, removed or mistyped rows never count.",
+             "**Teams follow the roster:** a player's team is read from the roster, so a stale team on their row cannot give the wrong access.",
+             "**Changes apply quickly:** if an account is demoted, moved or removed, an open session loses the old access within about 20 seconds.",
+         ]),
     dict(v="1.0-alpha.18", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Longer announcements",
          better=[
              "**Announcements keep their formatting:** admins can paste a long note straight from Discord (up to 3,900 characters) and the bold text, bullet points and blank lines stay. Long notes show their start with a Read more button.",

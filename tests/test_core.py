@@ -108,3 +108,27 @@ if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):
             f(); print("ok", n)
+
+
+def test_access_roles():
+    T = ["Edge", "BMW", "Carbon", "Ferrari", "Snow"]
+    ro = {"Ann": {"team": "BMW"}, "Bo": {"team": "Edge"}, "Cy": {"team": "Snow"}}
+    H = AC.HEADER
+    row = lambda u, d, team, st, role="": [u, "c", d, team, "h" + d, st, "", "", role, "disc"]
+    rows = [H, row("ann", "Ann", "BMW", "Active"), row("boss", "Bo", "Edge", "Active", "Admin"), row("pend", "Cy", "Snow", "Pending", "admin"),
+            row("odd", "Cy", "Snow", "Active", "Moderator"), row("moved", "Ann", "Edge", "Active"), row("Gone", "Nobody", "Edge", "Active")]
+    acc = lambda u: AC.resolve_access(AC.user_links(rows, u), T, ro)
+    assert acc("ann")["role"] == "BMW"
+    assert acc("boss")["role"] == "admin"                                  # capitals in the Role cell are fine
+    assert acc("pend")["role"] is None                                     # pending row: no access, and its admin Role is ignored
+    assert acc("odd")["role"] == "Snow"                                    # a stray Role value never grants admin
+    assert acc("moved")["role"] == "BMW"                                   # team follows the roster, not the stale row
+    assert acc("Gone")["role"] == "Edge"                                   # driver not on roster: falls back to the row team
+    assert AC.resolve_access([], T, ro)["role"] is None
+    mixed = [{**AC._row(row("m", "Ann", "BMW", "Active")), "_row": 2}, {**AC._row(row("m", "Cy", "Snow", "Pending", "admin")), "_row": 3}]
+    assert AC.resolve_access(mixed, T, ro)["role"] == "BMW"                # a pending admin row does not lift an active member
+    rep = {x["Username"]: x for x in AC.audit(rows, T, ro)}
+    assert rep["boss"]["Access"] == "admin" and "ignored" in rep["pend"]["Flags"] and "Moderator" in rep["odd"]["Flags"] and "roster says BMW" in rep["moved"]["Flags"]
+    fx = {(r, c): v for r, c, v, _ in AC.fixes(rows, T, ro)}
+    assert fx[(3, "I")] == "admin" and fx[(5, "I")] == "" and fx[(6, "D")] == "BMW"
+    assert all(v != "admin" or r == 3 for (r, c), v in fx.items())          # fixes never make a new admin

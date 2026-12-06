@@ -480,20 +480,49 @@ def roster():
     return out
 
 
+def _access_for(links):
+    """The role and own drivers for a username, from its Accounts rows and the current roster (see pll_accounts.resolve_access)."""
+    try:
+        ro = roster()
+    except Exception:
+        ro = {}
+    return AC.resolve_access(links, TEAMS, ro)
+
+
 def _apply_links(links, stamp=True):
-    """Fill the session from a user's Accounts rows. Returns '' on success, else a message."""
-    active = [x for x in links if x["Status"] == "Active" and x["Team"] in TEAMS]
-    if not active:
+    """Fill the session from a user's Accounts rows. Returns '' on success, else a message.
+    Admin only comes from an Active row whose Role column says admin; everyone else gets the team of their driver."""
+    acc = _access_for(links)
+    if not acc["role"]:
         return "Your claim is waiting for admin approval."
-    is_adm = any(x["Role"].lower() == "admin" for x in links)  # the Role column on the Accounts tab; only sheet editors can set it
-    st.session_state.update({"role": "admin" if is_adm else active[0]["Team"], "user": links[0]["Username"], "own": {x["Driver"]: x["Handle"] for x in active}})
+    st.session_state.update({"role": acc["role"], "user": links[0]["Username"], "own": acc["own"]})
     if stamp:
         try:
             ws = accounts_ws()
-            ws.batch_update([{"range": f"H{x['_row']}", "values": [[f"{dt.datetime.now():%Y-%m-%d %H:%M}"]]} for x in active], value_input_option="RAW")
+            ws.batch_update([{"range": f"H{x['_row']}", "values": [[f"{dt.datetime.now():%Y-%m-%d %H:%M}"]]} for x in links if x["Driver"] in acc["own"]], value_input_option="RAW")
         except Exception:
             pass
     return ""
+
+
+def revalidate_session():
+    """Personal logins only: on every run, check the sheet still gives this person the access the session holds. Demoted, removed or
+    re-teamed accounts lose the old access within about 20 seconds instead of keeping it until they log out. If the sheet cannot be read, nothing changes."""
+    user = st.session_state.get("user")
+    if not user or st.session_state.get("_real"):
+        return
+    try:
+        links = AC.user_links(accounts_rows(), user)
+    except Exception:
+        return
+    acc = _access_for(links) if links else {"role": None, "own": {}}
+    if not acc["role"]:
+        forget()
+        st.session_state["_revoked"] = True
+        st.rerun()
+    if acc["role"] != st.session_state.get("role") or acc["own"] != st.session_state.get("own"):
+        st.session_state.update({"role": acc["role"], "own": acc["own"]})
+        st.rerun()
 
 
 def personal_login(user, pw, keep=False):
@@ -744,6 +773,8 @@ def login():
         st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🏁 PLL Assistant</h1><p>Your Pit Lane Legends pit wall</p></div></div>'
                     '<div class="flagbar"></div><div class="lfeat"><div>🔧 Plan car upgrades and see what they cost</div><div>🃏 Build loadouts from your stash</div>'
                     '<div>📈 Track your results and rank</div><div>🔗 Find combos worth chasing</div></div>', unsafe_allow_html=True)
+        if st.session_state.pop("_revoked", None):
+            st.warning("Your access changed, so you were signed out. Log in again.")
         if closed_beta():
             st.warning("🧪 Closed alpha. Admins only. The live app is somewhere else.")
         with st.form("login"):
@@ -2321,6 +2352,35 @@ def tab_scan_driver(d, name):
     ballast_panel(d, [name], name)
 
 
+def access_check(rows):
+    """Who gets which access, worked out the same way the login does, with anything odd flagged and a button for the safe fixes."""
+    try:
+        ro = roster()
+    except Exception:
+        ro = {}
+    rep = AC.audit(rows, TEAMS, ro)
+    admins = [x["Username"] for x in rep if x["Access"] == "admin"]
+    with st.expander(lbl("🛡️", "Access check") + f" · {len(admins)} admin account(s)" + (f" · {sum(1 for x in rep if x['Flags'])} to look at" if any(x["Flags"] for x in rep) else ""), expanded=any(x["Flags"] for x in rep)):
+        st.caption("This is what each login gets when the person signs in. Admin only comes from an Active row whose Role column says admin (only people who can edit the sheet can set that). "
+                   "Everyone else gets the team their driver is on in the roster. Open sessions re-check this about every 20 seconds.")
+        st.markdown("**Admin accounts:** " + (", ".join(admins) if admins else "none personal (the shared admin login still works)"))
+        st.dataframe(pd.DataFrame(rep), hide_index=True, width="stretch")
+        todo = AC.fixes(rows, TEAMS, ro)
+        if todo:
+            st.markdown("**Safe fixes available**")
+            for t in todo:
+                st.caption("• " + t[3])
+            if st.button(f"Apply {len(todo)} fix(es)", key="acc_fix"):
+                try:
+                    accounts_ws().batch_update([{"range": f"{c}{r}", "values": [[v]]} for r, c, v, _ in todo], value_input_option="RAW")
+                    accounts_rows.clear()
+                    st.rerun()
+                except Exception as e:
+                    save_error(e)
+        else:
+            st.caption("Nothing to fix.")
+
+
 def tab_accounts_admin(d):
     st.subheader("Personal accounts")
     st.caption("Claims from players. Check that the handle really belongs to the driver (open the profile link) before you approve a pending one.")
@@ -2330,6 +2390,7 @@ def tab_accounts_admin(d):
         st.info("No claims yet.")
         return
     st.dataframe(pd.DataFrame([{k: v for k, v in x.items() if k not in ("Credential", "_row")} for x in links]), hide_index=True, width="stretch")
+    access_check(rows)
     lab = lambda x: f"{x['Username']} · {x['Driver']} · @{x['Handle']} · {x['Status']}"
     pick = st.multiselect("Select claims", [x["_row"] for x in links], format_func=lambda r: lab(next(x for x in links if x["_row"] == r)), key="acc_pick")
     c1, c2 = st.columns(2)
@@ -3175,6 +3236,74 @@ def wallet_card():
             '<small style="opacity:.7">Coins &nbsp;·&nbsp; Pit Bucks</small>' + rows + '</div>')
 
 
+def link_sync(d, owner, saved):
+    """Sync one connected game account: read the game, log it, and copy it onto the sheets. One place for the Sync now button and Sync all.
+    -> {"state": "ok" | "expired" | "layout", "g", "inv", "rounds", "notes", "driver"}"""
+    code, hud = PLK.get_hud(saved)
+    if code == 401:
+        link_mark(owner, "expired")
+        return {"state": "expired", "notes": [], "driver": None}
+    g, inv = PLK.get_garage(saved), PLK.get_inventory(saved)
+    if not g:
+        return {"state": "layout", "notes": [], "driver": None}
+    rounds = []
+    try:
+        rounds = PLK.get_league_rounds(saved, (g.get("ladder") or {}).get("href", ""))
+    except Exception:
+        pass
+    st.session_state["plk_wallets"] = {**(st.session_state.get("plk_wallets") or {}), owner: (g["coins"], g["pit_bucks"], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))}
+    notes, dv = [], None
+    try:
+        inv_log(owner, g, inv)
+        link_mark(owner, "connected")
+    except Exception as e:
+        notes.append(f"Sync log not written: {why(e, 160)}")
+    _wallets_from_sheet.clear()
+    if d:
+        dv, cds, lft, eqc = sync_context(d, g, inv)
+        notes += apply_sync(d, dv, g, inv, cds, eqc, lft) if dv else \
+            ["No driver matches this game account, so nothing was copied to the sheets. Pick one under Write to driver, or save the handle on Settings."]
+    return {"state": "ok", "g": g, "inv": inv, "rounds": rounds, "notes": notes, "driver": dv}
+
+
+def sync_all(d):
+    """Sync every connected game account on the PLL Links tab, one after the other. A failure on one never stops the rest.
+    Pauses between accounts so Google's write limit is not hit, and waits once and retries when it is. Results are kept in the session."""
+    rows = _link_rows() or []
+    owners = [r[0] for i, r in enumerate(rows) if i and r and r[0] and len(r) > 4 and r[4] == "connected"]
+    out = []
+    bar = st.progress(0.0, text=f"Syncing {len(owners)} game account(s)")
+    for n, owner in enumerate(owners):
+        bar.progress(n / max(len(owners), 1), text=f"Syncing {owner} ({n + 1} of {len(owners)})")
+        row = {"Game account": owner, "Driver": "-", "Result": "", "Detail": ""}
+        for attempt in (1, 2):
+            try:
+                saved = link_load(owner)
+                if not saved:
+                    row.update(Result="Skipped", Detail="No saved session (connect it again).")
+                    break
+                res = link_sync(d, owner, saved)
+                if res["state"] == "expired":
+                    row.update(Result="Needs reconnecting", Detail="The game ended that session.")
+                elif res["state"] == "layout":
+                    row.update(Result="Not read", Detail="The garage page did not look the way I expect.")
+                else:
+                    bad = [x for x in res["notes"] if "not written" in x or "No driver" in x]
+                    row.update(Driver=res["driver"] or "-", Result="Synced" if not bad else "Partly", Detail=" | ".join(bad) if bad else f"{len(res['notes'])} step(s) done")
+                break
+            except Exception as e:
+                if attempt == 1 and "429" in str(e):
+                    time.sleep(30)
+                    continue
+                row.update(Result="Failed", Detail=why(e, 140))
+                break
+        out.append(row)
+        if n + 1 < len(owners):
+            time.sleep(3)
+    bar.empty()
+    return out
+
+
 def _link_one(d, owner):
     """One game-account link, saved under its own slot id. Only the sealed session is kept; never the email or the code."""
     sx = "_" + owner.replace("#", "_")  # widget and state keys differ per slot
@@ -3188,34 +3317,15 @@ def _link_one(d, owner):
             st.success("Connected. The app holds a sealed game session, not your email or any code.")
             c1, c2 = st.columns(2)
             if c1.button("Sync now", key="plk_sync"+sx, type="primary"):
-                code, hud = PLK.get_hud(saved)
-                if code == 401:
-                    link_mark(owner, "expired")
+                res = link_sync(d, owner, saved)
+                if res["state"] == "expired":
                     st.warning("The game ended that session. Connect again below.")
                     return
-                g, inv = PLK.get_garage(saved), PLK.get_inventory(saved)
-                if not g:
+                if res["state"] == "layout":
                     st.warning("The game answered, but the garage page did not look the way I expect. It may have changed.")
                 else:
-                    rounds = []
-                    try:
-                        rounds = PLK.get_league_rounds(saved, (g.get("ladder") or {}).get("href", ""))
-                    except Exception:
-                        pass
-                    st.session_state["plk_last"+sx] = {"g": g, "inv": inv, "owner": owner, "rounds": rounds}
-                    st.session_state["plk_wallets"] = {**(st.session_state.get("plk_wallets") or {}), owner: (g["coins"], g["pit_bucks"], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))}
-                    notes = []
-                    try:
-                        inv_log(owner, g, inv)
-                        link_mark(owner, "connected")
-                    except Exception as e:
-                        notes.append(f"Sync log not written: {why(e, 160)}")
-                    _wallets_from_sheet.clear()
-                    if d:
-                        dv, cds, lft, eqc = sync_context(d, g, inv)
-                        notes += apply_sync(d, dv, g, inv, cds, eqc, lft) if dv else \
-                            ["No driver matches this game account, so nothing was copied to the sheets. Pick one under Write to driver, or save the handle on Settings."]
-                    st.session_state["plk_page"] = notes
+                    st.session_state["plk_last"+sx] = {"g": res["g"], "inv": res["inv"], "owner": owner, "rounds": res["rounds"]}
+                    st.session_state["plk_page"] = res["notes"]
                     st.rerun()  # redraws the page so the chip at the top shows the new coins
             if c2.button("Disconnect and delete", key="plk_off"+sx):
                 link_delete(owner)
@@ -3295,6 +3405,16 @@ def pll_link_panel(d=None):
         n = link_next(owner, used)
         slots = list(used) + ([owner if n == 1 else f"{owner}#{n}"] if len(used) < LINK_MAX else [])
         st.caption(f"{len(used)} game account(s) connected. You can connect up to {LINK_MAX}, one per account you play.")
+        allc = [r for i, r in enumerate(_link_rows() or []) if i and r and r[0] and len(r) > 4 and r[4] == "connected"]
+        if allc:
+            if st.button(f"Sync all connected accounts ({len(allc)})", key="plk_all", type="primary", help="Every connected game account on the PLL Links tab, one after the other. Each one updates its driver's page, stash, car and loadout."):
+                st.session_state["plk_all_res"] = sync_all(d)
+                st.rerun()
+        if st.session_state.get("plk_all_res"):
+            res = st.session_state["plk_all_res"]
+            okn = sum(1 for r in res if r["Result"] == "Synced")
+            (st.success if okn == len(res) else st.warning)(f"{okn} of {len(res)} synced.")
+            st.dataframe(pd.DataFrame(res), hide_index=True, width="stretch")
         for i, sid in enumerate(slots, start=1):
             with st.container(border=True):
                 st.markdown(f"**Game account {i}**" + ("" if sid in used else " (new)"))
@@ -4224,6 +4344,7 @@ def main():
         return
     if not login():
         return
+    revalidate_session()
     role = st.session_state["role"]
     if closed_beta() and role != "admin":
         st.markdown(css(role), unsafe_allow_html=True)
