@@ -2977,13 +2977,17 @@ def _pll_results(g, inv, d, rounds=None):
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def _wallet_from_sheet(owner):
-    """Coins and Pit Bucks from this owner's latest row on the PLL Inventory tab (written at every sync)."""
+def _wallets_from_sheet(owner):
+    """Coins and Pit Bucks for every linked account of this owner (slots owner, owner#2 ...), each from its latest row on the PLL Inventory tab."""
     ws = book("PLLSTATS_ID").worksheet("PLL Inventory")
+    out = {}
     for r in reversed(ws.get_values("A2:D2000")):
-        if len(r) >= 4 and (r[1] == owner or r[1].startswith(owner + "#")):
-            return int(float(r[2])), int(float(r[3])), r[0]
-    return None
+        if len(r) >= 4 and (r[1] == owner or r[1].startswith(owner + "#")) and r[1] not in out:
+            try:
+                out[r[1]] = (int(float(r[2])), int(float(r[3])), r[0])
+            except ValueError:
+                pass
+    return out
 
 
 @st.cache_data(ttl=15, show_spinner=False)
@@ -3015,22 +3019,29 @@ def rounds_banner(role):
 
 
 def wallet_chip():
-    """The coins and Pit Bucks chip for the top of the page (beta, linked admins). Fresh from the last sync, else from the last logged one."""
+    """Coins and Pit Bucks chips for the top of the page (beta, linked admins): one pair per linked game account, fresh from the last sync, else from the last logged one."""
     if not (beta_on() and is_admin() and len(link_key()) >= 24):
         return ""
-    owner, w = link_owner(), st.session_state.get("plk_wallet")
-    if not w or not (w[3] == owner or str(w[3]).startswith(owner + "#")):
-        try:
-            got = _wallet_from_sheet(owner)
-        except Exception:
-            got = None
-        if not got:
-            return ""
-        w = (*got, owner)
-    coins, pb, when = w[0], w[1], w[2]
+    owner = link_owner()
+    try:
+        w = dict(_wallets_from_sheet(owner))
+    except Exception:
+        w = {}
+    for slot, v in (st.session_state.get("plk_wallets") or {}).items():
+        if slot == owner or slot.startswith(owner + "#"):
+            w[slot] = v
+    if not w:
+        return ""
+    slots = sorted(w, key=lambda x: int(x.split("#")[1]) if "#" in x else 1)
     dot = lambda c: f'<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:{c};margin-right:5px"></span>'
-    return (f'<span class="hchip" title="Last synced {html_mod.escape(str(when))}">{dot("#F5C542")}{coins:,} coins</span>'
-            f'<span class="hchip" title="Last synced {html_mod.escape(str(when))}">{dot("#5AA9FF")}{pb:,} PB</span>')
+    out = ""
+    for slot in slots:
+        coins, pb, when = w[slot]
+        tag = (f'<b style="opacity:.75;margin-right:6px">Acct {slot.split("#")[1] if "#" in slot else 1}</b>' if len(slots) > 1 else "")
+        tip = html_mod.escape(f"Last synced {when}")
+        out += (f'<span class="hchip" title="{tip}">{tag}{dot("#F5C542")}{coins:,} coins</span>'
+                f'<span class="hchip" title="{tip}">{dot("#5AA9FF")}{pb:,} PB</span>')
+    return out
 
 
 def _link_one(d, owner):
@@ -3061,14 +3072,14 @@ def _link_one(d, owner):
                     except Exception:
                         pass
                     st.session_state["plk_last"+sx] = {"g": g, "inv": inv, "owner": owner, "rounds": rounds}
-                    st.session_state["plk_wallet"] = (g["coins"], g["pit_bucks"], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), owner)
+                    st.session_state["plk_wallets"] = {**(st.session_state.get("plk_wallets") or {}), owner: (g["coins"], g["pit_bucks"], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))}
                     notes = []
                     try:
                         inv_log(owner, g, inv)
                         link_mark(owner, "connected")
                     except Exception as e:
                         notes.append(f"Sync log not written: {type(e).__name__}: {str(e)[:160]}")
-                    _wallet_from_sheet.clear()
+                    _wallets_from_sheet.clear()
                     if d:
                         dv, cds, lft, eqc = sync_context(d, g, inv)
                         notes += apply_sync(d, dv, g, inv, cds, eqc, lft) if dv else \
@@ -3617,7 +3628,7 @@ def tab_combos(d, role, mine_drivers):
     else:
         t = THEMES.get(role, THEMES["admin"])
         car_all = [{"n": p, "c": L.PART_CAT.get(p, "P"), "top": 20 if L.part_group(p) == "Main" else 10} for p in car] if beta_on() else None
-        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all), height=(330 if car_all else 90) + 175 * ((len(combos) + 1) // 2), scrolling=True)
+        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all), height=(330 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
         st.caption("Pin ring = the area a part improves. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
                    "Which category a combo improves comes from the Settings tab.")
     comp = {r["Driver"]: float(r["Composite"]) for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}

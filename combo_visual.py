@@ -2,7 +2,7 @@
 
 Top: a drawn formula car with one pin per part. A pin shows the part's level (red under 5, amber 5 to 9, green 10 and up) and has a ring
 in the colour of the area it improves. Below: one card per combo, listing the parts it needs with a level bar for each, the weakest part
-marked, and − / + to try other levels. Pick a combo or a part and the car lights up exactly the parts involved. No lines cross anything."""
+marked, and − / + to try other levels. Pick a combo or a part and the car lights up exactly the parts involved. Under the cards, a two-column combo map draws links only for the picked item."""
 from __future__ import annotations
 
 import json
@@ -73,6 +73,20 @@ TEMPLATE = r"""
   .next{margin-top:8px;font-size:11.5px;padding:5px 8px;border-radius:8px;background:__BORDER__}
   .boost{margin-top:6px;font-size:11.5px;opacity:.8;display:none}
   .card.sel .boost{display:block}
+  #mapwrap{background:__CARD__;border:1px solid __BORDER__;border-radius:14px;padding:10px 10px 6px;margin-top:14px}
+  #mapwrap h4{margin:0 0 2px;font-size:14px}#maphint{font-size:12px;opacity:.75;margin:0 0 6px}
+  #map{width:100%;height:auto;display:block}
+  #map .nd{cursor:pointer;transition:opacity .2s}
+  #map .nd rect.bx{fill:__BORDER__;fill-opacity:.55;stroke:__BORDER__;stroke-width:1.5}
+  #map .nd:hover rect.bx{stroke:__ACCENT__}
+  #map .nd text{font:600 12px system-ui,sans-serif;fill:__TEXT__;dominant-baseline:central;pointer-events:none}
+  #map .nd text.v{font-weight:800;text-anchor:middle;fill:#fff}
+  #map .nd text.pc{font-weight:800;text-anchor:end}
+  #map .nd.on rect.bx{stroke:__ACCENT__;stroke-width:2.5;fill-opacity:.9}
+  #map .nd.dim{opacity:.22}
+  #map .col{font:700 11px system-ui,sans-serif;fill:__TEXT__;opacity:.55;letter-spacing:.06em;text-transform:uppercase}
+  #map path.ln{fill:none;stroke-width:3;stroke-linecap:round;opacity:.9}
+  #map path.ln.weak{stroke-dasharray:1 6;stroke-width:3.5}
   #empty{font-size:13px;opacity:.7;padding:14px 4px}
 </style>
 <script>
@@ -116,7 +130,8 @@ function build(){
       ${['ALL','E','H','A','R'].map(k => `<button class="chip" data-f="${k}">${k === 'ALL' ? 'All' : CAT[k]}</button>`).join('')}
       <span style="flex:1"></span><span style="font-size:12px;opacity:.7">A red edge marks the weakest part. Order</span>
       <select id="ord"><option value="close">Closest to the next step</option><option value="strong">Strongest first</option><option value="weak">Weakest first</option><option value="name">Name</option></select></div>
-    <div id="grid"></div>`;
+    <div id="grid"></div>
+    <div id="mapwrap"><h4>Combo map</h4><p id="maphint"></p><svg id="map" viewBox="0 0 700 100"></svg></div>`;
   if (DATA.car) document.getElementById('car').insertAdjacentHTML('beforeend', `<g id="pins">${pins}</g>`);
   document.getElementById('reset').onclick = () => { lv = Object.assign({}, LV0); render(); };
   document.getElementById('ord').onchange = e => { order = e.target.value; cards(); render(); };
@@ -126,11 +141,53 @@ function build(){
     g.onmouseenter = () => say(g.dataset.p); g.onmouseleave = () => say(null);
   });
   fit(); window.addEventListener('resize', fit);
-  cards();
+  mapBuild(); cards();
 }
 function fit(){
   const c = document.getElementById('car'); if (!c) return;
   c.style.setProperty('--k', Math.max(1, Math.min(1.35, 520 / Math.max(1, c.getBoundingClientRect().width))));
+}
+const MW = 700, RH = 34, TOP = 28;
+let MP = {}, MC = {};
+function mapBuild(){
+  const used = [...new Set(DATA.combos.flatMap(c => c.p))];
+  const co = {E:0,H:1,A:2,R:3,P:4};
+  const parts = used.map(n => partOf(n)).sort((a, b) => (co[a.c] ?? 5) - (co[b.c] ?? 5) || a.n.localeCompare(b.n));
+  const pi = Object.fromEntries(parts.map((p, i) => [p.n, i]));
+  const combos = DATA.combos.slice().sort((a, b) => avg(a) - avg(b) || a.n.localeCompare(b.n));
+  function avg(c){ return c.p.reduce((t, n) => t + pi[n], 0) / c.p.length; }
+  const H = TOP + Math.max(parts.length, combos.length) * RH + 8;
+  const slot = (n, i) => TOP + i * RH + RH / 2 - 2 + (n > 0 ? (Math.max(parts.length, combos.length) - n) * RH / 2 : 0);
+  let h = `<text class="col" x="8" y="14">Parts</text><text class="col" x="${MW - 8}" y="14" text-anchor="end">Combos</text><g id="lines"></g>`;
+  parts.forEach((p, i) => { const y = slot(parts.length, i); MP[p.n] = {x: 200, y};
+    h += `<g class="nd" data-k="part" data-id="${p.n}"><rect class="bx" x="4" y="${y - 13}" width="196" height="26" rx="8"/><rect x="4" y="${y - 13}" width="5" height="26" rx="2" fill="${CC[p.c] || '#8a94a3'}"/>
+      <text x="18" y="${y}">${p.n}</text><circle cx="180" cy="${y}" r="10" class="vb"/><text class="v" x="180" y="${y}">0</text></g>`; });
+  combos.forEach((c, i) => { const y = slot(combos.length, i); MC[c.n] = {x: 500, y};
+    h += `<g class="nd" data-k="combo" data-id="${c.n}"><rect class="bx" x="500" y="${y - 13}" width="196" height="26" rx="8"/>
+      <text x="510" y="${y}">${c.n}</text><text class="pc" x="688" y="${y}">0%</text></g>`; });
+  const m = document.getElementById('map'); m.setAttribute('viewBox', `0 0 ${MW} ${H}`); m.innerHTML = h;
+  m.querySelectorAll('.nd').forEach(g => g.onclick = () => pick(g.dataset.k, g.dataset.id));
+}
+function mapRender(rel){
+  document.querySelectorAll('#map .nd').forEach(g => {
+    const k = g.dataset.k, id = g.dataset.id;
+    if (k === 'part'){ const v = lv[id] || 0; g.querySelector('.vb').style.fill = stColor(v); g.querySelector('text.v').textContent = v; }
+    else { const s = state(DATA.combos.find(c => c.n === id)); const t = g.querySelector('text.pc'); t.textContent = s.status === 'LOCKED' ? 'locked' : s.strength + '%'; t.style.fill = sKey(s.status); }
+    g.classList.toggle('on', !!sel && sel.kind === k && sel.id === id);
+    g.classList.toggle('dim', !!rel && !(k === 'part' ? rel.parts.has(id) : rel.combos.has(id)));
+  });
+  let d = '';
+  if (sel){
+    const cs = sel.kind === 'combo' ? DATA.combos.filter(c => c.n === sel.id) : DATA.combos.filter(c => c.p.includes(sel.id));
+    cs.forEach(c => { const s = state(c);
+      c.p.forEach(n => { if (sel.kind === 'part' && n !== sel.id) return;
+        const a = MP[n], b = MC[c.n], mx = (a.x + b.x) / 2, weak = s.status !== 'FULL' && s.weak.includes(n) && s.weak.length < c.p.length;
+        d += `<path class="ln${weak ? ' weak' : ''}" d="M${a.x} ${a.y}C${mx} ${a.y} ${mx} ${b.y} ${b.x} ${b.y}" style="stroke:${weak ? 'var(--bad)' : sKey(s.status)}"/>`; }); });
+  }
+  document.getElementById('lines').innerHTML = d;
+  document.getElementById('maphint').textContent = !sel ? 'Pick a combo or a part and only its links are drawn.'
+    : sel.kind === 'combo' ? `${sel.id}: lines run from each part it needs. Dotted red marks the weakest part, the one holding the combo back.`
+    : `${sel.id}: lines run to the combos that use it. Line colour is that combo's status.`;
 }
 function pick(kind, id){ sel = (sel && sel.kind === kind && sel.id === id) ? null : {kind, id}; render(); }
 function visible(){
@@ -201,6 +258,7 @@ function render(){
     el.classList.toggle('sel', !!sel && sel.kind === 'combo' && sel.id === c.n);
     el.classList.toggle('dim', !!rel && !rel.combos.has(c.n));
   });
+  mapRender(rel);
   say(null);
 }
 build();
