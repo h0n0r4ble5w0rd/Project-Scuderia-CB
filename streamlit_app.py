@@ -2144,13 +2144,14 @@ def tab_standings(d, pairs, admin, role):
     ovr["Partner"] = ovr["Driver"].map(lambda n: pm.get(n, ("", "", ""))[0])
     ovr["Pair rank"] = ovr["Driver"].map(lambda n: pm.get(n, ("", "", ""))[1])
     medal = {1: "🥇", 2: "🥈", 3: "🥉"}
-    ovr["#"] = ovr["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
-    podium(ovr)
     own = set(st.session_state.get("own", {}))
-    if own:
-        ovr["Driver"] = ovr["Driver"].map(lambda n: f"{n} ⭐" if n in own else n)
-    st.caption("Lower is better. Pair rank orders the CURRENT pairs by their average composite (a pair waiting on a first result is listed last)." + (" ⭐ marks your drivers." if own else ""))
+    mark = (lambda df: df.assign(Driver=df["Driver"].map(lambda n: f"{n} ⭐" if n in own else n))) if own else (lambda df: df)
+    star = " ⭐ marks your drivers." if own else ""
     if admin:
+        ovr["#"] = ovr["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
+        podium(ovr)
+        ovr = mark(ovr)
+        st.caption("Lower is better. Pair rank orders the CURRENT pairs by their average composite (a pair waiting on a first result is listed last)." + star)
         show_table(by_rank(ovr))
         top = ovr.dropna(subset=["Composite"]).nsmallest(15, "Composite")[["Driver", "Composite"]]
         try:
@@ -2159,10 +2160,19 @@ def tab_standings(d, pairs, admin, role):
             st.bar_chart(top.set_index("Driver")["Composite"], color="#E10600")
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]
     else:
-        st.markdown(f"**{role}**")
-        show_table(by_rank(ovr[ovr["Team"] == role])[["#", "Driver", "Composite", "Daily AVG", "Partner", "Pair rank"]])
-        st.markdown("**League**")
-        show_table(by_rank(ovr)[["#", "Driver", "Team", "Composite", "Partner", "Pair rank"]])
+        # A team sees its own leaderboard first: ranked within the team, with the league rank alongside.
+        mine = by_rank(ovr[ovr["Team"] == role]).copy()
+        mine["League rank"] = pd.to_numeric(mine["Rank"], errors="coerce").astype("Int64")
+        mine["Rank"] = pd.to_numeric(mine["Composite"], errors="coerce").rank(method="min")
+        mine["#"] = mine["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
+        st.subheader(f"{role} leaderboard")
+        podium(mine)
+        mine = mark(mine)
+        st.caption(f"Drivers ranked within {role} by composite. Lower is better. League rank is the place across every team." + star)
+        show_table(mine.sort_values("Rank", na_position="last", kind="stable")[["#", "Driver", "Composite", "Daily AVG", "League rank", "Partner"]])
+        with st.expander("League leaderboard (all teams)"):
+            ovr["#"] = ovr["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
+            show_table(by_rank(mark(ovr))[["#", "Driver", "Team", "Composite", "Partner", "Pair rank"]])
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Known synergy"]
     st.markdown("**Team ranking**")
     tr = team_ranking(d["teams"])
@@ -2174,8 +2184,19 @@ def tab_standings(d, pairs, admin, role):
     st.markdown("**Pair ranking**")
     if pairs.empty:
         st.caption("No pairs yet.")
-    else:
+    elif admin:
         show_table(pairs[cols])
+    else:
+        mp = pairs[pairs["Team"] == role].copy()
+        if mp.empty:
+            st.caption("No pairs for your team yet.")
+        else:
+            mp = mp.rename(columns={"Pair rank": "League pair rank"})
+            mp.insert(0, "Pair rank", pd.to_numeric(mp["Avg composite"], errors="coerce").rank(method="min").astype("Int64"))
+            st.caption(f"{role}'s current pairs, ranked within the team. League pair rank is the place across every team.")
+            show_table(mp[["Pair rank", "Driver A", "Driver B", "Avg composite", "League pair rank", "Known synergy"]])
+        with st.expander("League pair ranking (all teams)"):
+            show_table(pairs[cols])
 
 
 def tab_knowledge(d, role, mine_drivers):
