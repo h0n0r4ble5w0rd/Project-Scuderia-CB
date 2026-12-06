@@ -1,6 +1,11 @@
 """Short, player-facing patch notes shown in the sidebar. Newest first: (version, tag, date, items)."""
-VERSION = "2.0"
+VERSION = "2.0.1"
 PATCHES = [
+    ("2.0.1", "FIX", "Dec 5", [
+        "❄️ **The Snow Show is in the data:** all 8 players are on Daily, Vej, Ladder and the standings (team \"Snow\"), with short names like the other teams: Noone, Exo, Nathan, Zie, Bari, Exc, Kayrac, Ukkasha. Their game accounts are saved, so Scan picks up their races.",
+        "🔧 **Car planner, more ways to decide:** Best value now, Combos, By section and Side by side. Start the targets from any of them.",
+        "📊 **Recommendations lean on the data:** a part is scored by how many levels it sits below what the data asks: a blend of the better drivers, the league average and the Ranked maps, each weighted by how many drivers back it. This also drives the auto builds.",
+    ]),
     ("2.0", "NEW", "Dec 5", [
         "🔒 **Stay signed in:** tick the box at login and you stay in for 30 days on that device. Log out any time from the side menu.",
         "🔒 **Claimed drivers are protected:** once a driver is claimed, team logins can still look at it but can't change anything. Only the owner or an admin can edit.",

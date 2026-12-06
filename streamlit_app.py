@@ -15,7 +15,8 @@ import pll_logic as L
 import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
-if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
+import pll_advice as AD
+if not (hasattr(L, "parse_effect_map") and hasattr(L, "want_level")):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
 st.set_page_config(page_title="PLL Assistant", page_icon="🏁", layout="wide")
@@ -590,7 +591,7 @@ def _load_once():
     stats = gc.open_by_key(st.secrets["app"]["PLLSTATS_ID"])
 
     ovr_g = _vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0]
-    teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I8", "Pairs!F1:O47", "Synergy!A4:E100"])
+    teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I9", "Pairs!F1:O47", "Synergy!A4:E100"])
     core = ["Driver!A1:I60", "Car!A1:Z60", "Car!AA1:AJ60", "Skills!A1:AD400", "Sponsors!A1:AD200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
     opt = ["Stash!A1:G3000", "Settings!A1:P60"]
     try:
@@ -1175,27 +1176,60 @@ def tab_planner(d, name):
         st.warning("No car data on file for this driver. Fill in the Current column; it is saved to the sheet as you go.")
         sheet_cur = {p: 0 for p in car_parts(d)}
     parts = list(sheet_cur)
-    rec = L.recommend_combo_upgrades(d["costs"], sheet_cur, d["costs"]["combos"])
-    st.markdown("**Recommended upgrades**")
-    st.caption("Unlock means every listed part at 5. Complete means every part at 10. Cheapest first.")
-    if rec:
-        st.dataframe(pd.DataFrame(rec).drop(columns=["_parts", "_target"]).head(6), hide_index=True, width="stretch", column_config=NUM_CFG)
-    else:
-        st.caption("Every combo is complete.")
+    costs_, combos_ = d["costs"], d["costs"]["combos"]
+    try:
+        trends = trends_for(d)
+    except Exception:
+        trends = {}
+    ranked_rows = d["ranked"].to_dict("records") if "ranked" in d and not d["ranked"].empty else []
+    rec = AD.combo_takes(costs_, sheet_cur, combos_, d.get("assign"))
+    val = AD.value_steps(costs_, sheet_cur, combos_, trends, top=8)
+    sec = AD.section_rows(costs_, sheet_cur, combos_, trends, ranked_rows, d.get("assign"))
+    st.markdown("**What to upgrade next: four ways to look at it**")
+    if trends.get("drivers_with_data"):
+        st.caption(f"Based on your car, {trends['drivers_with_data']} drivers with data, and what the Ranked maps ask for. Pick a view, then start the targets below from it.")
+    t_val, t_cmb, t_sec, t_cmp = st.tabs(["Best value now", "Combos", "By section", "Side by side"])
+    with t_val:
+        st.caption("Each step is scored on what it gives for its coins today: how many levels it closes toward what the data asks (a blend of the better drivers, the league average and the Ranked maps, each weighted by how many drivers back it), plus how far it moves a combo. Higher value is better.")
+        if val:
+            st.dataframe(pd.DataFrame(val)[["Step", "Coins", "Combos", "Why", "Value"]], hide_index=True, width="stretch", column_config=NUM_CFG)
+        else:
+            st.caption("Nothing left to buy.")
+    with t_cmb:
+        st.caption("Unlock means every listed part at 5, complete means every part at 10. Ranked by coins for each 10% of combo strength. 'Also lifts' lists other combos that share a part you would raise.")
+        if rec:
+            st.dataframe(pd.DataFrame(rec).drop(columns=["_parts", "_target", "_gain"]), hide_index=True, width="stretch", column_config=NUM_CFG)
+        else:
+            st.caption("Every combo is complete.")
+    with t_sec:
+        st.caption("Which area is worth feeding. It weighs how weak the area is, how many Ranked maps lean on it, the gap to what the data asks, and how many combos it feeds. Pit counts less because maps do not rank on it.")
+        if sec:
+            st.dataframe(pd.DataFrame(sec).drop(columns=["_score", "_c", "_parts", "_coins"], errors="ignore"), hide_index=True, width="stretch", column_config=NUM_CFG)
+    with t_cmp:
+        cmpr = AD.compare_takes(costs_, sheet_cur, combos_, trends, ranked_rows, d.get("assign"))
+        if cmpr:
+            st.dataframe(pd.DataFrame(cmpr), hide_index=True, width="stretch", column_config=NUM_CFG)
+            st.caption("The views often disagree. Combos buy the biggest jump in one go, a section builds a base the maps lean on, and best value is the cheapest gain this minute.")
     stats_block(d, name)
 
     plans = plans_for(name)
     opts = ["Start fresh"] + [f"{pl['Plan name']} ({pl['Status']}, {pl['Updated'] or pl['Date']})" for _, pl in plans]
     pick = st.selectbox("Reopen a saved plan", opts, key=f"pl_open_{name}")
     reopened = plans[opts.index(pick) - 1][1] if pick != opts[0] else None
-    srcs = ["My current car"] + [f"Combo: {r['Combo']} ({r['Step'].lower()})" for r in rec[:6]]
+    srcs = ["My current car"] + (["Best value: the first 3 picks"] if val else []) + [f"Section: {r['Section']}, every part to 10" for r in sec[:2] if r["All to 10"] > 0] \
+        + [f"Combo: {r['Combo']} ({r['Step'].lower()})" for r in rec[:6]]
     src = st.selectbox("Start the targets from", srcs, key=f"pl_src_{name}", disabled=reopened is not None)
     start = dict(sheet_cur)
     if reopened:
         lv = L.parse_levels(reopened["Levels"])
         start = {p: lv.get(p, sheet_cur[p]) for p in parts}
+    elif src.startswith("Best value"):
+        start = AD.targets_after(sheet_cur, val[:3])
+    elif src.startswith("Section: "):
+        r = next(x for x in sec if src.startswith(f"Section: {x['Section']},"))
+        start = L.targets_for_combo(sheet_cur, r["_parts"], 10)
     elif src.startswith("Combo: "):
-        r = rec[srcs.index(src) - 1]
+        r = next(x for x in rec if src.startswith(f"Combo: {x['Combo']} "))
         start = L.targets_for_combo(sheet_cur, r["_parts"], r["_target"])
     auto_key = f"auto_{name}"
     if ai_on():
