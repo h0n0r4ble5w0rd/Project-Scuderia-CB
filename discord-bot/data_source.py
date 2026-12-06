@@ -33,7 +33,7 @@ class Data:
         def get():
             try:
                 req = urllib.request.Request("https://racing.mdesigns.dk/", headers={"User-Agent": "PLL-Assistant-bot"})
-                body = urllib.request.urlopen(req, timeout=5).read(1_500_000).decode("utf-8", "replace")
+                body = urllib.request.urlopen(req, timeout=2).read(1_500_000).decode("utf-8", "replace")
                 m = re.search(r'dailyTime\\*"\s*:\s*\\*"(\d{1,2}):(\d{2})', body)
                 return (int(m.group(1)), int(m.group(2))) if m else None
             except Exception:
