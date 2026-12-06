@@ -112,8 +112,12 @@ def _on(hex_color):
     return "#14161c" if (0.299 * r + 0.587 * g + 0.114 * b) > 150 else "#ffffff"
 
 
-@functools.lru_cache(maxsize=16)
 def css(role):
+    return _css(role, beta_on())
+
+
+@functools.lru_cache(maxsize=16)
+def _css(role, _beta):
     t = THEMES.get(role, THEMES["admin"])
     on = _on(t["accent"])
     art_css = ""
