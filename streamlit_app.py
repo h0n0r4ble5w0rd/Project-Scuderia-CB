@@ -3628,7 +3628,7 @@ def tab_combos(d, role, mine_drivers):
     else:
         t = THEMES.get(role, THEMES["admin"])
         car_all = [{"n": p, "c": L.PART_CAT.get(p, "P"), "top": 20 if L.part_group(p) == "Main" else 10} for p in car] if beta_on() else None
-        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all), height=(370 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
+        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all, team=role if role in THEMES else "admin"), height=(370 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
         st.caption("Pin ring = the area a part improves. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
                    "Which category a combo improves comes from the Settings tab.")
     comp = {r["Driver"]: float(r["Composite"]) for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}

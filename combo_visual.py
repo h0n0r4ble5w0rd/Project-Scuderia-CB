@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 
-from pll_car import CAR_SVG, PIN_POS
+from pll_car import PIN_POS, car_svg
 
 TEMPLATE = r"""
 <div id="root"></div>
@@ -261,14 +261,14 @@ build();
 """
 
 
-def build_html(parts, combos, levels, theme, car=None):
+def build_html(parts, combos, levels, theme, car=None, team=None):
     """parts = [{'n','c','top'}] (the parts combos use), combos = [{'n','b','p':[part names],'cats':'ER'}], levels = {part: level}.
     car = [{'n','c','top'}] for every car part: when given, the formula car with level pins is drawn above the cards."""
     names = [p["n"] for p in parts] + [p["n"] for p in (car or [])]
     data = {"parts": parts, "combos": combos, "levels": {n: int(levels.get(n, 0)) for n in names}}
     if car:
         data["car"] = car
-    html = TEMPLATE.replace("__CARSVG_JS__", json.dumps(CAR_SVG).replace("</", "<\\/") if car else '""')
+    html = TEMPLATE.replace("__CARSVG_JS__", json.dumps(car_svg(team or "admin")).replace("</", "<\\/") if car else '""')
     for k, v in {"__TEXT__": theme["text"], "__CARD__": theme["card"], "__BORDER__": theme["border"], "__ACCENT__": theme["accent"]}.items():
         html = html.replace(k, v)
     return html.replace("__POS__", json.dumps(PIN_POS)).replace("__DATA__", json.dumps(data).replace("</", "<\\/"))
