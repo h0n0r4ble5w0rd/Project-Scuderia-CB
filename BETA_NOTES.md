@@ -1,0 +1,71 @@
+# 🧪 PLL Assistant closed beta
+
+The beta is the `beta` branch of this repo. The live app keeps running from `main`, so nothing here changes it.
+
+## What is different in the beta
+- **Admins only.** Anyone else who logs in sees a "closed beta" page and no data is loaded for them.
+- **BETA chip** in the header, a warning on the login page, and the browser tab says "(beta)".
+- **🧭 Menu layout (experimental):** the left menu holds Home, Build, Knowledge and Ranked (plus an Admin group for admins: Synergy, Accounts, Trends). A page with sections opens them right under it, and the page and section are kept in the address (`?page=Knowledge&sub=Combos`).
+  - Home: Standings, Teams (admins see every team, a team login sees its own).
+  - Build: Car Planner, Driver Skills, Loadout, Stash. A claimed driver is view-only for team logins.
+  - Knowledge: Cards, Combos, Prices. Trends: Vej, Ladder, Builds vs results.
+  - Ranked: Maps (opens first: a card per map coloured by priority, red Engine, green Handling, blue Aero, amber Reliability, with the car split, the driver stats used, pit plan and notes; search and a priority filter), Strategy (tire and fuel plans per map for 4, 6, 8 and 10 laps) and Basic knowledge (tire duration, systems, nitro usage, built from the sheet).
+  - Optional: a PLLStats tab named `Ranked Basics` (Topic, Text) adds team notes under Tire duration, Systems and Nitro usage. Any other topic shows under More notes. No tab, no notes.
+  - **Round timers banner** (`pll_rounds.py`): under the header, the next ranked round (map, type, countdown), the two after it (type only, the game publishes no map yet) and the daily race countdown. Reads the game's live socket (`/rt`, the same feed its own Live page uses) and the daily time on its home page (UTC). It tries without a sign-in first, then with the owner's linked session if there is one. Refreshes every 20 s; timers tick in the browser.
+- **👤 My profile** is not in the menu. Tap the avatar card at the top: it drops down with My profile (Overview, Race data), Account settings (change password, link another game account; personal accounts only) and Log out. The admin panel is still Admin, Accounts.
+- **👁 View as (admins, beta only):** a selector under the pill shows the app as the Edge, BMW, Carbon or Ferrari team login (their theme, their drivers, claimed drivers view-only). Anything saved while viewing is saved for real. Pick Admin to go back. A team login can never switch.
+- A toggle at the bottom of the menu switches back to the old tabs.
+- **🎨 Art (beta only):** all drawn in code in `pll_art.py` (nothing to download, nothing copied from a real logo). Menu and section icons use the team's accent colour (the picked item flips to readable text), and the header carries a faint, feathered copy of the team logo. Medals for 1st to 3rd on the Standings podium, a tier hexagon and a top-10 medal on the driver card, racing header art on every page and the login, small pictures for empty pages (no drivers, no data, closed beta), and a favicon (`assets/art/`). Your four team logos are untouched. The menu icons are drawn by CSS and matched to each menu item by its text (a tiny script in the sidebar tags the items), so they don't depend on widget keys.
+- **🟣 Admin colours (beta only):** admin is violet instead of red on black, so it no longer looks like Carbon. The live app keeps the old red until this is merged.
+- **📈 Trends tab (admin):** Vej and Ladder by day, who is improving or slipping, odd results (you pick how odd), team medians, driver comparison lines, and builds vs results.
+- Version shows as **2.1-beta** in the patch notes (kept in `patch_notes_beta.py`, so `patch_notes.py` is identical on both branches).
+
+## Set it up on Streamlit Cloud (one time, about 5 minutes)
+1. Streamlit Community Cloud, **Create app**, same repo `h0n0r4ble5w0rd/Project-Scuderia-CB`.
+2. **Branch:** `beta`. **Main file:** `streamlit_app.py`.
+3. Pick a different web address, for example `pll-beta`.
+4. **Advanced settings, Secrets:** paste the same secrets as the live app, then change/add:
+   - `BETA = "true"` under `[app]`
+   - a different, long random `SESSION_SECRET` under `[app]`
+5. Optional extra lock: in the app's **Share** settings, set it to private and invite only your own email. Then people need both that and an admin login.
+
+## Things to know
+- The beta uses the **same Google Sheets** as the live app, so anything you save there is real. For a safe sandbox, make copies of PLLTrack and PLLStats, share them with the service account, and put the copies' IDs in the beta's secrets.
+- AI features stay off unless you set `AI_FEATURES = "true"` in the beta's secrets.
+- Updating the beta: any push to `beta` redeploys it.
+
+## Branch workflow
+- **Live fixes** go on `main`. Then bring them into the beta: `git checkout beta && git merge main`.
+- **New features** go on `beta` first. Everything beta-only sits behind the `BETA` flag, so merging `beta` into `main` is safe: the live app looks the same until a feature is opened up.
+- **Going live:** `git checkout main && git merge beta`, then in `patch_notes.py` bump `VERSION` and add the new entry, and open up any tab you want live (remove its `beta_on()` check).
+- Beta-only files: `patch_notes_beta.py`, `BETA_NOTES.md`. `pll_trends.py` is only used when `BETA` is on.
+
+
+## PLL account link (admins, beta only)
+
+- **Several game accounts per profile:** the panel shows one box per game account (up to 6). The first keeps the profile's name; the others are saved as `name#2`, `name#3` on the PLL Links tab. Each syncs on its own and goes to whichever driver its game handle matches.
+
+Turns on when `LINK_KEY` is set under `[app]` in the **beta's** Secrets: a long random value of 24+ characters you make up yourself (a different one from SESSION_SECRET and from the live app). Keep it out of chat and the repo.
+
+- Sign-in uses the game's own email code. Only the session cookie is kept, sealed with LINK_KEY and tied to the owner, on a `PLL Links` tab in PLLStats. The email and the code are never stored.
+- **Sync now** reads your garage and card pages (the data the game embeds in them): coins, Pit Bucks, car and part levels, driver stats, cards, ladder rank and tier, ballast and recent races. It adds a row to `PLL Inventory` and keeps your latest card list on `PLL Cards`. Nothing touches the main sheet tabs until you press an Update button, and each shows what will change first. It needs your handle saved on the Settings tab so it knows which driver you are.
+- **Disconnect and delete** removes the row. Changing LINK_KEY makes every saved session unreadable, which is the quick way to cut everything off.
+- The game has no public API. These calls are the ones its own login page makes, so they can change without warning.
+
+- **Ladder:** Sync reads your own rounds from your ladder league page (the one the garage links to, for example Champions League), looks up each round's date, and fills the Ladder tab with the race finish for that day. Friendly leagues are skipped. Qualifying place and points are shown but not written.
+- **Cards and loadout:** the stash update and the Log this as my loadout button write to the Stash and Loadout Log tabs, so the assistant's driver_overview tool now sees the cards held and the latest loadout.
+
+- **Driver pages (PLLDrivers sheet):** one tab per driver, rewritten at every Sync (wallet, car, crew, stats, combos, equipped loadout, cards, chests) with a coins and Pit Bucks history at H:M. Race results are not included. The sheet ID defaults to the PLLDrivers sheet; override with `PLLDRIVERS_ID` under [app]. Share the sheet with the app's service account as Editor.
+- **Card names:** `pll_sync.match_card_name` maps the game's names to the Skills and Sponsors tab names (words in order, last word may be a longer word). Names with no match are listed and never written.
+- **Stay signed in:** the signed token is kept in a cookie and in the page address (`?s=`) for browsers that refuse the cookie. Treat the address like a password.
+- **Advice pages:** with the new menu on, Stash and Loadout only advise (`reco_stash`, `reco_loadout`); the old edit pages stay for the tab layout. Sync writes the Stash tab and Loadout Log itself (`apply_sync`).
+
+- **Planner takes (`pll_advice.py`):** value steps, combo takes, section rows and a side-by-side of the four ways to spend the same coins. Pit is weighted lower because few maps lean on it.
+- **Driver Skills advice:** `reco_skills` with four takes. The stats are written by Sync (`apply_sync` now also writes car levels and driver stats when they differ).
+- **Ranked admin editing:** `ranked_write_map` (Ranked tab row by map name, adds the map if new) and `ranked_notes_save` (rewrites the Ranked Basics tab, creating it if missing). Both refuse non-admins. The service account needs Editor on PLLStats, which it already has.
+
+- **Data-driven recommendations:** `pll_logic.league_trends` also returns the league-wide averages (`car_all_avg`, `stat_all_avg`) and `ranked_maps`. `want_level` blends better drivers, league average and Ranked maps (weights n/(n+3), half weight for the league average, maps n/(n+2)); `data_value` scores a step by levels closed toward that target. Used by `pll_advice`, `auto_car_plan` and `auto_driver_build`.
+
+- **Patch notes** have their own page in the menu (own tab in the old layout). Every patch uses one format: New, Better, Fixed. Live notes are in `patch_notes.py`, beta-only ones in `patch_notes_beta.py`.
+
+- Combo page: `combo_visual.py` + `pll_car.py` draw a plain car with part-level pins and one card per combo (replaces the old map with crossing lines).

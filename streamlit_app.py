@@ -1,10 +1,12 @@
 """Pit Lane Legends assistant: password-locked Streamlit app on top of the PLLTrack / PLLStats Google Sheets."""
 import base64
 import datetime as dt
+import functools
 import hashlib
 import hmac
 import json
 import os
+import time
 
 import pandas as pd
 import streamlit as st
@@ -15,11 +17,58 @@ import pll_logic as L
 import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
+import pll_throttle as PT
+import pll_discord as PD
+import pll_claim as PCL
+import pll_trends as TR
+import pll_art as ART
+import pll_ranked as RK
+import pll_link as PLK
+import pll_rounds as PR
+import pll_garage as PLG
+import pll_sync as PSY
+import pll_driver_page as DP
 import pll_advice as AD
 if not (hasattr(L, "parse_effect_map") and hasattr(L, "want_level")):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
-st.set_page_config(page_title="PLL Assistant", page_icon="🏁", layout="wide")
+def beta_on() -> bool:
+    """Closed beta build: only admins get in, and the beta-only tabs show. Set BETA = "true" under [app] on the beta deployment."""
+    try:
+        return str(st.secrets.get("app", {}).get("BETA", "false")).lower() in ("1", "true", "yes")
+    except Exception:
+        return False
+
+
+def menu_on():
+    """The beta side-menu layout is showing (its icons are drawn by CSS, so button and title text stays plain)."""
+    return beta_on() and st.session_state.get("exp_layout", True)
+
+
+def lbl(emoji, text):
+    return text if menu_on() else f"{emoji} {text}"
+
+
+def hico(name, text, level=3):
+    """A heading with a team-coloured icon in the beta; the old emoji heading elsewhere."""
+    if beta_on():
+        acc = THEMES.get(st.session_state.get("role"), THEMES["admin"])["accent"] if "THEMES" in globals() else "currentColor"
+        st.markdown(f'<h{level} style="margin:.6rem 0 .2rem">{ART.inline_icon(name, 20 if level < 4 else 17, acc)}{html_mod.escape(text)}</h{level}>', unsafe_allow_html=True)
+    else:
+        st.markdown("#" * level + f" {EMOJI_FOR.get(name, '')} {text}")
+
+
+EMOJI_FOR = {"Tires": "🛞", "Systems": "⚙️", "Nitro": "⚡", "Notes": "📝", "Push": "⏩", "Attack": "🎯", "Fuel": "⛽", "Pit": "🔧"}
+
+
+def _page_icon():
+    from pathlib import Path
+    f = Path(__file__).parent / "assets" / "art" / "favicon.png"
+    return str(f) if beta_on() and f.exists() else ("🧪" if beta_on() else "🏁")
+
+
+st.set_page_config(page_title="PLL Assistant (alpha)" if beta_on() else "PLL Assistant", page_icon=_page_icon(), layout="wide", initial_sidebar_state="auto")
+HERO_ART = ART.data_uri(ART.hero_art())
 
 TEAMS = ["Edge", "BMW", "Carbon", "Ferrari", "Snow"]
 PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": (40, 47), "Snow": (51, 58)}  # 1-based data rows on Pairs
@@ -54,6 +103,8 @@ THEMES = {
     "Carbon": dict(bg="#0A0A0A", text="#F2F4F8", hero_bg="#D00000", hero_text="#FFFFFF", card="#171717", border="#2E2E2E", accent="#D00000"),
     "admin": dict(bg="#0E1117", text="#F2F4F8", hero_bg="linear-gradient(90deg,#E10600 0%,#7A0300 100%)", hero_text="#FFFFFF", card="#161B26", border="#2A3142", accent="#E10600"),
 }
+if beta_on():  # the live admin theme is red on black, which reads as Carbon. In the beta, admin gets its own violet.
+    THEMES["admin"] = dict(bg="#140F2B", text="#F2F4F8", hero_bg="linear-gradient(90deg,#7C3AED 0%,#2E1F7A 100%)", hero_text="#FFFFFF", card="#1D1741", border="#3B2F7D", accent="#8B5CF6")
 SITE = "https://racing.mdesigns.dk/leaderboard"
 
 
@@ -65,8 +116,21 @@ def _on(hex_color):
 
 
 def css(role):
+    return _css(role, beta_on())
+
+
+@functools.lru_cache(maxsize=16)
+def _css(role, _beta):
     t = THEMES.get(role, THEMES["admin"])
     on = _on(t["accent"])
+    art_css = ""
+    if beta_on():  # racing art behind the header, plus a faint, oversized copy of the team logo
+        art_css = (".hero{background:url(\"" + HERO_ART + "\") right center/cover no-repeat," + t["hero_bg"] + "}.hero:after{display:none}"
+                   + ART.icon_css_by_name(t["accent"]) +
+                   ".hero>*{position:relative;z-index:1}"
+                   ".hero:before{content:\"\";position:absolute;z-index:0;right:4%;top:50%;height:200%;aspect-ratio:1;transform:translateY(-50%);pointer-events:none;"
+                   "background:url(\"" + team_logo(role) + "\") center/contain no-repeat;opacity:.16;"
+                   "-webkit-mask-image:radial-gradient(closest-side,#000 45%,transparent 100%);mask-image:radial-gradient(closest-side,#000 45%,transparent 100%)}")
     return f"""<style>
 @import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Inter:wght@400;500;600&display=swap');
 html,body,.stApp{{font-family:'Inter',system-ui,sans-serif}}
@@ -126,6 +190,24 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .sbar .sb{{flex:1;height:7px;border-radius:5px;background:rgba(127,127,127,.28);overflow:hidden}}
 .sbar .sb div{{height:100%;border-radius:5px;background:linear-gradient(90deg,{t['accent']}aa,{t['accent']})}}
 .stApp [data-testid="stSidebar"] h3,.stApp [data-testid="stSidebar"] .sidehead{{font:700 .78rem 'Rajdhani',sans-serif;letter-spacing:.14em;text-transform:uppercase;opacity:.7}}
+.stApp [data-testid="stSidebar"] .st-key-navsub{{margin:-2px 0 6px 16px;padding-left:8px;border-left:2px solid {t['accent']}}}
+.stApp [data-testid="stSidebar"] .st-key-navsub [role="radiogroup"] label{{padding:5px 10px;font-size:.92rem}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox{{position:relative}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox .sidecard{{margin-bottom:0;cursor:pointer}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox .sidecard:hover{{border-color:{t['accent']}}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox .chev{{margin-left:auto;opacity:.6;font-size:.8rem}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox [data-testid="stPopover"]{{position:absolute;inset:0}}
+.stApp [data-testid="stSidebar"] .st-key-pillbox [data-testid="stPopover"] button{{height:100%;opacity:0}}
+.stApp [data-testid="stSidebar"] [data-testid="stPopover"] button{{width:100%;justify-content:flex-start;background:{t['card']};border:1px solid {t['border']};border-radius:999px;padding:6px 14px;font-weight:700}}
+.stApp [data-testid="stSidebar"] .st-key-pill_profile button{{width:100%;justify-content:flex-start;background:{t['card']};border:1px solid {t['border']};border-radius:999px;padding:6px 14px;font-weight:700}}
+.stApp [data-testid="stSidebar"] .st-key-pill_profile button:hover{{border-color:{t['accent']}}}
+.stApp [data-testid="stSidebar"] .st-key-pill_logout button{{width:100%;border-radius:999px;padding:2px 14px;min-height:0;opacity:.85}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"]{{gap:4px}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"] label{{width:100%;padding:8px 12px;border-radius:10px;border:1px solid transparent;cursor:pointer}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"] label>div:first-child{{display:none}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"] label:hover{{background:{t['card']};border-color:{t['border']}}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){{background:{t['accent']};color:{on};border-color:{t['accent']}}}
+.stApp [data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p{{color:{on};font-weight:700}}
 .pn-ver{{display:flex;align-items:center;gap:8px;margin:10px 0 4px}}
 .pn-ver b{{font:700 1.05rem 'Rajdhani',sans-serif}}
 .pn-tag{{font-size:.66rem;font-weight:700;padding:1px 8px;border-radius:999px;background:{t['accent']};color:{on}}}
@@ -152,6 +234,7 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .prow .pb div{{height:100%}}
 .csec{{font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;opacity:.65;margin-top:8px}}
 .hero .htag{{font-size:.74rem;font-weight:700;letter-spacing:.18em;text-transform:uppercase;opacity:.8}}
+{art_css}
 .flagbar{{height:10px;border-radius:6px;margin:0 0 14px;opacity:.85;
   background:repeating-conic-gradient(#fff 0 25%,#111 0 50%) 0 0/20px 20px}}
 .ribbon{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:0 0 14px}}
@@ -167,7 +250,21 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
   padding:12px 8px 10px;box-shadow:0 6px 18px rgba(0,0,0,.28)}}
 .pstep.p1{{padding-top:22px;border-color:#E8B923;box-shadow:0 6px 22px #E8B92344}}
 .pstep.p2{{border-color:#B8C0CC}}.pstep.p3{{border-color:#C9804B}}
-.pstep .pm{{font-size:1.7rem}}
+.mapgrid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px;margin:8px 0 14px}}
+.mcard{{background:linear-gradient(135deg,color-mix(in srgb,var(--pc) 16%,{t['card']}),{t['card']} 60%);border:1px solid {t['border']};border-left:6px solid var(--pc);border-radius:14px;padding:12px 14px}}
+.mhead{{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}}
+.mhead b{{font:700 1.2rem 'Rajdhani',sans-serif;letter-spacing:.03em}}
+.rchip{{display:inline-block;font-size:.7rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding:2px 10px;border-radius:999px;background:var(--pc);color:#fff}}
+.rlegend{{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:2px 0 6px}}.rlegend small{{opacity:.7;margin-right:4px}}
+.mcols{{display:grid;grid-template-columns:1fr 1fr;gap:6px 16px}}.mcols small,.tlabel{{display:block;font-size:.68rem;text-transform:uppercase;letter-spacing:.1em;opacity:.65;margin-bottom:3px}}
+.rb{{display:flex;align-items:center;gap:6px;font-size:.76rem;margin:2px 0}}.rb span{{width:50px;opacity:.85}}.rb b{{width:20px;text-align:right}}
+.rbt{{flex:1;height:6px;border-radius:4px;background:rgba(127,127,127,.28);overflow:hidden}}.rbt div{{height:100%;border-radius:4px}}
+.rfoot{{margin-top:8px;font-size:.8rem;opacity:.9}}
+.rnote{{margin-top:8px;font-size:.8rem}}.rnote summary{{cursor:pointer;opacity:.8}}.rnote p{{margin:6px 0 0;opacity:.9;line-height:1.45}}
+.tlabel{{margin-top:6px}}.tgrid{{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}}
+.tc{{background:rgba(127,127,127,.14);border-radius:8px;padding:5px 7px;min-width:0}}.tc small{{display:block;font-size:.64rem;opacity:.65}}.tc b{{font-size:.8rem;word-break:break-word}}.tc.empty b{{opacity:.4;font-weight:500}}
+.pstep .pm{{font-size:1.7rem;display:flex;justify-content:center;min-height:52px;align-items:center}}
+.dbadge{{display:inline-flex;vertical-align:middle;margin-left:2px}}
 .pstep .pn2{{font:700 1.25rem 'Rajdhani',sans-serif;letter-spacing:.03em}}
 .pstep .pt{{font-size:.72rem;opacity:.7;text-transform:uppercase;letter-spacing:.08em}}
 .pstep .pc{{font-size:.8rem;font-weight:700;margin-top:4px;color:{t['accent']}}}
@@ -184,11 +281,34 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .stApp hr{{border:0;height:2px;background:linear-gradient(90deg,{t['accent']},transparent)}}
 .lfeat div.lfeat div:hover{{border-color:{t['accent']}}}
 .hero h1{{text-shadow:0 2px 12px rgba(0,0,0,.35)}}
-@media (max-width:640px){{.podium{{grid-template-columns:1fr}}.hero h1{{font-size:1.5rem}}.hero img{{height:48px;width:48px}}}}
+@media (max-width:768px){{
+.block-container{{padding:1rem .8rem 3rem !important}}
+.hero{{padding:12px 14px;gap:12px;border-radius:14px}}.hero:after{{display:none}}.hero p{{font-size:.82rem}}.hchip{{font-size:.68rem;padding:2px 8px}}
+.stTabs [data-baseweb="tab-list"]{{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}}.stTabs [data-baseweb="tab-list"]::-webkit-scrollbar{{display:none}}
+.stTabs [data-baseweb="tab"]{{padding:6px 12px;white-space:nowrap;flex:0 0 auto}}
+[data-testid="stMetric"]{{padding:8px 10px}}[data-testid="stMetricValue"]{{font-size:1.35rem}}
+[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"])>[data-testid="stColumn"]{{min-width:calc(50% - .5rem) !important;flex:1 1 calc(50% - .5rem) !important}}
+.dcard{{padding:12px 14px;gap:12px}}.dmain,.dstats{{min-width:0;flex-basis:100%}}.dname{{font-size:1.4rem}}
+.tgrid{{grid-template-columns:repeat(2,1fr)}}.cgrid{{grid-template-columns:1fr}}.ribbon{{grid-template-columns:repeat(2,1fr)}}.rtile b{{font-size:1.3rem}}
+.podium{{grid-template-columns:1fr}}.pstep.p1{{order:-1}}.pstep{{padding:10px}}.pstep .pm{{min-height:36px}}
+.stApp button,.stApp [data-baseweb="select"]>div,.stApp [role="radiogroup"] label{{min-height:42px}}
+[data-testid="stExpander"] summary{{padding:.6rem .7rem}}
+.stApp h1{{font-size:1.7rem}}.stApp h2{{font-size:1.35rem}}.stApp h3{{font-size:1.15rem}}
+}}
+@media (max-width:640px){{.hero h1{{font-size:1.5rem}}.hero img{{height:48px;width:48px}}}}
 </style>"""
 
 
+@functools.lru_cache(maxsize=64)
+def _data_uri_cached(path, mtime):
+    return _data_uri_raw(__import__("pathlib").Path(path))
+
+
 def _data_uri(path):
+    return _data_uri_cached(str(path), path.stat().st_mtime_ns)
+
+
+def _data_uri_raw(path):
     import base64
     import mimetypes
 
@@ -258,6 +378,16 @@ def car_image(name):
 
 def level_cfg(top):
     return {"Level": st.column_config.ProgressColumn("Level", min_value=0, max_value=top, format="%d")}
+
+
+def why(e, n=160):
+    """An error for the screen: full detail for admins, just the kind of error for everyone else (the detail can name sheets and accounts)."""
+    try:
+        if is_admin():
+            return f"{type(e).__name__}: {str(e)[:n]}"
+    except Exception:
+        pass
+    return "a Google Sheets or network problem; try again in a minute"
 
 
 def ai_on() -> bool:
@@ -362,6 +492,7 @@ def personal_login(user, pw, keep=False):
 
 # ---------------------------------------------------------------- stay signed in
 COOKIE = "pll_session"
+LINK_PARAM = "s"
 
 
 def _secret():
@@ -371,47 +502,77 @@ def _secret():
 
 def remember(kind, ident, fp):
     """Queue a signed cookie to be written to this browser on the next draw."""
-    st.session_state["_cookie_op"] = ("set", SS.make_token(_secret(), kind, ident, fp))
+    tok = SS.make_token(_secret(), kind, ident, fp)
+    st.session_state["_cookie_op"] = ("set", tok)
+    try:  # for browsers that refuse the cookie: the page address carries the same signed token, so a reload or a bookmark signs you back in
+        st.query_params[LINK_PARAM] = SS.make_token(_secret(), kind, ident, fp, max_age=SS.URL_MAX_AGE)
+    except Exception:
+        pass
 
 
 def forget():
     st.session_state.clear()
     st.session_state["signed_out"] = True  # do not restore from the old cookie in this session
+    try:
+        st.query_params.pop(LINK_PARAM, None)
+    except Exception:
+        pass
     st.session_state["_cookie_op"] = ("clear", "")
 
 
 def apply_cookie_op():
+    """Write the sign-in cookie. The script is drawn on every run while a cookie is wanted: a one-off draw was lost whenever the page
+    re-ran right after logging in, and drawing it each run also renews the 30 days."""
     op = st.session_state.pop("_cookie_op", None)
-    if not op:
+    if op:
+        st.session_state["_cookie_cur"] = (op[1], SS.MAX_AGE) if op[0] == "set" else ("", 0)
+    cur = st.session_state.get("_cookie_cur")
+    if not cur:
         return
-    val, age = (op[1], SS.MAX_AGE) if op[0] == "set" else ("", 0)
-    js = ('<script>try{var sec=location.protocol==="https:"?";Secure":"";'
+    val, age = cur
+    js = ('<script>try{var sec=(window.parent.location.protocol==="https:")?";Secure":"";'
           f'window.parent.document.cookie="{COOKIE}={val};max-age={age};path=/;SameSite=Lax"+sec;}}catch(e){{}}</script>')
     import streamlit.components.v1 as components
     components.html(js, height=0)
 
 
 def restore_session():
-    """Sign in from the cookie on a fresh page load. Passwords are never in the cookie; a changed password or removed account stops it working."""
+    """Sign in from the cookie on a fresh page load. Passwords are never in the cookie; a changed password or removed account stops it working.
+    The reason it did or did not work is kept in _restore_note so an admin can see it under Account settings."""
     if st.session_state.get("role") or st.session_state.get("signed_out"):
         return
+    note = "no sign-in cookie or page-address token reached the app"
     try:
         tok = st.context.cookies.get(COOKIE)
-        got = SS.parse_token(_secret(), tok) if tok else None
-        if not got:
-            return
-        kind, ident, fp = got
-        if kind == "t":
-            role = next((r for r in TEAMS + ["admin"] if r == ident), None)
-            stored = st.secrets["passwords"].get(role) if role else None
-            if stored and SS.fingerprint(stored) == fp:
-                st.session_state["role"] = role
-        else:
-            links = AC.user_links(accounts_rows(), ident)
-            if links and SS.fingerprint(links[0]["Credential"]) == fp:
-                _apply_links(links, stamp=False)
-    except Exception:
-        return
+        src = "cookie"
+        if not tok:
+            tok, src = st.query_params.get(LINK_PARAM), "page address"
+        if tok:
+            got = SS.parse_token(_secret(), tok)
+            if not got:
+                note = f"{src} found but its signature or date is not valid (was SESSION_SECRET changed?)"
+            else:
+                kind, ident, fp = got
+                if kind == "t":
+                    role = next((r for r in TEAMS + ["admin"] if r == ident), None)
+                    stored = st.secrets["passwords"].get(role) if role else None
+                    if stored and SS.fingerprint(stored) == fp:
+                        st.session_state["role"] = role
+                        remember("t", role, fp)
+                        note = f"restored from the {src}"
+                    else:
+                        note = f"{src} found but the password changed since"
+                else:
+                    links = AC.user_links(accounts_rows(), ident)
+                    if links and SS.fingerprint(links[0]["Credential"]) == fp:
+                        _apply_links(links, stamp=False)
+                        remember("u", ident, fp)
+                        note = f"restored from the {src}"
+                    else:
+                        note = f"{src} found but the account or password changed since"
+    except Exception as e:
+        note = f"restore failed: {why(e, 120)}"
+    st.session_state["_restore_note"] = note
 
 
 def set_handle_in_settings(driver, handle):
@@ -424,6 +585,34 @@ def set_handle_in_settings(driver, handle):
         ws.append_row([driver, handle, ""], value_input_option="RAW")
     roster.clear()
     load.clear()
+
+
+def claim_by_code():
+    """True when profile claims must be proven with a one-time code from the Discord bot (set CLAIM_MODE = "discord" under [app] in Secrets)."""
+    try:
+        return str(st.secrets.get("app", {}).get("CLAIM_MODE", "")).lower() == "discord"
+    except Exception:
+        return False
+
+
+def claim_code_check(driver, code):
+    """(ok, message, sheet row, discord id) for a code typed by someone claiming `driver`. Read fresh every time."""
+    try:
+        rows = book("PLLSTATS_ID").worksheet("Claim Codes").get_values("A1:F2000")
+    except Exception:
+        return False, "Claim codes are not set up yet. Ask an admin.", 0, ""
+    try:
+        aliases = book("PLLSTATS_ID").worksheet("Discord Aliases").get_values("A2:B500")
+    except Exception:
+        aliases = []
+    return PCL.check(rows, driver, code, aliases=aliases)
+
+
+def claim_code_use(row):
+    try:
+        book("PLLSTATS_ID").worksheet("Claim Codes").update_acell(f"F{row}", dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"))
+    except Exception:
+        pass
 
 
 def claim_flow(p, user=None):
@@ -441,21 +630,34 @@ def claim_flow(p, user=None):
         pre = ros.get(canon, {}).get("handle", "") if canon else ""
         handle = st.text_input("Your in-game username (the part after /racers/ in your profile link)", value=pre, key=f"{key}_hd_{canon}",
                                help="Filled in for you if your team already added it.")
-        tpw = st.text_input("Your team password (the one your team uses to log in)", type="password", key=f"{key}_tpw",
-                            help="Shows you are on that team. Ask your team lead if you do not have it.")
+        by_code = claim_by_code()
+        if by_code:
+            tpw = st.text_input("Claim code from Discord", key=f"{key}_tpw", max_chars=12,
+                                help="In the league Discord server, type /link. The bot privately sends you a one-time code. It proves the Discord account is yours.")
+        else:
+            tpw = st.text_input("Your team password (the one your team uses to log in)", type="password", key=f"{key}_tpw",
+                                help="Shows you are on that team. Ask your team lead if you do not have it.")
         ok = st.checkbox("This game account is mine, and I allow PLL Assistant to read its public profile page to fill in my race results.", key=f"{key}_ok")
         if st.button("Next", key=f"{key}_next", type="primary", disabled=not ok):
             h = handle.strip().lstrip("@")
             rows = accounts_rows()
             fails = st.session_state.get("fails", 0)
-            if fails >= 5:
-                st.error("Too many attempts. Reload the page in a few minutes.")
+            tkey = "team:" + str((ros.get(canon) or {}).get("team", "?"))
+            if fails >= 5 or THR().wait(tkey):
+                st.error(PT.wait_text(THR().wait(tkey) or 900))
             elif not canon:
                 st.error("No driver with that Discord name. Use it exactly as it appears in the league tables.")
             elif not SC.HANDLE_OK.match(h):
                 st.error("The handle can only use letters, numbers, dots, dashes and underscores.")
-            elif not check_password(ros[canon]["team"], tpw):
+            elif by_code and THR().wait("code:" + canon.lower()):
+                st.error(PT.wait_text(THR().wait("code:" + canon.lower())))
+            elif by_code and not (cc := claim_code_check(canon, tpw))[0]:
                 st.session_state["fails"] = fails + 1
+                THR().fail("code:" + canon.lower())
+                st.error(cc[1])
+            elif not by_code and not check_password(ros[canon]["team"], tpw):
+                st.session_state["fails"] = fails + 1
+                THR().fail(tkey)
                 st.error("That is not the team password for this driver's team.")
             elif AC.claimed_by(rows, driver=canon):
                 st.error("That driver is already claimed. Ask your team lead if it needs to be released.")
@@ -463,13 +665,16 @@ def claim_flow(p, user=None):
                 st.error("That handle is already linked to another driver.")
             else:
                 S.update({"step": "creds", "discord": drv.strip(), "driver": canon, "team": ros[canon]["team"], "handle": h, "auto": ros[canon]["handle"].lower() == h.lower()})
+                if by_code:
+                    S["discord_id"] = cc[3]
+                    claim_code_use(cc[2])
                 st.rerun()
     elif S["step"] == "creds":
         status = "Active" if S.get("auto") else "Pending"
         if status == "Pending":
             st.info("Your team has no handle on file for this driver yet, so an admin will check @" + S["handle"] + " before the link turns on.")
         else:
-            st.success(f"Team password accepted and @{S['handle']} matches the one on file for {S['driver']}.")
+            st.success(("Discord code accepted" if S.get("discord_id") else "Team password accepted") + f" and @{S['handle']} matches the one on file for {S['driver']}.")
         username = pw = pw2 = ""
         if not user:
             rows = accounts_rows()
@@ -489,6 +694,8 @@ def claim_flow(p, user=None):
                     cred = AC.hash_password(pw) if not user else AC.user_links(accounts_rows(), user)[0]["Credential"]
                     ws.append_row([user or username.strip(), cred, S["driver"], S["team"], S["handle"], status, f"{dt.date.today()}", "", "", S.get("discord", S["driver"])], value_input_option="RAW")
                     accounts_rows.clear()
+                    if S.get("discord_id") and dcfg("bot_token") and dcfg("guild_id"):  # give the Driver and team roles in Discord
+                        PD.grant_roles(dcfg("bot_token"), dcfg("guild_id"), S["discord_id"], ["Driver", S["team"]])
                     if status == "Active" and not roster().get(S["driver"], {}).get("handle"):
                         set_handle_in_settings(S["driver"], S["handle"])
                     st.session_state.pop(key, None)
@@ -503,9 +710,15 @@ def claim_flow(p, user=None):
                     save_error(e)
 
 
+@st.cache_resource
+def THR():
+    """The one sign-in throttle for this server process, shared by every browser session."""
+    return PT.Throttle()
+
+
 def login():
-    apply_cookie_op()
     restore_session()
+    apply_cookie_op()
     if st.session_state.get("role"):
         return True
     st.markdown(css("admin"), unsafe_allow_html=True)
@@ -514,6 +727,8 @@ def login():
         st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🏁 PLL Assistant</h1><p>Your Pit Lane Legends pit wall</p></div></div>'
                     '<div class="flagbar"></div><div class="lfeat"><div>🔧 Plan car upgrades and see what they cost</div><div>🃏 Build loadouts from your stash</div>'
                     '<div>📈 Track your results and rank</div><div>🔗 Find combos worth chasing</div></div>', unsafe_allow_html=True)
+        if beta_on():
+            st.warning("🧪 Closed alpha. Admins only. The live app is somewhere else.")
         with st.form("login"):
             user = st.text_input("Username")
             pw = st.text_input("Password", type="password")
@@ -524,11 +739,13 @@ def login():
             claim_flow("login")
     if go:
         fails = st.session_state.get("fails", 0)
-        if fails >= 5:
-            st.error("Too many attempts. Reload the page in a few minutes.")
+        ukey = user.strip().lower()
+        if fails >= 5 or THR().wait(ukey):
+            st.error(PT.wait_text(THR().wait(ukey) or 900))
         elif (role := next((r for r in TEAMS + ["admin"] if r.lower() == user.strip().lower()), None)) and check_password(role, pw):
             st.session_state["role"] = role
             st.session_state["fails"] = 0
+            THR().ok(ukey)
             if keep:
                 remember("t", role, SS.fingerprint(st.secrets["passwords"].get(role)))
             st.rerun()
@@ -539,11 +756,14 @@ def login():
                 msg = "Could not check that login right now. Try again in a minute."
             if not msg:
                 st.session_state["fails"] = 0
+                THR().ok(ukey)
                 st.rerun()
             st.session_state["fails"] = fails + 1
+            THR().fail(ukey)
             st.error(msg)
         else:
             st.session_state["fails"] = fails + 1
+            THR().fail(ukey)
             st.error("Wrong username or password.")
     return False
 
@@ -563,7 +783,42 @@ def client():
 @st.cache_resource(ttl=3600)
 def book(key):
     """A workbook handle by its Secrets name. Opening one costs a Google request, so each is opened once an hour, not on every read and write."""
-    return client().open_by_key(st.secrets["app"][key])
+    return _remember_tabs(client().open_by_key(st.secrets["app"][key]))
+
+
+def _remember_tabs(sh, keep=300):
+    """gspread asks Google for the tab list on every sh.worksheet(name), one read each. This keeps the list for a few minutes
+    (a missing tab refreshes it first, and adding a tab clears it), which cuts a sync's reads a lot."""
+    import time
+
+    memo = {"at": 0.0, "tabs": {}}
+    fetch, make = sh.worksheet, getattr(sh, "add_worksheet", None)
+
+    def worksheet(title):
+        if title in memo["tabs"] and time.time() - memo["at"] < keep:
+            return memo["tabs"][title]
+        ws = fetch(title)  # raises WorksheetNotFound when it is not there
+        if time.time() - memo["at"] >= keep:
+            memo["tabs"].clear()
+        memo["at"] = memo["at"] or time.time()
+        memo["tabs"][title] = ws
+        return ws
+
+    def add_worksheet(*a, **k):
+        memo["tabs"].clear()
+        memo["at"] = 0.0
+        return make(*a, **k)
+
+    sh.worksheet = worksheet
+    if make:
+        sh.add_worksheet = add_worksheet
+    return sh
+
+
+@st.cache_resource(ttl=3600, show_spinner=False)
+def book_by_id(sheet_id):
+    """A workbook by its ID (for example the PLLDrivers sheet), opened once an hour."""
+    return _remember_tabs(client().open_by_key(sheet_id))
 
 
 def to_df(grid, header_row=0):
@@ -804,11 +1059,24 @@ def stash_entries(d, driver):
     return [e for e in out if e["Uses"] > 0]
 
 
+def _with_retry(fn, tries=4):
+    """Run a sheet call again after a short wait when Google says it is going too fast (429 or 5xx)."""
+    import time
+    for n in range(tries):
+        try:
+            return fn()
+        except Exception as e:
+            if n == tries - 1 or not any(x in str(e) for x in ("429", "Quota", "500", "502", "503")):
+                raise
+            time.sleep((15 if ("429" in str(e) or "Quota" in str(e)) else 2) * (n + 1))  # the read quota is per minute, so a short wait does not help
+
+
 def save_stash(team, driver, entries):
-    """entries = [(Type, Name, Rarity, total uses)]. Updates the matching row or adds one; 0 uses keeps the row at 0."""
+    """entries = [(Type, Name, Rarity, total uses)]. Updates the matching row or adds one; 0 uses keeps the row at 0.
+    One read and one write per 200 rows, each retried when Google is rate limiting."""
     need_edit(driver)
     ws = book("PLLSTATS_ID").worksheet("Stash")
-    vals = ws.get_values("A1:G3000")
+    vals = _with_retry(lambda: ws.get_values("A1:G3000"))
     index = {(r[1], r[2], r[3], r[4]): i + 1 for i, r in enumerate(vals) if i > 0 and len(r) > 4}
     today, updates, new = str(dt.date.today()), [], []
     for t, n, rar, u in entries:
@@ -818,10 +1086,15 @@ def save_stash(team, driver, entries):
             updates.append({"range": f"A{index[key]}:G{index[key]}", "values": [row]})
         else:
             new.append(row)
-    if updates:
-        ws.batch_update(updates, value_input_option="USER_ENTERED")
+    for k in range(0, len(updates), 200):
+        _with_retry(lambda k=k: ws.batch_update(updates[k:k + 200], value_input_option="USER_ENTERED"))
     if new:
-        ws.append_rows(new, value_input_option="USER_ENTERED")
+        # write below the last used row of the Stash data instead of letting Sheets guess where the table ends
+        start = max(len(vals), 1) + 1
+        need = start + len(new) - 1
+        if need > ws.row_count:
+            _with_retry(lambda: ws.add_rows(need - ws.row_count + 20))
+        _with_retry(lambda: ws.update(range_name=f"A{start}", values=new, value_input_option="USER_ENTERED"))
     load.clear()
 
 
@@ -1092,7 +1365,7 @@ def change_password_panel():
     user = st.session_state.get("user")
     if not user:
         return
-    with st.expander("🔑 Change my password"):
+    with st.expander(lbl("🔑", "Change my password")):
         cur = st.text_input("Current password", type="password", key="cp_cur")
         n1 = st.text_input("New password (8+ characters)", type="password", key="cp_new")
         n2 = st.text_input("New password again", type="password", key="cp_new2")
@@ -1115,15 +1388,24 @@ def change_password_panel():
 
 
 def patch_notes_panel():
-    """Sidebar line pointing at the Patch notes tab."""
-    from patch_notes import VERSION
-    st.caption(f"📝 v{VERSION} · what's new is in the Patch notes tab")
+    """Sidebar line pointing at the Patch notes page."""
+    from patch_notes_beta import BETA_VERSION
+    st.caption(lbl("📝", f"v{BETA_VERSION} · what's new is under Patch notes"))
 
 
 def patch_notes_page():
-    """The Patch notes tab: one card per patch, the same shape every time, grouped by series."""
-    from patch_notes import PATCHES, VERSION, SECTIONS, series_of
-    _render_patches(PATCHES, f"v{VERSION}", series_of)
+    """The Patch notes page: one card per patch, the same shape every time, grouped by series."""
+    from patch_notes import PATCHES, SECTIONS, series_of
+    from patch_notes_beta import BETA_PATCHES, BETA_VERSION
+    from patch_notes_beta import CHANNEL
+    if is_admin() and (dcfg("updates_webhook") or dcfg("announce_webhook")):
+        if st.button("Post the latest patch notes to Discord", key="pn_dc"):
+            ok, m = discord_send("updates", [PD.patch_embed(BETA_PATCHES[0])])
+            if ok:
+                st.success("Posted.")
+            else:
+                st.error(m or "No Discord webhook is set.")
+    _render_patches(BETA_PATCHES + PATCHES, f"v{BETA_VERSION} ({CHANNEL})", lambda v: "Pre-release " + ("0.x" if series_of(v) == "Before 1.0" else series_of(v)))
 
 
 def _render_patches(patches, current, series_of):
@@ -1185,6 +1467,8 @@ def podium(ovr):
         cells = []
         order = [(top.iloc[1], "p2", "🥈"), (top.iloc[0], "p1", "🥇"), (top.iloc[2], "p3", "🥉")]
         for r, cls, medal in order:
+            if beta_on():
+                medal = ART.rank_badge(int(r["Rank"]), 52) or medal
             comp = f"{r['Composite']:.2f}" if pd.notna(r.get("Composite")) else "-"
             cells.append(f'<div class="pstep {cls}"><div class="pm">{medal}</div><div class="pn2">{html_mod.escape(str(r["Driver"]))}</div>'
                          f'<div class="pt">{html_mod.escape(str(r.get("Team", "")))}</div><div class="pc">{comp}</div></div>')
@@ -1202,6 +1486,10 @@ def driver_card(d, name, o):
     if o is not None and not o.empty and pd.notna(o.iloc[0]["Rank"]):
         pills.append(f'<span class="dpill hot">Rank #{int(o.iloc[0]["Rank"])}</span>')
     bars = "".join(f'<div class="sbar"><span>{html_mod.escape(k)}</span><div class="sb"><div style="width:{min(v, 10) * 10}%"></div></div><b>{v}</b></div>' for k, v in stats.items())
+    if beta_on() and o is not None and not o.empty:  # league tier hexagon, and a medal for the top ten
+        tb = ART.tier_badge(o.iloc[0].get("Tier"), 30)
+        rb = ART.rank_badge(o.iloc[0]["Rank"], 34) if pd.notna(o.iloc[0]["Rank"]) else None
+        pills += [f'<span class="dbadge" title="League tier">{tb}</span>' if tb else "", f'<span class="dbadge" title="Overall rank">{rb}</span>' if rb else ""]
     st.markdown(f'<div class="dcard"><div class="davatar">{html_mod.escape(name[:2].upper())}</div><div class="dmain"><div class="dname">{html_mod.escape(name)}</div>'
                 f'<div class="dpills">{"".join(pills)}</div></div><div class="dstats">{bars}</div></div>', unsafe_allow_html=True)
 
@@ -1787,7 +2075,7 @@ def save_handles(d, changes):
     load.clear()
 
 
-def scan_profiles(d, drivers, write):
+def scan_profiles(d, drivers, write, profs=None):
     """Read each driver's profile and fill empty cells on the Daily, Vej and Ladder tabs. Returns one result dict per driver."""
     if write:
         for x in drivers:
@@ -1808,7 +2096,7 @@ def scan_profiles(d, drivers, write):
         try:
             if i:
                 time.sleep(0.4)
-            prof = site_profile(h)
+            prof = (profs or {}).get(drv) or site_profile(h)
         except Exception as e:
             res["Status"] = "Could not read the profile" + (f": {e}" if is_admin() else "")
             out.append(res)
@@ -2088,20 +2376,196 @@ def view_stash(d, name):
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
 
-def tab_profile(d, mine_drivers, pairs):
+def reco_skills(d, name):
+    """Driver Skills as advice only: where the next stat points do the most good, from four angles. The stats themselves come from the game sync."""
+    stats, level = driver_stats(d, name)
+    if not stats:
+        empty_state("garage", "No driver stats yet. Sync your game account under Profile, Account and the advice appears here.")
+        return
+    try:
+        trends = trends_for(d)
+    except Exception:
+        trends = {}
+    total = sum(stats.values())
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Driver level", level or "-")
+    m2.metric("Stat points used", f"{total - 6} of 54")
+    m3.metric("Weakest stat", min(stats, key=stats.get) + f" {min(stats.values())}")
+    st.dataframe(pd.DataFrame(AD.stat_table(stats, trends)), hide_index=True, width="stretch", column_config={"Now": st.column_config.ProgressColumn("Now", min_value=0, max_value=10, format="%d")})
+    if all(v >= 10 for v in stats.values()):
+        st.success("Every stat is at 10. Nothing left to buy here.")
+        return
+    takes = AD.skill_takes(stats, trends, n=8)
+    if trends.get("drivers_with_data"):
+        st.caption(f"Better drivers = the top half of {trends['drivers_with_data']} drivers with data. Ranked maps ask = the average stat the Ranked maps list.")
+    st.markdown("**Spend your next points like this**")
+    first = {k: v[0]["Step"] for k, v in takes.items() if v}
+    for tab, (take, steps) in zip(st.tabs(list(takes)), takes.items()):
+        with tab:
+            if not steps:
+                st.caption("Every stat is already at 10.")
+                continue
+            st.markdown(f"### Next: {steps[0]['Step']}")
+            st.caption(steps[0]["Why"])
+            st.dataframe(pd.DataFrame(steps)[["Point", "Step", "Why"]], hide_index=True, width="stretch")
+    if len(set(first.values())) > 1:
+        st.caption("The views disagree on the first point: " + "; ".join(f"{k}: {v}" for k, v in first.items()) + ". The blend is the safest single answer.")
+
+
+def _stash_view(d, name):
+    """The stash, the latest loadout cards, and what this driver can recommend from them."""
+    ents = stash_entries(d, name)
+    lg = d["log"]
+    mine = lg[lg["Driver"] == name].sort_values("_row", ascending=False) if not lg.empty else lg
+    last = mine.iloc[0] if mine is not None and not mine.empty else None
+    in_lo = ({("Skill", last["Skill"], last["Skill rarity"]), ("Sponsor", last["Sponsor"], last["Sponsor rarity"])} if last is not None else set())
+    return ents, last, in_lo, mine
+
+
+def reco_loadouts(d, name, ents):
+    """{mode: (picks, note)} from the cards this driver holds."""
+    team = team_of(d, name)
+    lg = d["log"]
+    logv = lg[lg["Team"] == team] if (lg is not None and not lg.empty) else lg
+    stats = {(r["Skill"], r["Skill rarity"], r["Sponsor"], r["Sponsor rarity"]): r["Avg placement"]
+             for r in (L.combos_from_log(logv.to_dict("records")) if logv is not None and not logv.empty else [])}
+    build = L.build_strength(car_levels(d, name))
+    skr, spr = d["skills"].to_dict("records"), d["sponsors"].to_dict("records")
+    return {m: L.recommend_loadouts(ents, skr, spr, m, stats, build=build, effect_cat=d.get("emap"), ratings=d.get("ratings", {}).get("Skill")) for m in L.MODES}, build
+
+
+def reco_stash(d, name):
+    """Stash page as advice only: what to sell, what to keep, and the loadout to use. Nothing here writes to the sheet; a sync fills the stash."""
+    ents, last, in_lo, _ = _stash_view(d, name)
+    if not ents:
+        empty_state("garage", "Nothing in the stash yet. Sync your game account under Profile, Account and your cards show up here.")
+        return
+    sells, sell_rows, keep_rows, unrated = d.get("sells"), [], [], []
+    for e in sorted(ents, key=lambda e: (-L.rarity_index(e["Rarity"]), e["Name"])):
+        row = card_row(d, e["Type"], e["Name"], e["Rarity"])
+        rating = d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower())
+        adv = L.sell_advice(rating, e["Rarity"])
+        size = L.stack_size(row)
+        copies = e["Uses"] // size if size else None
+        price = L.sell_price(row, e["Rarity"], sells)
+        using = (e["Type"], e["Name"], e["Rarity"]) in in_lo
+        base = {"Card": f"{e['Name']} {e['Type'].lower()}", "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"])}
+        if not rating:
+            unrated.append(f"{e['Name']} {e['Rarity']}")
+        elif adv == "Sell" and not using:
+            n = copies if copies else e["Uses"]
+            sell_rows.append({**base, "Sell": f"{n} card{'s' if n != 1 else ''}" if copies else f"{e['Uses']} uses", "Coins": (price * copies) if (price is not None and copies) else None,
+                              "Why": f"{rating} star card, {e['Rarity']} is below the keep line"})
+        else:
+            keep_rows.append({**base, "Keep": f"{copies} card{'s' if copies != 1 else ''}" if copies else f"{e['Uses']} uses",
+                              "Why": "In your current loadout" if using else ("Rated well enough to keep" if adv == "Keep" else "")})
+    total = sum(r["Coins"] or 0 for r in sell_rows)
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Sell", len(sell_rows), help="Cards your star ratings say to sell. Cards in your current loadout are never listed.")
+    m2.metric("Coins from selling", f"{total:,.0f}" if total else "-")
+    m3.metric("Keep", len(keep_rows))
+    st.markdown("**Sell these**")
+    if sell_rows:
+        st.dataframe(pd.DataFrame(sell_rows), hide_index=True, width="stretch")
+        st.caption("Rule: 1 star, sell at any rarity. 2 stars, Platinum and below. 3 stars, Gold and below. 4 and 5 stars are kept.")
+    else:
+        st.success("Nothing to sell right now.")
+    with st.expander(f"Keep these ({len(keep_rows)})"):
+        if keep_rows:
+            st.dataframe(pd.DataFrame(keep_rows), hide_index=True, width="stretch")
+        else:
+            st.caption("Nothing.")
+    if unrated:
+        st.caption("No star rating yet, so no advice: " + ", ".join(unrated[:12]) + (f" and {len(unrated) - 12} more." if len(unrated) > 12 else "."))
+    recs, _ = reco_loadouts(d, name, ents)
+    best = next(((m, r[0][0]) for m, r in recs.items() if r[0]), None)
+    if best:
+        p = best[1]
+        st.markdown(f"**Use next:** {p['Skill']} {p['Skill rarity']} with {p['Sponsor']} {p['Sponsor rarity']} ({best[0]} style). More on the Loadout page.")
+
+
+def reco_loadout(d, name):
+    """Loadout page as advice only: which cards to use, per style. The cards come from the synced stash; the loadout log fills from the game."""
+    ents, last, in_lo, mine = _stash_view(d, name)
+    if last is not None:
+        st.markdown(f"**In use now:** {RARITY_ICON.get(last['Skill rarity'], '')} {last['Skill']} {last['Skill rarity']} with {RARITY_ICON.get(last['Sponsor rarity'], '')} {last['Sponsor']} {last['Sponsor rarity']}")
+    if not ents:
+        empty_state("garage", "No cards yet. Sync your game account under Profile, Account and the advice appears here.")
+        return
+    recs, build = reco_loadouts(d, name, ents)
+    if build:
+        st.caption("Your build: " + " · ".join(f"{L.CATEGORY[c]} {round(v * 10)}/10" for c, v in build.items()))
+    for mode, tb in zip(L.MODES, st.tabs(L.MODES)):
+        with tb:
+            picks, note = recs[mode]
+            st.caption(L.MODE_HELP[mode])
+            if not picks:
+                st.info(note or "Not enough cards for this style yet.")
+                continue
+            top = picks[0]
+            same = last is not None and (top["Skill"], top["Skill rarity"], top["Sponsor"], top["Sponsor rarity"]) == (last["Skill"], last["Skill rarity"], last["Sponsor"], last["Sponsor rarity"])
+            st.markdown(f"### Use {RARITY_ICON.get(top['Skill rarity'], '')} {top['Skill']} {top['Skill rarity']}  \nwith {RARITY_ICON.get(top['Sponsor rarity'], '')} {top['Sponsor']} {top['Sponsor rarity']}")
+            st.caption(top["Why"] + (" This is what you already use." if same else ""))
+            if top.get("Logged avg placement") not in (None, ""):
+                st.caption(f"Your team's logged average placement with this pair: {top['Logged avg placement']}.")
+            if len(picks) > 1:
+                with st.expander("Other options"):
+                    show = pd.DataFrame(picks[1:]).drop(columns=["_nodata", "Skill count", "Sponsor count"], errors="ignore")
+                    st.dataframe(show, hide_index=True, width="stretch")
+            if note:
+                st.caption(note)
+    team = team_of(d, name)
+    lg = d["log"]
+    view = lg[lg["Team"] == team] if not lg.empty else lg
+    res = L.combos_from_log(view.to_dict("records")) if view is not None and not view.empty else []
+    with st.expander("What has worked for your team"):
+        if not res:
+            st.caption("No loadouts with a placement logged yet.")
+        else:
+            cols = ["Skill", "Skill rarity", "Sponsor", "Sponsor rarity", "Runs", "Avg placement", "Best", "Worst"]
+            st.dataframe(pd.DataFrame(res, columns=cols), hide_index=True, width="stretch")
+            st.caption("Lower average placement is better. Small run counts are not reliable.")
+    if mine is not None and not mine.empty:
+        with st.expander("Loadout history"):
+            st.dataframe(mine.drop(columns=["Team", "Driver", "_row"]).head(15), hide_index=True, width="stretch")
+
+
+def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
+    """One profile section (menu layout). A claimed driver is view-only: only Overview, Loadout and Stash open."""
+    if view_only and sec not in ("Overview", "Loadout", "Stash"):
+        st.caption("🔒 View only for a claimed driver. Overview, Loadout and Stash are open to look at.")
+        return
+    if sec == "Overview":
+        profile_overview(d, name, pairs)
+    elif sec == "Car Planner":
+        tab_planner(d, name)
+    elif sec == "Driver Skills":
+        reco_skills(d, name) if menu_on() else tab_skills(d, name)
+    elif sec == "Loadout":
+        reco_loadout(d, name) if menu_on() else (view_loadout(d, name) if view_only else tab_loadout(d, name))
+    elif sec == "Stash":
+        reco_stash(d, name) if menu_on() else (view_stash(d, name) if view_only else tab_stash(d, name))
+    elif sec == "Race data":
+        tab_scan(d, mine_drivers, name) if is_admin() else tab_scan_driver(d, name)
+
+
+def tab_profile(d, mine_drivers, pairs, section=None):
     if not mine_drivers:
-        st.info("No drivers found for this login.")
+        empty_state("garage", "No drivers found for this login.")
         return
     own = [x for x in st.session_state.get("own", {}) if x in mine_drivers]
     if is_admin() and own:
         if st.radio("Show", ["All drivers", "My accounts"], horizontal=True, key="prof_scope") == "My accounts":
             mine_drivers = own
     name = st.selectbox("Driver", mine_drivers, key="prof_driver")
-    if st.session_state.get("user"):
+    if st.session_state.get("user") and section is None:
         with st.expander("Link another game account"):
             claim_flow("in", user=st.session_state["user"])
     if locked(name):
         st.info("🔒 This driver has been claimed, so you can look but not change anything. The owner (or an admin) can edit it.")
+        if section:
+            _profile_section(section, d, name, pairs, mine_drivers, True)
+            return
         v1, v2, v3 = st.tabs(["📊 Overview", "🎯 Loadout", "📦 Stash"])
         with v1:
             profile_overview(d, name, pairs)
@@ -2109,6 +2573,9 @@ def tab_profile(d, mine_drivers, pairs):
             view_loadout(d, name)
         with v3:
             view_stash(d, name)
+        return
+    if section:
+        _profile_section(section, d, name, pairs, mine_drivers, False)
         return
     t1, t2, t3, t4, t5, t6 = st.tabs(["📊 Overview", "🔧 Car Planner", "🧠 Driver Skills", "🎯 Loadout", "📦 Stash", "🔄 Race data"])
     with t1:
@@ -2128,14 +2595,1187 @@ def tab_profile(d, mine_drivers, pairs):
             tab_scan_driver(d, name)
 
 
-def tab_ranked(d):
-    q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search")
+PLAIN_LABEL = {"Profile": "My profile"}
+PLAIN_TO_ICON = {"My profile": "Profile", "Account settings": "Account", "Change my password": "Password", "Link another game account": "Synergy", "Refresh data": "Refresh"}  # the menu draws its own icons, so labels are plain text
+
+
+def nav_icons(key, names):
+    """Draw the icon set in front of a radio's items (matched by the widget key). Collected and written once per run by nav_menu."""
+    acc = THEMES.get(st.session_state.get("role"), THEMES["admin"])["accent"]
+    st.session_state.setdefault("_ico_rules", []).append(ART.icon_css(f'.st-key-{key}', names, color=acc))
+
+
+SUBS = {"Home": ["Standings", "Teams"], "Build": ["Car Planner", "Driver Skills", "Loadout", "Stash"], "Profile": ["Overview", "Race data", "Account"],
+        "Knowledge": ["Cards", "Combos", "Prices"], "Ranked": ["Maps", "Strategy", "Basic knowledge"], "Trends": ["Vej", "Ladder", "Builds vs results"]}
+def nav_menu(main_pages, admin_pages, hidden=()):
+    """Sidebar page picker. The picked page opens its sections right underneath it (no separate box), and both are kept in the address
+    (?page=...&sub=...) so a refresh stays put. The list is split around the open page so the sections sit inside it."""
+    allp = main_pages + admin_pages + list(hidden)
+    page = st.session_state.get("page")
+    if page not in allp:
+        try:
+            page = st.query_params.get("page")
+        except Exception:
+            page = None
+    if page not in allp:
+        page = allp[0]
+    clicked = None
+    sub = None
+
+    def sections():
+        nonlocal sub
+        subs = SUBS.get(page)
+        if not subs:
+            return
+        key = f"nav_s_{page}"
+        if key not in st.session_state:
+            try:
+                q = st.query_params.get("sub")
+            except Exception:
+                q = None
+            st.session_state[key] = q if q in subs else subs[0]
+        with st.container(key="navsub"):
+            sub = st.radio("Sections", subs, key=key, label_visibility="collapsed")
+            nav_icons(key, subs)
+
+    if page in hidden:  # a page reached from the user pill: its sections show at the top of the menu
+        st.markdown(f'<div class="sidehead">{PLAIN_LABEL.get(page, page)}</div>', unsafe_allow_html=True)
+        sections()
+    for gi, (title, group) in enumerate([("Menu", main_pages), ("Admin", admin_pages)]):
+        if not group:
+            continue
+        st.markdown(f'<div class="sidehead"{" style=margin-top:10px" if gi else ""}>{title}</div>', unsafe_allow_html=True)
+        if page in group:
+            at = group.index(page)
+            parts = [(group[:at + 1], at, "a"), (group[at + 1:], None, "b")]
+        else:
+            parts = [(group, None, "a")]
+        for opts, idx, seg in parts:
+            if not opts:
+                continue
+            nk = f"nav_{gi}{seg}_{page}"
+            pick = st.radio(title, opts, index=idx, key=nk, format_func=lambda x: PLAIN_LABEL.get(x, x), label_visibility="collapsed")
+            nav_icons(nk, opts)
+            if pick is not None and pick != page and clicked is None:
+                clicked = pick
+            if idx is not None:
+                sections()  # the open page's sections, right under it
+    rules = st.session_state.pop("_ico_rules", [])
+    if rules:  # one style block for every menu list (a block per list would add gaps to the menu)
+        st.markdown("<style>" + "".join(rules) + "</style>", unsafe_allow_html=True)
+    new = clicked or page
+    st.session_state["page"] = new
+    try:
+        st.query_params["page"] = new
+        if new != page:
+            st.query_params.pop("sub", None)
+        elif sub:
+            st.query_params["sub"] = sub
+    except Exception:
+        pass
+    if new != page:
+        st.rerun()
+    return new, sub
+
+
+def tab_teams(d, admin, role):
+    teams = team_ranking(d["teams"])
+    if teams is None or teams.empty:
+        empty_state("garage", "No team data yet.")
+        return
+    if not admin:
+        teams = teams[teams["Team"].astype(str).str.strip() == role]
+    show_table(teams)
+
+
+def _open_profile(sub="Overview"):
+    st.session_state["page"] = "Profile"
+    st.session_state["nav_s_Profile"] = sub
+
+
+# ---------------------------------------------------------------- direct link to the game account (beta, admins)
+LINK_HEADER = ["Owner", "Sealed session", "Linked", "Last sync", "Status"]
+INV_HEADER = ["Time", "Owner", "Coins", "Pit Bucks", "Level", "Ladder rank", "League tier", "Season rank", "Ballast %", "Engine", "Handling", "Aero", "Reliability", "Nitro", "Cards"]
+CARD_HEADER = ["Owner", "Type", "Name", "Rarity", "Copies", "Uses left", "Uses total", "Equipped", "Updated"]
+
+
+def link_key():
+    try:
+        return str(st.secrets["app"].get("LINK_KEY") or "")
+    except Exception:
+        return ""
+
+
+def link_owner():
+    return str(st.session_state.get("user") or st.session_state.get("role") or "")
+
+
+def link_ws(create=False):
+    import gspread
+    sh = book("PLLSTATS_ID")
+    try:
+        return sh.worksheet("PLL Links")
+    except gspread.exceptions.WorksheetNotFound:
+        if not create:
+            return None
+        ws = sh.add_worksheet("PLL Links", rows=200, cols=len(LINK_HEADER))
+        ws.append_row(LINK_HEADER)
+        return ws
+
+
+@st.cache_data(ttl=20, show_spinner=False)
+def _link_rows():
+    """The PLL Links tab, shared for 20 seconds. Pages ask about links on almost every run, so this saves a Google read each time."""
+    ws = link_ws()
+    return ws.get_values("A1:E200") if ws else None
+
+
+def link_row(owner, fresh=False):
+    """(worksheet, (row number, row)) for this owner. Reads are shared for 20 s; anything that changes a row asks for fresh=True."""
+    ws = link_ws()
+    if not ws:
+        return None, None
+    if fresh:
+        _link_rows.clear()
+    rows = _link_rows()
+    for i, r in enumerate(rows or [], start=1):
+        if i > 1 and r and r[0] == owner:
+            return ws, (i, r + [""] * (5 - len(r)))
+    return ws, None
+
+
+def link_load(owner):
+    """The saved game session for this owner, or None."""
+    _, hit = link_row(owner)
+    if not hit or hit[1][4] != "connected":
+        return None
+    return PLK.unpack(PLK.unseal(link_key(), hit[1][1], owner) or "")
+
+
+def link_save(owner, cookies):
+    ws = link_ws(create=True)
+    _, hit = link_row(owner, fresh=True)
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+    row = [owner, PLK.seal(link_key(), PLK.pack(cookies), owner), now, now, "connected"]
+    if hit:
+        ws.update(range_name=f"A{hit[0]}:E{hit[0]}", values=[row], value_input_option="RAW")
+    else:
+        ws.append_row(row, value_input_option="RAW")
+    _link_rows.clear()
+
+
+def link_delete(owner):
+    ws, hit = link_row(owner, fresh=True)
+    if hit:
+        ws.delete_rows(hit[0])
+    _link_rows.clear()
+
+
+def link_mark(owner, status):
+    ws, hit = link_row(owner, fresh=True)
+    if hit:
+        ws.update(range_name=f"D{hit[0]}:E{hit[0]}", values=[[dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), status]], value_input_option="RAW")
+    _link_rows.clear()
+
+
+def _tab(name, header, rows=2000):
+    import gspread
+    sh = book("PLLSTATS_ID")
+    try:
+        ws = sh.worksheet(name)
+    except gspread.exceptions.WorksheetNotFound:
+        ws = sh.add_worksheet(name, rows=rows, cols=len(header))
+        ws.append_row(header)
+        return ws
+    if ws.col_count < len(header):
+        ws.add_cols(len(header) - ws.col_count)
+    if (ws.get_values("A1:A1") or [[""]])[0][0] == header[0]:
+        ws.update(range_name="A1", values=[header])
+    return ws
+
+
+def inv_log(owner, g, inv):
+    """One row per sync on the PLL Inventory tab, and the latest card list per owner on the PLL Cards tab."""
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+    car, lad, ss, bal = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}, g.get("ballast") or {}
+    _tab("PLL Inventory", INV_HEADER).append_row([now, owner, g.get("coins"), g.get("pit_bucks"), (g.get("driver") or {}).get("level"), lad.get("rank"), lad.get("tier"), ss.get("rank"),
+                                                  bal.get("pct"), car.get("engine"), car.get("handling"), car.get("aero"), car.get("reliability"), car.get("nitro"),
+                                                  sum(c["Copies"] for c in (inv or {}).get("cards", []))], value_input_option="RAW")
+    if inv:
+        ws = _tab("PLL Cards", CARD_HEADER, rows=3000)
+        keep = [r for r in ws.get_values("A2:I3000") if r and r[0] != owner]
+        new = [[owner, c["Type"], c["Name"], c["Rarity"], c["Copies"], c["Uses left"], c["Uses total"], c["Equipped"], now] for c in inv["cards"]]
+        ws.batch_clear(["A2:I3000"])
+        if keep + new:
+            ws.update(range_name="A2", values=keep + new, value_input_option="RAW")
+
+
+PLLDRIVERS_DEFAULT = "1FQRoGhpEXUEZa54PVW0XirSQJ49XIPd7mrzm5optPUA"
+
+
+def drivers_sheet_id():
+    try:
+        return str(st.secrets["app"].get("PLLDRIVERS_ID") or PLLDRIVERS_DEFAULT)
+    except Exception:
+        return PLLDRIVERS_DEFAULT
+
+
+def sync_context(d, g, inv, pick=None):
+    """Which sheet driver this game account is, and the cards under the sheet's own names.
+    -> (driver or None, cards, game card names that matched nothing, equipped cards). The driver comes from the handle saved on the Settings tab,
+    else the handle on the Accounts tab; an admin can pick one by hand."""
+    handles = {}
+    try:
+        handles.update(PSY.handles_from_accounts(accounts_rows()))
+    except Exception:
+        pass
+    if d:
+        handles.update({k: v for k, v in d["handles"].items() if (v or {}).get("handle")})
+    drv = pick or PSY.driver_for_handle(handles, g.get("handle"))
+    cat = lambda k: sorted(d[k]["Name"].dropna().unique()) if d and k in d and not d[k].empty else []
+    sk, sp = cat("skills"), cat("sponsors")
+    if not sk and not sp:  # no card list to match against: keep the game's own names
+        return drv, (inv or {}).get("cards", []), [], (inv or {}).get("equipped", [])
+    cards, left = PSY.map_cards((inv or {}).get("cards", []), sk, sp)
+    return drv, cards, left, PSY.map_equipped((inv or {}).get("equipped"), sk, sp)
+
+
+def write_driver_page(d, drv, g, inv, cards, equipped, left):
+    """Rewrites this driver's tab in the PLLDrivers sheet and adds one line to its history. Needs the sheet shared with the app's service account."""
+    import gspread
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    sh = book_by_id(drivers_sheet_id())
+    name = DP.safe_tab_name(drv)
+    try:
+        ws = sh.worksheet(name)
+    except gspread.exceptions.WorksheetNotFound:
+        ws = sh.add_worksheet(name, rows=700, cols=14)
+    team = team_of(d, drv) if d else ""
+    handle = (d["handles"].get(drv, {}).get("handle") if d else "") or g.get("handle", "")
+    rows, heads = DP.build_snapshot(drv, team, handle, g, inv, cards, equipped, left, now)
+    old = _with_retry(lambda: ws.get_values(f"{DP.HIST_COL}1:M{DP.HIST_MAX + 5}"))
+    hist = DP.merge_history(old, DP.history_row(g, inv, now))
+    _with_retry(lambda: ws.batch_clear([DP.SNAP_COLS, f"{DP.HIST_COL}1:M{DP.HIST_MAX + 5}"]))
+    if ws.row_count < len(rows) + 5:
+        ws.add_rows(len(rows) + 5 - ws.row_count)
+    _with_retry(lambda: ws.update(range_name="A1", values=rows, value_input_option="RAW"))
+    _with_retry(lambda: ws.update(range_name=f"{DP.HIST_COL}1", values=hist, value_input_option="RAW"))
+    try:
+        fm = {"textFormat": {"bold": True}}
+        ws.batch_format([{"range": f"A{h}:F{h}", "format": fm} for h in heads] + [{"range": f"{DP.HIST_COL}1:M1", "format": fm}])
+    except Exception:
+        pass  # looks only
+    return name
+
+
+def ensure_driver_tabs(d):
+    """Gives every driver on the stats sheet a tab in PLLDrivers, not only the ones who synced. A new tab holds what the stats sheet already knows;
+    the first game sync replaces it. Existing tabs are never touched. One request creates the tabs and one fills them. Returns the names added."""
+    sh = book_by_id(drivers_sheet_id())
+    have = {w.title for w in sh.worksheets()}
+    names = [n for n in dict.fromkeys(str(x).strip() for x in d["drivers"]["Driver"]) if n and DP.safe_tab_name(n) not in have]
+    if not names:
+        return []
+    fresh = {n: DP.safe_tab_name(n) for n in names}
+    sh.batch_update({"requests": [{"addSheet": {"properties": {"title": t, "gridProperties": {"rowCount": 700, "columnCount": 14}}}} for t in fresh.values()]})
+    data = []
+    for n, t in fresh.items():
+        rows, _ = DP.build_starter(n, team_of(d, n), (d["handles"].get(n, {}) or {}).get("handle", ""), car_levels(d, n), driver_stats(d, n)[0], driver_stats(d, n)[1])
+        data.append({"range": f"'{t}'!A1", "values": rows})
+        data.append({"range": f"'{t}'!{DP.HIST_COL}1", "values": [DP.HIST_HEADER]})
+    sh.values_batch_update({"valueInputOption": "RAW", "data": data})
+    return list(fresh.values())
+
+
+def apply_sync(d, drv, g, inv, cards, eq_cards, left):
+    """After a sync: the driver's page in PLLDrivers, the Stash tab and the Loadout Log all take what the game says. Returns what happened, one line each.
+    Each part runs on its own, so one failing does not stop the others."""
+    out = []
+    try:
+        out.append(f"{write_driver_page(d, drv, g, inv, cards, eq_cards, left)}'s page in PLLDrivers updated.")
+    except Exception as e:
+        out.append(f"Driver page not written: {why(e, 160)}")
+    try:
+        _, write = PSY.car_diff(car_levels(d, drv) or {}, g.get("parts", {}), car_parts(d))
+        if write:
+            write_car(drv, write)
+        out.append(f"Car: {len(write)} part level(s) written." if write else "Car already matched the game.")
+    except Exception as e:
+        out.append(f"Car not written: {why(e, 160)}")
+    try:
+        gd = g.get("driver") or {}
+        sst, slv = driver_stats(d, drv)
+        _, stats, lv, changed = PSY.driver_diff(sst, slv, gd)
+        if changed:
+            write_driver(drv, stats, lv)
+        out.append("Driver stats and level written." if changed else "Driver stats already matched the game.")
+    except Exception as e:
+        out.append(f"Driver stats not written: {why(e, 160)}")
+    try:
+        held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, drv)}
+        entries, _ = PSY.stash_plan(held, cards)
+        if entries:
+            save_stash(team_of(d, drv), drv, entries)
+        out.append(f"Stash: {len(entries)} change(s) written." if entries else "Stash already matched the game.")
+    except Exception as e:
+        out.append(f"Stash not written: {why(e, 160)}")
+    try:
+        sk = next((e for e in eq_cards if e["Type"] == "Skill"), None)
+        sp = next((e for e in eq_cards if e["Type"] == "Sponsor"), None)
+        if sk or sp:
+            lg = d["log"]
+            mine = lg[lg["Driver"] == drv].sort_values("_row", ascending=False) if not lg.empty else lg
+            last = mine.iloc[0] if not mine.empty else None
+            now = ((sk or {}).get("Name", ""), (sk or {}).get("Rarity", ""), (sp or {}).get("Name", ""), (sp or {}).get("Rarity", ""))
+            if last is not None and (last["Skill"], last["Skill rarity"], last["Sponsor"], last["Sponsor rarity"]) == now:
+                out.append("Loadout already matched the game.")
+            else:
+                append_row("PLLSTATS_ID", "Loadout Log", [str(dt.date.today()), team_of(d, drv), drv, "Game", now[0], now[1], now[2], now[3], "", "From game sync", "", ""])
+                out.append("Loadout logged from the game.")
+        else:
+            out.append("Nothing is equipped in the game, so no loadout was logged.")
+    except Exception as e:
+        out.append(f"Loadout not written: {why(e, 160)}")
+    load.clear()
+    return out
+
+
+def _pll_results(g, inv, d, rounds=None):
+    """What the last sync found, with buttons that copy it onto the sheet. Nothing is written until a button is pressed."""
+    car, lad, ss = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}
+    m = st.columns(4)
+    m[0].metric("Coins", f"{g['coins']:,}")
+    m[1].metric("Pit Bucks", g["pit_bucks"])
+    m[2].metric("Ladder", f"P{lad['rank']} of {lad['of']}" if lad.get("rank") else "-", f"tier {lad['tier']}" if lad.get("tier") is not None else None, delta_color="off")
+    m[3].metric("Daily season", f"P{ss['rank']} of {ss['of']}" if ss.get("rank") else "-", delta_color="off")
+    names = sorted(d["drivers"]["Driver"].tolist()) if d else []
+    pick = None
+    if names:
+        ch = st.selectbox("Write to driver", ["Match by handle"] + names, key="plk_target", help="Normally the driver whose handle matches this game account (Settings tab, or the Accounts tab).")
+        pick = None if ch == "Match by handle" else ch
+    drv, cards, left, eq_cards = sync_context(d, g, inv, pick) if d else (None, (inv or {}).get("cards", []), [], (inv or {}).get("equipped", []))
+    if not drv:
+        st.info(f"No driver matches the handle {g.get('handle') or '(unknown)'}. Pick one above, or save the handle under Build, Race data.")
+    else:
+        st.caption(f"Writing to driver **{drv}**" + (" (picked by hand)." if pick else f" (handle {g.get('handle')})."))
+    for line in st.session_state.get("plk_page") or []:
+        if "not written" in line:
+            st.error(line)
+        else:
+            st.caption("📄 " + line)
+    if drv and d and st.button(f"Copy this to {drv}'s page, stash and loadout", key="plk_page_btn"):
+        try:
+            st.session_state["plk_page"] = apply_sync(d, drv, g, inv, cards, eq_cards, left)
+            st.rerun()
+        except Exception as e:
+            st.error(f"The driver page was not written: {why(e, 300)}")
+    if left:
+        st.warning("Not on the Skills or Sponsors tab, so not copied: " + ", ".join(left))
+    t_car, t_drv, t_cards, t_res = st.tabs(["Car", "Driver", "Cards", "Results"])
+    with t_car:
+        st.caption(f"Car model {car.get('model') or '-'}. Nitro {car.get('nitro')} of {car.get('nitro_cap')}.")
+        if drv:
+            rows, write = PSY.car_diff(car_levels(d, drv) or {}, g.get("parts", {}), car_parts(d))
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            if write and st.button(f"Update {len(write)} part level(s) for {drv}", key="plk_ap_car"):
+                try:
+                    write_car(drv, write)
+                    st.success("Car tab updated.")
+                except Exception as e:
+                    save_error(e)
+        else:
+            st.dataframe(pd.DataFrame([{"Part": k, "Game": v} for k, v in g.get("parts", {}).items()]), hide_index=True, width="stretch")
+        dev_rows = []
+        for part, v in (g.get("dev") or {}).items():
+            if v["level"] > 10 or v["spent"]:
+                c = L.dev_check(d["costs"], v["level"], v["spent"])
+                note = "OK" if c["ok"] else (f"Points add up to level {c['implied']}" if c["implied"] else "Points don't match the sheet's table")
+                dev_rows.append({"Part": part, "Game level": c["level"], "Dev points invested": c["spent"], "Sheet says it takes": c["expected"], "Check": note})
+        if dev_rows:
+            st.markdown("**Dev points check**")
+            st.dataframe(pd.DataFrame(dev_rows), hide_index=True, width="stretch", column_config={
+                "Dev points invested": st.column_config.NumberColumn(format="%d"), "Sheet says it takes": st.column_config.NumberColumn(format="%d")})
+            bad = [r["Part"] for r in dev_rows if r["Check"] != "OK"]
+            st.caption("Each level above 10 costs the dev points on the Car tab's Point Cost table (for example level 13 takes 4, level 15 takes 9). "
+                       + (f"{', '.join(bad)} do not match, so check the game or the table. The level written is the one the game shows." if bad else "All match."))
+        if g.get("combos"):
+            st.caption("Combos in the game: " + ", ".join(f"{c['name']} {c['pct']}%" for c in g["combos"]))
+    with t_drv:
+        gd = g.get("driver") or {}
+        if drv and gd:
+            sst, slv = driver_stats(d, drv)
+            rows, stats, lv, changed = PSY.driver_diff(sst, slv, gd)
+            st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+            if changed and st.button(f"Update {drv}'s stats and level", key="plk_ap_drv"):
+                try:
+                    write_driver(drv, stats, lv)
+                    st.success("Driver tab updated.")
+                except Exception as e:
+                    save_error(e)
+        else:
+            st.write(gd.get("stats") or "No driver data.")
+    with t_cards:
+        if not inv:
+            st.caption("The card page did not read. Try again, or check it still opens in the game.")
+        else:
+            st.caption(f"{sum(c['Copies'] for c in inv['cards'])} cards, {len(inv['chests'])} chest(s) waiting, slots: skill {inv['slots'].get('skill')}, sponsor {inv['slots'].get('sponsor')}.")
+            if drv:
+                held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, drv)}
+                entries, rows = PSY.stash_plan(held, cards)
+                if rows:
+                    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+                    if st.button(f"Update {drv}'s stash ({len(entries)} change(s))", key="plk_ap_cards"):
+                        try:
+                            save_stash(team_of(d, drv), drv, entries)
+                            st.success(f"Stash updated ({len(entries)} row(s)).")
+                        except Exception as e:
+                            st.error(f"The stash update failed: {why(e, 300)}")
+                else:
+                    st.success("The stash already matches the game.")
+            eq = eq_cards
+            sk = next((e for e in eq if e["Type"] == "Skill"), None)
+            sp = next((e for e in eq if e["Type"] == "Sponsor"), None)
+            st.markdown("**Equipped loadout**")
+            if not eq:
+                st.caption("Nothing is equipped in the game right now.")
+            else:
+                st.write(f"Skill: {sk['Name'] + ' ' + sk['Rarity'] if sk else 'none'} · Sponsor: {sp['Name'] + ' ' + sp['Rarity'] if sp else 'none'}")
+                if drv:
+                    lg = d["log"]
+                    mine = lg[lg["Driver"] == drv].sort_values("_row", ascending=False) if not lg.empty else lg
+                    last_lo = mine.iloc[0] if not mine.empty else None
+                    same = last_lo is not None and (last_lo["Skill"], last_lo["Skill rarity"], last_lo["Sponsor"], last_lo["Sponsor rarity"]) == \
+                        ((sk or {}).get("Name", ""), (sk or {}).get("Rarity", ""), (sp or {}).get("Name", ""), (sp or {}).get("Rarity", ""))
+                    if same:
+                        st.success("Your latest logged loadout already matches.")
+                    elif st.button("Log this as my loadout", key="plk_ap_lo"):
+                        try:
+                            need_edit(drv)
+                            append_row("PLLSTATS_ID", "Loadout Log", [str(dt.date.today()), team_of(d, drv), drv, "Game", (sk or {}).get("Name", ""), (sk or {}).get("Rarity", ""),
+                                                                        (sp or {}).get("Name", ""), (sp or {}).get("Rarity", ""), "", "From game sync", "", ""])
+                            st.success("Loadout logged.")
+                        except Exception as e:
+                            save_error(e)
+            st.dataframe(pd.DataFrame(cards), hide_index=True, width="stretch")
+    with t_res:
+        lname = (g.get("ladder") or {}).get("name") or "ladder league"
+        st.markdown(f"**{lname}: your rounds**")
+        if rounds:
+            st.dataframe(pd.DataFrame([{"Round": r["round"], "Date": str(r["date"] or ""), "Track": r["track"], "Group": r["group"], "Quali": r["quali"], "Race": r["race"] if r["race"] is not None else "DNF",
+                                        "Points": r["points"]} for r in sorted(rounds, key=lambda x: x["round"])]), hide_index=True, width="stretch")
+            st.caption("Only these real league rounds go into the Ladder tab, as the race finish. Friendly leagues are never used.")
+        else:
+            st.caption("No ladder rounds were found on the league page.")
+        st.markdown("**Daily and Vej**")
+        races = g.get("races", [])
+        st.dataframe(pd.DataFrame([{"Race": r["race"], "Date": str(r["date"]), "Finish": r["finish"]} for r in races]), hide_index=True, width="stretch")
+        if drv and st.button("Fill Daily, Vej and Ladder from this", key="plk_ap_res"):
+            try:
+                res = scan_profiles(d, [drv], write=True, profs={drv: PLG.to_profile(g, rounds)})
+                st.success(f"{res[0]['Filled']} cell(s) written. " + (" ".join(res[0]["Notes"][:3]) if res[0]["Notes"] else ""))
+            except Exception as e:
+                save_error(e)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def _wallets_from_sheet(owner):
+    """Coins and Pit Bucks for every linked account of this owner (slots owner, owner#2 ...), each from its latest row on the PLL Inventory tab."""
+    ws = book("PLLSTATS_ID").worksheet("PLL Inventory")
+    out = {}
+    for r in reversed(ws.get_values("A2:D2000")):
+        if len(r) >= 4 and (r[1] == owner or r[1].startswith(owner + "#")) and r[1] not in out:
+            try:
+                out[r[1]] = (int(float(r[2])), int(float(r[3])), r[0])
+            except ValueError:
+                pass
+    return out
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def _rounds_feed(linked):
+    """The ranked schedule, shared by everyone for 15 seconds. Tries without a sign-in; with `linked` it may also use the owner's saved game session."""
+    def saved():  # only called if the game does not answer without a sign-in
+        try:
+            return link_load(link_owner()) if linked else None
+        except Exception:
+            return None
+    return PR.fetch_ranked(saved)  # (schedule or None, reason)
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def _daily_time():
+    return PR.fetch_daily_time()
+
+
+@st.fragment(run_every="20s")
+def rounds_banner(role):
+    """Beta banner: the ranked round in front of the player (map, type, timer), the two after it, and the daily race timer. The page only refetches every 20 seconds; the timers tick in the browser."""
+    import streamlit.components.v1 as components
+
+    linked = bool(beta_on() and is_admin() and len(link_key()) >= 24)
+    now = int(time.time() * 1000)
+    hm = _daily_time()
+    sched, why = _rounds_feed(linked)
+    components.html(PR.banner_html(sched, PR.next_daily_ms(now, hm) if hm else None, now, THEMES.get(role, THEMES["admin"])["accent"], why), height=118)
+
+
+def wallet_card():
+    """Coins and Pit Bucks for the side menu (beta, linked admins): one row per linked game account, fresh from the last sync, else from the last logged one."""
+    if not (beta_on() and is_admin() and len(link_key()) >= 24):
+        return ""
+    owner = link_owner()
+    try:
+        w = dict(_wallets_from_sheet(owner))
+    except Exception:
+        w = {}
+    for slot, v in (st.session_state.get("plk_wallets") or {}).items():
+        if slot == owner or slot.startswith(owner + "#"):
+            w[slot] = v
+    if not w:
+        return ""
+    slots = sorted(w, key=lambda x: int(x.split("#")[1]) if "#" in x else 1)
+    dot = lambda c: f'<i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:{c};margin-right:5px"></i>'
+    rows = ""
+    for slot in slots:
+        coins, pb, when = w[slot]
+        tag = f'<small style="opacity:.7;display:block;margin-top:4px">Account {slot.split("#")[1] if "#" in slot else 1}</small>' if len(slots) > 1 else ""
+        rows += (f'<div title="{html_mod.escape("Last synced " + str(when))}">{tag}<div style="display:flex;gap:12px;font-weight:700;font-size:.85rem">'
+                 f'<span>{dot("#F5C542")}{coins:,}</span><span>{dot("#5AA9FF")}{pb:,}</span></div></div>')
+    return ('<div style="border:1px solid rgba(128,128,128,.3);border-radius:12px;padding:8px 12px;margin:4px 0 8px">'
+            '<small style="opacity:.7">Coins &nbsp;·&nbsp; Pit Bucks</small>' + rows + '</div>')
+
+
+def _link_one(d, owner):
+    """One game-account link, saved under its own slot id. Only the sealed session is kept; never the email or the code."""
+    sx = "_" + owner.replace("#", "_")  # widget and state keys differ per slot
+    if True:
+        saved = None
+        try:
+            saved = link_load(owner)
+        except Exception:
+            st.caption("Could not read the saved link just now.")
+        if saved:
+            st.success("Connected. The app holds a sealed game session, not your email or any code.")
+            c1, c2 = st.columns(2)
+            if c1.button("Sync now", key="plk_sync"+sx, type="primary"):
+                code, hud = PLK.get_hud(saved)
+                if code == 401:
+                    link_mark(owner, "expired")
+                    st.warning("The game ended that session. Connect again below.")
+                    return
+                g, inv = PLK.get_garage(saved), PLK.get_inventory(saved)
+                if not g:
+                    st.warning("The game answered, but the garage page did not look the way I expect. It may have changed.")
+                else:
+                    rounds = []
+                    try:
+                        rounds = PLK.get_league_rounds(saved, (g.get("ladder") or {}).get("href", ""))
+                    except Exception:
+                        pass
+                    st.session_state["plk_last"+sx] = {"g": g, "inv": inv, "owner": owner, "rounds": rounds}
+                    st.session_state["plk_wallets"] = {**(st.session_state.get("plk_wallets") or {}), owner: (g["coins"], g["pit_bucks"], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))}
+                    notes = []
+                    try:
+                        inv_log(owner, g, inv)
+                        link_mark(owner, "connected")
+                    except Exception as e:
+                        notes.append(f"Sync log not written: {why(e, 160)}")
+                    _wallets_from_sheet.clear()
+                    if d:
+                        dv, cds, lft, eqc = sync_context(d, g, inv)
+                        notes += apply_sync(d, dv, g, inv, cds, eqc, lft) if dv else \
+                            ["No driver matches this game account, so nothing was copied to the sheets. Pick one under Write to driver, or save the handle on Settings."]
+                    st.session_state["plk_page"] = notes
+                    st.rerun()  # redraws the page so the chip at the top shows the new coins
+            if c2.button("Disconnect and delete", key="plk_off"+sx):
+                link_delete(owner)
+                st.session_state.pop("plk_last"+sx, None)
+                st.rerun()
+            last = st.session_state.get("plk_last"+sx)
+            if last and last.get("owner") == owner:
+                _pll_results(last["g"], last["inv"], d, last.get("rounds"))
+            return
+        st.caption("The game emails you a 6-digit code. The app swaps it for a session and keeps that sealed. The email and the code are not stored. "
+                   "Only connect an account that is yours.")
+        pend = st.session_state.get("plk_pending"+sx)
+        if not pend:
+            em = st.text_input("Email you use for Pit Lane Legends", key="plk_email"+sx)
+            if st.button("Send code", key="plk_send"+sx):
+                ok, msg = PLK.start_login(em)
+                if ok:
+                    st.session_state["plk_pending"+sx] = em.strip()
+                    st.session_state.pop("plk_email"+sx, None)
+                    st.rerun()
+                else:
+                    st.warning(msg)
+        else:
+            st.caption("Code sent. Check your email.")
+            cd = st.text_input("6-digit code", key="plk_code"+sx, max_chars=7)
+            c1, c2 = st.columns(2)
+            if c1.button("Connect", key="plk_go"+sx, type="primary"):
+                ok, ck, msg = PLK.verify_login(pend, cd)
+                if ok:
+                    try:
+                        link_save(owner, ck)
+                    except Exception:
+                        st.error("Connected, but the session could not be saved. Nothing was kept.")
+                        return
+                    st.session_state.pop("plk_pending"+sx, None)
+                    st.session_state.pop("plk_code"+sx, None)
+                    st.rerun()
+                else:
+                    st.warning(msg)
+            if c2.button("Start over", key="plk_back"+sx):
+                st.session_state.pop("plk_pending"+sx, None)
+                st.session_state.pop("plk_code"+sx, None)
+                st.rerun()
+
+
+def link_used(owner):
+    """The slot ids this profile already has saved: its own name, then name#2, name#3 ..."""
+    ws = link_ws()
+    if not ws:
+        return []
+    ids = [r[0] for i, r in enumerate(_link_rows() or []) if i and r and (r[0] == owner or r[0].startswith(owner + "#"))]
+    return sorted(ids, key=lambda x: int(x.split("#")[1]) if "#" in x else 1)
+
+
+def link_next(owner, used):
+    n = 1
+    while (owner if n == 1 else f"{owner}#{n}") in used:
+        n += 1
+    return n
+
+
+LINK_MAX = 6
+
+
+def pll_link_panel(d=None):
+    """Connect game accounts with the game's own email code. A profile can hold several (one per game account), each sealed on its own."""
+    owner = link_owner()
+    with st.expander(lbl("🔗", "Connect my PLL accounts (beta)"), expanded=True):
+        if not link_key() or len(link_key()) < 24:
+            st.info("Not switched on yet. Add a long random LINK_KEY (24+ characters) under [app] in this app's Secrets, then reload.")
+            return
+        try:
+            used = link_used(owner)
+        except Exception:
+            used = []
+            st.caption("Could not read the saved links just now.")
+        n = link_next(owner, used)
+        slots = list(used) + ([owner if n == 1 else f"{owner}#{n}"] if len(used) < LINK_MAX else [])
+        st.caption(f"{len(used)} game account(s) connected. You can connect up to {LINK_MAX}, one per account you play.")
+        for i, sid in enumerate(slots, start=1):
+            with st.container(border=True):
+                st.markdown(f"**Game account {i}**" + ("" if sid in used else " (new)"))
+                _link_one(d, sid)
+
+
+def account_panel(d=None):
+    """Account settings for personal logins: password and extra game accounts. Team and admin logins are shared, so nothing to change here."""
+    if beta_on() and is_admin():
+        pll_link_panel(d)
+        with st.expander(lbl("🔒", "Stay signed in: check (beta)")):
+            try:
+                has = bool(st.context.cookies.get(COOKIE))
+            except Exception:
+                has = False
+            st.write(f"Cookie reached the app on this page load: **{'yes' if has else 'no'}**")
+            st.write(f"Last page-load check: **{st.session_state.get('_restore_note', 'not needed, you signed in on this page')}**")
+            st.write(f"SESSION_SECRET set in Secrets: **{'yes' if str(st.secrets.get('app', {}).get('SESSION_SECRET', '') or '') else 'no (falls back to the passwords)'}**")
+            st.write(f"Sign-in token in the page address: **{'yes' if st.query_params.get(LINK_PARAM) else 'no'}**")
+            st.caption("Some browsers refuse the cookie on the app's host, so the same signed token is also kept in the page address (the s= part). "
+                       "After signing in with Keep me signed in ticked, bookmark the page or reload it and you stay in. Treat that address like a password: do not share it. Log out removes it.")
+    user = st.session_state.get("user")
+    if not user:
+        st.info("This is a shared team login, so there are no personal settings here. Make your own login from the login page (Claim your profile) to get a password and game accounts of your own."
+                + (" Admin accounts are managed under Admin, Accounts." if is_admin() else ""))
+        return
+    st.subheader(f"⚙️ {user}")
+    change_password_panel()
+    with st.expander(lbl("🔗", "Link another game account")):
+        claim_flow("in", user=user)
+
+
+def dcfg(name):
+    """A setting from the [discord] section of Secrets: announce_webhook, feedback_webhook, updates_webhook, invite_url."""
+    try:
+        return str(st.secrets.get("discord", {}).get(name, "") or "").strip()
+    except Exception:
+        return ""
+
+
+def discord_send(kind, embeds):
+    """Post to the webhook for `kind` ('announce', 'feedback' or 'updates'). Returns (ok, message); quietly (False, '') when it is not set up."""
+    url = dcfg(kind + "_webhook") or (dcfg("announce_webhook") if kind == "updates" else "")
+    if not url:
+        return False, ""
+    return PD.post(url, embeds=embeds)
+
+
+ANN_HEADER = ["Time", "Author", "Title", "Message", "Until", "Discord"]
+FB_HEADER = ["Time", "From", "Team", "Kind", "Message", "Page", "Version", "Status"]
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def announcements_active():
+    """Announcements that have not ended yet, newest first, as dicts with a sheet row number. Shared for a minute so every page view does not read Google."""
+    try:
+        ws = book("PLLSTATS_ID").worksheet("Announcements")
+        vals = ws.get_values("A1:F80")
+    except Exception:
+        return []
+    today = dt.date.today().isoformat()
+    out = []
+    for i, r in enumerate(vals, start=1):
+        if i == 1 or not r or len(r) < 4 or not str(r[3]).strip():
+            continue
+        r = r + [""] * (6 - len(r))
+        if not r[4] or r[4] >= today:
+            out.append({"row": i, "time": r[0], "author": r[1], "title": r[2], "message": r[3], "until": r[4]})
+    return out[::-1][:3]
+
+
+def announcement_banner():
+    """Up to three live announcements at the top of every page. A player can hide one for this visit."""
+    hidden = st.session_state.setdefault("ann_hidden", set())
+    for a in announcements_active():
+        if a["row"] in hidden:
+            continue
+        with st.container(border=True):
+            c1, c2 = st.columns([8, 1])
+            c1.markdown(f"📣 **{html_mod.escape(a['title'] or 'Announcement')}**  \n{html_mod.escape(a['message'])}")
+            if c2.button("Hide", key=f"ann_hide_{a['row']}"):
+                hidden.add(a["row"])
+                st.rerun()
+
+
+def page_announce(d=None):
+    """Admin page: write an announcement everyone sees at the top of the app, and optionally send it to Discord."""
+    st.subheader("Announcements")
+    st.caption("Shown at the top of every page until the end date. Plain text only.")
+    with st.form("ann_form", clear_on_submit=True):
+        title = st.text_input("Title", max_chars=80)
+        msg = st.text_area("Message", max_chars=600, height=110)
+        until = st.date_input("Show until", value=dt.date.today() + dt.timedelta(days=7))
+        can_dc = bool(dcfg("announce_webhook"))
+        also = st.checkbox("Also post it in Discord", value=can_dc, disabled=not can_dc, help="Set announce_webhook under [discord] in Secrets to turn this on.")
+        go = st.form_submit_button("Post announcement", type="primary")
+    if go:
+        if not msg.strip():
+            st.error("Write a message first.")
+        else:
+            try:
+                ws = _tab("Announcements", ANN_HEADER, rows=300)
+                ws.append_row([dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), str(st.session_state.get("user") or "admin"), title.strip(), msg.strip(),
+                               until.isoformat(), "yes" if also else ""], value_input_option="RAW")
+                announcements_active.clear()
+                note = ""
+                if also:
+                    ok, m = discord_send("announce", [PD.announcement_embed(title.strip(), msg.strip(), str(st.session_state.get("user") or "admin"))])
+                    note = " Sent to Discord." if ok else f" Discord: {m}"
+                st.success("Announcement is live." + note)
+            except Exception as e:
+                st.error(f"Could not save it: {why(e)}")
+    live = announcements_active()
+    st.markdown("**Live now**" if live else "_Nothing live._")
+    for a in live:
+        with st.container(border=True):
+            st.markdown(f"**{html_mod.escape(a['title'] or 'Announcement')}** · until {a['until'] or 'no end date'}  \n{html_mod.escape(a['message'])}")
+            if st.button("End now", key=f"ann_end_{a['row']}"):
+                try:
+                    book("PLLSTATS_ID").worksheet("Announcements").update_acell(f"E{a['row']}", (dt.date.today() - dt.timedelta(days=1)).isoformat())
+                    announcements_active.clear()
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Could not end it: {why(e)}")
+
+    if d:
+        st.markdown("---")
+        st.markdown("**Driver pages**")
+        st.caption("Every driver on the stats sheet gets a tab in the PLLDrivers sheet. Tabs for drivers who have not synced yet start from what the stats sheet holds; their first sync replaces it.")
+        if st.button("Create missing driver pages"):
+            try:
+                made = ensure_driver_tabs(d)
+                st.success(f"Added {len(made)} page(s): {', '.join(made)}." if made else "Every driver already has a page.")
+            except Exception as e:
+                st.error(f"Could not create them: {why(e)}")
+
+
+def page_feedback(role):
+    """Every player: report a bug, suggest something, or ask a question. Goes to the Feedback tab and, if set up, a Discord channel."""
+    from patch_notes_beta import BETA_VERSION
+    st.subheader("Send feedback")
+    st.caption("Found a bug, have an idea, or stuck on something? Tell us here. Admins read every message.")
+    sent = st.session_state.setdefault("fb_sent", [])
+    now = time.time()
+    sent[:] = [t for t in sent if now - t < 3600]
+    with st.form("fb_form", clear_on_submit=True):
+        kind = st.selectbox("What is it?", ["Bug", "Idea", "Question", "Other"])
+        msg = st.text_area("Tell us what happened or what you would like", max_chars=1500, height=140,
+                           help="For a bug: what you did, what you expected, what you saw, and on which page.")
+        go = st.form_submit_button("Send", type="primary")
+    if go:
+        if len(msg.strip()) < 10:
+            st.error("A little more detail please (at least 10 characters).")
+        elif len(sent) >= 5:
+            st.error("That is 5 messages in the last hour. Please try again later.")
+        else:
+            who = str(st.session_state.get("user") or role)
+            page = str(st.session_state.get("page") or "")
+            try:
+                ws = _tab("Feedback", FB_HEADER, rows=1000)
+                ws.append_row([dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), who, role, kind, msg.strip(), page, BETA_VERSION, "new"], value_input_option="RAW")
+                sent.append(now)
+                discord_send("feedback", [PD.feedback_embed(kind, msg.strip(), who, role, page, BETA_VERSION)])
+                st.success("Thank you, that went to the admins.")
+            except Exception as e:
+                st.error(f"Could not send it right now: {why(e)}")
+    if is_admin():
+        with st.expander("Admin: recent feedback"):
+            try:
+                rows = book("PLLSTATS_ID").worksheet("Feedback").get_values("A1:H400")
+                st.dataframe(pd.DataFrame(rows[1:][::-1][:50], columns=rows[0][:8]) if len(rows) > 1 else pd.DataFrame(), hide_index=True, width="stretch")
+            except Exception:
+                st.caption("No feedback yet.")
+
+
+def page_body(page, sub, d, pairs, role, admin, mine_drivers):
+    """What each menu page shows (experimental menu layout). `sub` is the section picked in the drop-down."""
+    if page == "Home":
+        ribbon(d, role, admin, mine_drivers)
+        if sub == "Teams":
+            tab_teams(d, admin, role)
+        else:
+            tab_standings(d, pairs, admin, role)
+    elif page == "Build":
+        tab_profile(d, mine_drivers, pairs, section=sub)
+    elif page == "Profile":
+        if sub == "Account":
+            account_panel(d)
+        else:
+            tab_profile(d, mine_drivers, pairs, section=sub)
+    elif page == "Patch notes":
+        patch_notes_page()
+    elif page == "Feedback":
+        page_feedback(role)
+    elif page == "Announce" and admin:
+        page_announce(d)
+    elif page == "Knowledge":
+        tab_knowledge(d, role, mine_drivers, section=sub)
+    elif page == "Ranked":
+        tab_ranked(d, section=sub)
+    elif page == "Synergy" and admin:
+        st.dataframe(d["syn"], hide_index=True, width="stretch")
+    elif page == "Accounts" and admin:
+        tab_accounts_admin(d)
+    elif page == "Trends" and admin and beta_on():
+        tab_trends(d, section=sub)
+    elif page == "Assistant" and ai_on():
+        if admin:
+            tab_assistant(d, mine_drivers, "admin (all teams)", pairs.to_csv(index=False) if not pairs.empty else "")
+        else:
+            tab_assistant(d, mine_drivers, f"a driver on team {role}", pairs[pairs["Team"] == role].to_csv(index=False) if not pairs.empty else "")
+
+
+@st.cache_data(ttl=300, show_spinner="Reading trends...")
+def trend_data():
+    track = book("PLLTRACK_ID")
+    v, l = _vals(track, ["Vej!A1:Z60", "Ladder!A1:Z60"], "UNFORMATTED_VALUE")
+    return TR.parse_series(v, 3), TR.parse_series(l, 5)
+
+
+def _trend_block(series, what, key):
+    if not series:
+        empty_state("chart", f"No {what} results yet.")
+        return
+    days = TR.by_day(series)
+    sm = TR.summary(series)
+    st.caption("Lower is better. DNF and AFG are left out of the numbers and listed under Misses.")
+    c1, c2, c3 = st.columns(3)
+    full = days[days["Entries"] >= max(3, int(days["Entries"].max() * 0.6))]
+    last = full.iloc[-1] if not full.empty else days.iloc[-1]
+    c1.metric(f"Latest full day ({last['Day']}) median", f"{last['Median']:.0f}")
+    c2.metric("Days of data", len(days))
+    c3.metric("Drivers", len(sm))
+    st.markdown("**League by day**")
+    st.line_chart(days.set_index("Day")[["Median", "Best", "Worst"]] if what == "Vej" else days.set_index("Day")[["Median"]])
+    if (days["Entries"] < days["Entries"].max() * 0.6).any():
+        st.caption("A day with few entries (still filling in) is not comparable with full days.")
+    st.markdown("**Team medians**")
+    tm = sm.groupby("Team")["Median"].median().sort_values().round(1).rename("Median of driver medians").reset_index()
+    st.dataframe(tm, hide_index=True, width="stretch")
+    st.markdown("**Drivers**")
+    st.dataframe(sm.sort_values("Median"), hide_index=True, width="stretch",
+                 column_config={c: st.column_config.NumberColumn(c, format="%.0f") for c in ["Median", "Best", "Worst", "First", "Latest", "Change"]})
+    st.markdown("**Outliers**")
+    ratio = st.select_slider("How odd counts as an outlier (times the driver's usual)", options=[2, 2.5, 3, 4, 5, 8], value=3, key=f"tr_ratio_{key}")
+    out = TR.outliers(series, ratio)
+    if out.empty:
+        st.caption("Nothing that far from a driver's usual.")
+    else:
+        st.dataframe(out, hide_index=True, width="stretch", column_config={"Usual": st.column_config.NumberColumn("Usual", format="%.0f"), "Times": st.column_config.NumberColumn("Times", format="%.1fx")})
+        st.caption("Usual = the median of that driver's other results. Needs 3+ results per driver; with only 3, treat it as a hint.")
+    st.markdown("**Compare drivers**")
+    names = [s["driver"] for s in series]
+    pick = st.multiselect("Drivers", names, default=[n for n in ["H0n0r", "Precise", "Riley"] if n in names][:3], key=f"tr_pick_{key}")
+    if pick:
+        ser = {s["driver"]: {lab: v for lab, v, _ in s["days"]} for s in series if s["driver"] in pick}
+        st.line_chart(pd.DataFrame(ser).reindex([x for x in days["Day"]]))
+
+
+def _trend_builds(d, vej, lad):
+    df, cors = TR.build_vs_results(d["car"], d["ovr"], vej, lad)
+    if df.empty:
+        empty_state("garage", "No builds filled in yet.")
+        return
+    st.caption(f"{len(df)} drivers have a build in the sheet. Totals add Engine to ECU, like the sheet. Negative = more stats, better finishes.")
+    st.dataframe(cors, hide_index=True, width="stretch", column_config={c2: st.column_config.NumberColumn(c2, format="%.2f") for c2 in ["Total stats", "Engine only"]})
+    st.dataframe(df, hide_index=True, width="stretch",
+                 column_config={"Daily": st.column_config.NumberColumn("Daily", format="%.0f"), "Vej": st.column_config.NumberColumn("Vej", format="%.0f"),
+                                "Ladder": st.column_config.NumberColumn("Ladder", format="%.0f"), "Composite": st.column_config.NumberColumn("Composite", format="%.2f"),
+                                "Vs build": st.column_config.NumberColumn("Vs build", format="%+d", help="Build rank minus result rank. Positive = doing better than the build suggests.")})
+    st.caption("A small group and mostly one team, so this shows a lean, not a rule. Driver level moves together with build.")
+
+
+def tab_trends(d, section=None):
+    try:
+        vej, lad = trend_data()
+    except Exception as e:
+        st.error("Could not read the Vej and Ladder tabs right now." + (f" ({e.__class__.__name__})" if is_admin() else ""))
+        return
+    shows = {"Vej": lambda: _trend_block(vej, "Vej", "vej"), "Ladder": lambda: _trend_block(lad, "Ladder", "lad"),
+             "Builds vs results": lambda: _trend_builds(d, vej, lad)}
+    if section:  # menu layout: one section at a time
+        shows.get(section, shows["Vej"])()
+        return
+    for tab, fn in zip(st.tabs(list(shows)), shows.values()):
+        with tab:
+            fn()
+
+
+def empty_state(kind, text):
+    role = st.session_state.get("role") or "admin"
+    acc = THEMES.get(role, THEMES["admin"])["accent"]
+    if not beta_on():
+        st.info(text)
+        return
+    st.markdown(f'<div style="text-align:center;padding:18px 0;opacity:.9">{ART.empty_svg(kind, acc)}<div style="margin-top:6px">{html_mod.escape(text)}</div></div>', unsafe_allow_html=True)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def ranked_notes():
+    """Optional 'Ranked Basics' tab (Topic, Text) for team notes under each basic-knowledge block. Missing tab = no notes."""
+    try:
+        return RK.notes_by_topic(book("PLLSTATS_ID").worksheet("Ranked Basics").get_all_values())
+    except Exception:
+        return {}
+
+
+def _ranked_maps(d):
     rk = d["ranked"]
-    if q.strip():
-        rk = rk[rk["Map"].astype(str).str.contains(q.strip(), case=False, regex=False)]
-    st.dataframe(rk, hide_index=True, width="stretch")
-    if rk.empty:
-        st.caption("No maps match.")
+    c1, c2 = st.columns([2, 3])
+    q = c1.text_input("Search maps", placeholder="Type a map name", key="rk_search")
+    pr = c2.radio("Priority", ["All"] + list(RK.PRIO_COLORS), horizontal=True, key="rk_prio")
+    st.markdown(RK.legend_html(), unsafe_allow_html=True)
+    rk = RK.filter_maps(rk, q, pr)
+    html = RK.map_cards_html(rk)
+    if html:
+        st.markdown(html, unsafe_allow_html=True)
+    else:
+        empty_state("search" if len(d["ranked"]) else "garage", "No maps match." if len(d["ranked"]) else "No ranked maps logged yet.")
+
+
+def ranked_write_map(map_name, fields):
+    """Admin: set cells on one map's row of the Ranked tab, adding the map when it is new. fields = {column header: text}."""
+    if not is_admin():
+        raise PermissionError("Only admins can change the Ranked tab.")
+    from gspread.utils import rowcol_to_a1
+    ws = book("PLLSTATS_ID").worksheet("Ranked")
+    vals = _with_retry(lambda: ws.get_values("A1:V200"))
+    hdr = vals[0]
+    name = map_name.strip()
+    if not name:
+        raise ValueError("The map needs a name.")
+    r = next((i + 1 for i, row in enumerate(vals) if i > 0 and row and row[0].strip().lower() == name.lower()), None)
+    if r is None:
+        r = max(len(vals), 1) + 1
+        fields = {"Map": name, **fields}
+        if r > ws.row_count:
+            ws.add_rows(r - ws.row_count + 10)
+    ups = [{"range": rowcol_to_a1(r, hdr.index(c) + 1), "values": [[str(v).strip()]]} for c, v in fields.items() if c in hdr]
+    if ups:
+        _with_retry(lambda: ws.batch_update(ups, value_input_option="USER_ENTERED"))
+    load.clear()
+    return r
+
+
+def ranked_notes_rows():
+    """The Ranked Basics tab as [Topic, Text] rows (no header), read fresh. [] when the tab does not exist yet."""
+    try:
+        g = book("PLLSTATS_ID").worksheet("Ranked Basics").get_all_values()
+    except Exception:
+        return []
+    return [[(r[0] if r else "").strip(), (r[1] if len(r) > 1 else "").strip()] for r in g[1:] if r and (r[0].strip() or (len(r) > 1 and r[1].strip()))]
+
+
+def ranked_notes_save(rows):
+    """Admin: rewrite the Ranked Basics tab with these [Topic, Text] rows. Creates the tab when missing."""
+    if not is_admin():
+        raise PermissionError("Only admins can change the Ranked Basics tab.")
+    import gspread
+    sh = book("PLLSTATS_ID")
+    try:
+        ws = sh.worksheet("Ranked Basics")
+    except gspread.exceptions.WorksheetNotFound:
+        ws = sh.add_worksheet("Ranked Basics", rows=300, cols=2)
+    clean = [[t.strip(), x.strip()] for t, x in rows if t.strip() and x.strip()]
+    _with_retry(lambda: ws.batch_clear(["A1:B1000"]))
+    if ws.row_count < len(clean) + 5:
+        ws.add_rows(len(clean) + 5 - ws.row_count)
+    _with_retry(lambda: ws.update(range_name="A1", values=[["Topic", "Text"]] + clean, value_input_option="RAW"))
+    ranked_notes.clear()
+    return len(clean)
+
+
+def _strategy_editor(d):
+    """Admin: edit one map's tire plans, pits, priority and notes straight into the Ranked tab."""
+    rk = d["ranked"]
+    maps = [str(m).strip() for m in rk["Map"].tolist() if str(m).strip()] if not rk.empty else []
+    with st.expander("✏️ Edit strategy (admin)"):
+        st.caption("Writes straight to the Ranked tab. Pick a map, change what you want, press Save. Leave a tire box empty for not tested yet.")
+        pick = st.selectbox("Map", ["New map"] + maps, key="rk_ed_map")
+        row = rk[rk["Map"].astype(str).str.strip() == pick].iloc[0].to_dict() if pick != "New map" else {}
+        k = f"rk_ed_{pick}"
+        name = pick if pick != "New map" else st.text_input("New map name", key=f"{k}_name")
+        prios = [""] + list(RK.PRIO_COLORS)
+        cur_p = str(row.get("Priority", "")).strip()
+        pr = st.selectbox("Priority", prios, index=prios.index(cur_p) if cur_p in prios else 0, key=f"{k}_prio")
+        pits = st.text_input("Pits", value=str(row.get("Pits", "") or ""), key=f"{k}_pits", help="For example 6/4/1/1")
+        plain, fuel = RK.tire_cols(rk)
+        vals = {}
+        for label, cols in (("Tires", plain), ("Tires with fuel", fuel)):
+            if cols:
+                st.markdown(f"**{label}**")
+                cc = st.columns(len(cols))
+                for c_, (n, col) in zip(cc, cols):
+                    vals[col] = c_.text_input(f"{n} laps", value=str(row.get(col, "") or ""), key=f"{k}_{col}", help="For example H(Balanced) or S/S(Push)")
+        ncol = next((c for c in rk.columns if str(c).lower().startswith("notes")), None)
+        notes = st.text_area("Notes", value=str(row.get(ncol, "") or "") if ncol else "", key=f"{k}_notes", disabled=ncol is None) if ncol else ""
+        if st.button("Save to the Ranked tab", key=f"{k}_save", type="primary"):
+            try:
+                f = {"Priority": pr, "Pits": pits, **vals}
+                if ncol:
+                    f[ncol] = notes
+                r = ranked_write_map(name, f)
+                st.success(f"{name} saved (row {r}).")
+                st.rerun()
+            except Exception as e:
+                save_error(e)
+
+
+def _notes_editor():
+    """Admin: add, change and remove team notes on the Ranked Basics tab."""
+    with st.expander("✏️ Edit team notes (admin)"):
+        st.caption("Each note is a Topic and some Text. Topics Tire duration, Systems and Nitro usage show under their blocks; push, attack, fuel, pit and nitro replace that system's tip; "
+                   "any other topic shows under More notes. Add rows at the bottom, delete rows with the row menu, then press Save.")
+        cur = ranked_notes_rows()
+        base = pd.DataFrame(cur or [["", ""]], columns=["Topic", "Text"])
+        ed = st.data_editor(base, num_rows="dynamic", hide_index=True, width="stretch", key=f"rk_notes_ed_{len(cur)}",
+                            column_config={"Topic": st.column_config.TextColumn(width="small"), "Text": st.column_config.TextColumn(width="large")})
+        new = [[str(a or ""), str(b or "")] for a, b in zip(ed["Topic"], ed["Text"])]
+        keep = [r for r in new if r[0].strip() and r[1].strip()]
+        st.caption(f"{len(keep)} note(s) will be saved." + (" Rows missing a topic or text are dropped." if len(keep) != len([r for r in new if r[0].strip() or r[1].strip()]) else ""))
+        if st.button("Save team notes", key="rk_notes_save", type="primary"):
+            try:
+                n = ranked_notes_save(keep)
+                st.success(f"{n} note(s) saved to Ranked Basics.")
+                st.rerun()
+            except Exception as e:
+                save_error(e)
+
+
+def _ranked_strategy(d):
+    rk = d["ranked"]
+    st.caption("Tire and fuel plans tested per map, for each run length. A plan reads as the team logged it.")
+    with st.expander("By run length", expanded=True):
+        st.caption("What has been tested for each run length, with the maps. The word in brackets after a plan is the approach logged with it.")
+        st.dataframe(RK.tire_summary(rk), hide_index=True, width="stretch")
+    if is_admin():
+        _strategy_editor(d)
+    q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search_s")
+    html = RK.strategy_html(RK.filter_maps(rk, q))
+    if html:
+        st.markdown(html, unsafe_allow_html=True)
+    else:
+        empty_state("search" if len(rk) else "garage", "No maps match." if len(rk) else "No ranked maps logged yet.")
+
+
+def _ranked_basics(d):
+    notes = ranked_notes()
+
+    def team_notes(topic):
+        for t in notes.get(topic, []):
+            st.markdown(f"> {t}")
+    hico("Tires", "Tire duration")
+    st.caption("The tire plans tested for each run length live on the Strategy page, per map and in one table by run length.")
+    team_notes("tire duration")
+    hico("Systems", "Systems")
+    st.caption("The modes you set for a run, plus the pit and nitro systems. The wording follows the names. Where the team knows the exact effect, an admin can add it under Edit team notes below.")
+    for title, key, opts, tip in RK.SYSTEM_GUIDE:
+        hico(key if key in ART.ICONS else {"push": "Push", "attack": "Attack", "fuel": "Fuel", "pit": "Pit", "nitro": "Nitro"}[key], title, 4)
+        for name, meaning in opts:
+            st.markdown(f"- **{name}**: {meaning}")
+        mine = notes.get(key) or notes.get(title.lower())
+        if mine:
+            for t in mine:
+                st.markdown(f"> {t}")
+        else:
+            st.caption(f"💡 {tip}")
+    with st.expander("Parts per area"):
+        st.caption("The car parts grouped by the area they feed. A map's priority colour tells you which area it leans on: red Engine, green Handling, blue Aero, amber Reliability.")
+        st.dataframe(RK.systems_table(L.PART_CAT, L.CATEGORY), hide_index=True, width="stretch")
+    team_notes("systems")
+    hico("Nitro", "Nitro usage")
+    st.caption("A guide to spending nitro in a race.")
+    for i, (head, text) in enumerate(RK.NITRO_GUIDE, 1):
+        st.markdown(f"**{i}. {head}.** {text}")
+    team_notes("nitro usage")
+    with st.expander("Cards that give Nitro Power or Nitro Charge"):
+        nc = RK.nitro_cards(d.get("skills"), d.get("sponsors"))
+        if nc.empty:
+            st.caption("No cards with a Nitro effect are logged yet.")
+        else:
+            st.dataframe(nc, hide_index=True, width="stretch")
+    known = {"tire duration", "systems", "nitro usage", "push", "attack", "fuel", "pit", "nitro"} | {t.lower() for t, *_ in RK.SYSTEM_GUIDE}
+    more = {k: v for k, v in notes.items() if k not in known}
+    if more:
+        hico("Notes", "More notes")
+        for k, v in more.items():
+            st.markdown(f"**{k.title()}**")
+            for t in v:
+                st.markdown(f"> {t}")
+    if is_admin():
+        _notes_editor()
+    if not notes and is_admin():
+        st.caption("No team notes yet. Use Edit team notes above to add the first one.")
+
+
+def tab_ranked(d, section=None):
+    if section == "Maps":
+        _ranked_maps(d)
+    elif section == "Strategy":
+        _ranked_strategy(d)
+    elif section == "Basic knowledge":
+        _ranked_basics(d)
+    else:  # the old tab layout
+        q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search")
+        rk = d["ranked"]
+        if q.strip():
+            rk = rk[rk["Map"].astype(str).str.contains(q.strip(), case=False, regex=False)]
+        st.dataframe(rk, hide_index=True, width="stretch")
+        if rk.empty:
+            st.caption("No maps match.")
 
 
 def tab_standings(d, pairs, admin, role):
@@ -2155,9 +3795,9 @@ def tab_standings(d, pairs, admin, role):
         show_table(by_rank(ovr))
         top = ovr.dropna(subset=["Composite"]).nsmallest(15, "Composite")[["Driver", "Composite"]]
         try:
-            st.bar_chart(top, x="Driver", y="Composite", sort="Composite", color="#E10600")  # best (lowest) first, not alphabetical
+            st.bar_chart(top, x="Driver", y="Composite", sort="Composite", color=THEMES["admin"]["accent"])  # best (lowest) first, not alphabetical
         except TypeError:
-            st.bar_chart(top.set_index("Driver")["Composite"], color="#E10600")
+            st.bar_chart(top.set_index("Driver")["Composite"], color=THEMES["admin"]["accent"])
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]
     else:
         # A team sees its own leaderboard first: ranked within the team, with the league rank alongside.
@@ -2199,7 +3839,10 @@ def tab_standings(d, pairs, admin, role):
             show_table(pairs[cols])
 
 
-def tab_knowledge(d, role, mine_drivers):
+def tab_knowledge(d, role, mine_drivers, section=None):
+    if section:  # menu layout: one section at a time
+        {"Cards": lambda: tab_cards(d), "Combos": lambda: tab_combos(d, role, mine_drivers), "Prices": lambda: tab_prices(d)}.get(section, lambda: tab_cards(d))()
+        return
     t1, t2, t3 = st.tabs(["Cards", "Combos", "Prices"])
     with t1:
         tab_cards(d)
@@ -2213,7 +3856,7 @@ def tab_combos(d, role, mine_drivers):
     import streamlit.components.v1 as components
     import combo_visual
 
-    st.caption("Parts on the left feed the combos on the right. Click a part or a combo to follow its links, and use − and + to try levels.")
+    st.caption("Each card is a combo and lists the parts it needs. Pick a combo or a part to light it up on the car, and use − and + to try other levels." + (" Pins on the car show every part's level." if beta_on() else ""))
     opts = ["All parts at 5"] + list(mine_drivers)
     pick = st.selectbox("Start from", opts, key="cv_driver")
     car = car_parts(d)
@@ -2232,8 +3875,9 @@ def tab_combos(d, role, mine_drivers):
         st.info("No car combos found in the sheet yet.")
     else:
         t = THEMES.get(role, THEMES["admin"])
-        components.html(combo_visual.build_html(parts, combos, levels, t), height=max(560, 42 * len(parts) + 190), scrolling=True)
-        st.caption("E = Engine, H = Handling, A = Aero, R = Reliability. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
+        car_all = [{"n": p, "c": L.PART_CAT.get(p, "P"), "top": 20 if L.part_group(p) == "Main" else 10} for p in car] if beta_on() else None
+        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all, team=role if role in THEMES else "admin"), height=(370 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
+        st.caption("Pin ring = the area a part improves. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
                    "Which category a combo improves comes from the Settings tab.")
     comp = {r["Driver"]: float(r["Composite"]) for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}
     all_levels = {}
@@ -2333,7 +3977,7 @@ def tab_prices(d):
 
 
 ASSISTANT_TOOLS = [
-    {"name": "driver_overview", "description": "Driver stats, level, car part levels, combo strengths and how many stash cards they hold. Use before advising on a driver.",
+    {"name": "driver_overview", "description": "Driver stats, level, car part levels, combo strengths, the stash cards they hold and their latest loadout. Use before advising on a driver.",
      "input_schema": {"type": "object", "properties": {"driver": {"type": "string"}}, "required": ["driver"]}},
     {"name": "price_plan", "description": "Exact coin cost, dev points and ordered upgrade path to take a driver's car from its current levels to target levels. "
      "Always use this for costs; never add prices up yourself.",
@@ -2367,7 +4011,9 @@ def run_assistant_tool(d, scope, name, args):
         combos = ([{"combo": c["name"], "status": c["status"], "strength_pct": c["strength"], "parts": c["parts"], "lowest_part_level": c["lowest"]}
                    for c in L.combo_status(cur, d["costs"]["combos"])] if cur else [])
         return {"driver": drv, "team": team_of(d, drv), "stats": stats or "unknown", "level": level or "unknown",
-                "car_levels": cur or "no car data on file", "combos": combos, "stash_cards": len(stash_entries(d, drv))}
+                "car_levels": cur or "no car data on file", "combos": combos, "stash_cards": len(stash_entries(d, drv)),
+                "stash": [f"{e['Type']} {e['Name']} {e['Rarity']}: {e['Uses']} uses" for e in sorted(stash_entries(d, drv), key=lambda e: (e["Type"], e["Name"]))[:60]],
+                "latest_loadout": (loadout_label(_lo.iloc[0]) if not (_lo := (d["log"][d["log"]["Driver"] == drv].sort_values("_row", ascending=False) if not d["log"].empty else d["log"])).empty else "none logged")}
     if name == "price_plan":
         if not cur:
             return {"error": "No car data on file for this driver."}
@@ -2504,11 +4150,48 @@ def tab_assistant(d, scope_drivers, scope_label, pairs_text):
 
 
 # ---------------------------------------------------------------- main
+def pov_enter():
+    """Beta: a real admin can look at the app as one of the team logins. The session is swapped for the run and put back afterwards."""
+    pick = st.session_state.get("view_as_sel")
+    if beta_on() and st.session_state.get("role") == "admin" and pick in TEAMS:
+        st.session_state["_real"] = {k: st.session_state.get(k) for k in ("role", "user", "own")}
+        st.session_state.update(role=pick, user=None, own={})
+        return pick
+    return None
+
+
+def pov_exit():
+    real = st.session_state.pop("_real", None)
+    if real:  # log out clears the whole session, so nothing is put back then
+        for k, v in real.items():
+            if v is None:
+                st.session_state.pop(k, None)
+            else:
+                st.session_state[k] = v
+
+
 def main():
     if not secrets_ok():
         return
     if not login():
         return
+    role = st.session_state["role"]
+    if beta_on() and role != "admin":
+        st.markdown(css(role), unsafe_allow_html=True)
+        st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🧪 Closed alpha</h1><p>This version is not open yet.</p></div></div><div class="flagbar"></div>', unsafe_allow_html=True)
+        empty_state("beta", "This is the private test version. The normal PLL Assistant is still where you left it.")
+        if st.button("Log out"):
+            forget()
+            st.rerun()
+        return
+    pov = pov_enter()
+    try:
+        _main(pov)
+    finally:
+        pov_exit()
+
+
+def _main(pov=None):
     role = st.session_state["role"]
     admin = role == "admin"
     try:
@@ -2529,37 +4212,89 @@ def main():
     if st.session_state.get("user") and not admin:  # a personal login sees only the drivers it has claimed
         mine_drivers = sorted(x for x in st.session_state.get("own", {}) if x in set(d["drivers"]["Driver"]))
 
+    drivers_assistant = ai_on() and str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
+    menu_layout = beta_on() and st.session_state.get("exp_layout", True)  # experimental: pages in the side menu instead of tabs
+    page = sub = None
     with st.sidebar:
         _u = str(st.session_state.get("user") or role)
-        st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
-                    f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
-        change_password_panel()
+        if menu_layout:  # the logged-in pill opens your profile, and Log out sits right under it
+            with st.container(key="pillbox"):  # the avatar card is the pill; the popover sits invisibly on top of it
+                st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
+                            f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div><span class="chev">▾</span></div>', unsafe_allow_html=True)
+                try:
+                    pop = st.popover("Account", width="stretch")
+                except TypeError:
+                    pop = st.popover("Account", use_container_width=True)
+                with pop:  # drops down with Profile, Account settings and Log out
+                    st.button(lbl("👤", "My profile"), key="pill_profile", width="stretch", on_click=_open_profile, args=("Overview",))
+                    if st.session_state.get("user") or (beta_on() and is_admin()):
+                        st.button(lbl("⚙️", "Account settings"), key="pill_account", width="stretch", on_click=_open_profile, args=("Account",))
+                    if st.button("Log out", key="pill_logout", width="stretch"):
+                        forget()
+                        st.rerun()
+        else:
+            st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
+                        f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
+        _wc = wallet_card()
+        if _wc:
+            st.markdown(_wc, unsafe_allow_html=True)
+        if beta_on() and (pov or st.session_state.get("role") == "admin"):
+            st.selectbox(lbl("👁", "View as"), ["Admin"] + TEAMS, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
+        if menu_layout:
+            main_pages = ["Home", "Build", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
+            admin_pages = ["Announce", "Synergy", "Accounts", "Trends"] + (["Assistant"] if ai_on() else []) if admin else []
+            page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
+            st.divider()
+        else:
+            change_password_panel()
         patch_notes_panel()
         if st.button("Refresh data"):
             load.clear()
             st.rerun()
-        if st.button("Log out"):
+        if not menu_layout and st.button("Log out"):
             forget()
             st.rerun()
         ago = int((__import__("time").time() - d.get("loaded_at", __import__("time").time())) / 60)
         st.caption(f"Data updated {'just now' if ago < 1 else f'{ago} min ago'}. It refreshes by itself every 5 minutes.")
+        if st.query_params.get(LINK_PARAM):
+            st.caption("🔒 Staying signed in on this device. Bookmark this page to come straight back; do not share its address.")
         st.link_button("🏁 Open the game leaderboard", SITE, width="stretch")
+        if dcfg("invite_url").startswith("https://discord.gg/") or dcfg("invite_url").startswith("https://discord.com/invite/"):
+            st.link_button("💬 Join the league Discord", dcfg("invite_url"), width="stretch")
         for h in sorted({v for v in st.session_state.get("own", {}).values() if v})[:3]:
             st.link_button(f"👤 My game profile: {h}", f"https://racing.mdesigns.dk/racers/{h}", width="stretch")
+        if beta_on():
+            st.toggle("Menu layout (experimental)", value=True, key="exp_layout", help="Off = the old tabs along the top.")
+        if menu_layout:  # tags each menu item with its icon name (the icons themselves are drawn by CSS)
+            try:
+                import streamlit.components.v1 as components
+                components.html(ART.icon_tagger_js(PLAIN_TO_ICON), height=0)
+            except Exception:
+                pass
 
     st.markdown(css(role), unsafe_allow_html=True)
     who = st.session_state.get("user")
-    chips = f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
+    chips = ('<span class="hchip">🧪 ALPHA</span>' if beta_on() else "") + f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
     st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><div class="htag">Pit Lane Legends</div><h1>PLL Assistant</h1>'
                 f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>'
                 '<div class="flagbar"></div>', unsafe_allow_html=True)
+    if admin and not str(st.secrets.get("app", {}).get("SESSION_SECRET", "") or ""):
+        st.warning("Admin note: SESSION_SECRET is not set under [app] in Secrets. Sign-in tokens are being signed with a key derived from the password hashes. Set it to a long random text.")
+    if pov:
+        st.warning(f"👁 You are looking at the app as the {pov} team login. Anything you save is saved for real.")
+    if beta_on():
+        announcement_banner()
+        rounds_banner(role)
+    if menu_layout:
+        page_body(page, sub, d, pairs, role, admin, mine_drivers)
+        st.markdown('<div class="foot">PLL Assistant · a fan-made helper for Pit Lane Legends</div>', unsafe_allow_html=True)
+        return
     ribbon(d, role, admin, mine_drivers)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
-              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes"}
+              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
-    drivers_assistant = ai_on() and str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
     if admin:
-        names += ["Teams", "Synergy", "Accounts"] + (["Assistant"] if ai_on() else [])
+        names += ["Teams", "Synergy", "Accounts"] + (["Trends"] if beta_on() else []) + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
     names += ["Notes"]
@@ -2582,6 +4317,9 @@ def main():
             st.dataframe(d["syn"], hide_index=True, width="stretch")
         with tabs["Accounts"]:
             tab_accounts_admin(d)
+        if beta_on():
+            with tabs["Trends"]:
+                tab_trends(d)
         if ai_on():
             with tabs["Assistant"]:
                 pairs_text = pairs.to_csv(index=False) if not pairs.empty else ""

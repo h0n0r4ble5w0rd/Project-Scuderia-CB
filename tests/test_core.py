@@ -1,0 +1,110 @@
+"""Run with: python -m pytest tests  (or: python tests/test_core.py). Pure-module checks, no Streamlit and no network."""
+import os, sys, re
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import pll_session as SS, pll_throttle as PT, pll_accounts as AC, pll_car, combo_visual, pll_discord as D, pll_claim as CL
+
+
+def test_session_tokens():
+    t = SS.make_token("k", "t", "Edge", "fp", now=1000)
+    assert SS.parse_token("k", t, now=1001) == ("t", "Edge", "fp")
+    assert SS.parse_token("other", t, now=1001) is None            # wrong key
+    assert SS.parse_token("k", t, now=1000 + SS.MAX_AGE + 5) is None  # expired
+    u = SS.make_token("k", "u", "me", "fp", now=1000, max_age=SS.URL_MAX_AGE)
+    assert SS.parse_token("k", u, now=1000 + SS.URL_MAX_AGE - 5) and SS.parse_token("k", u, now=1000 + SS.URL_MAX_AGE + 5) is None
+    assert SS.parse_token("k", t[:-2] + "00", now=1001) is None    # tampered
+
+
+def test_throttle():
+    th = PT.Throttle(per_key=3, window=60, global_max=5, global_window=60)
+    for i in range(3):
+        assert th.wait("Bob", now=i) == 0
+        th.fail("Bob", now=i)
+    assert th.wait("bob ", now=4) > 0                              # case and spacing do not dodge it
+    assert th.wait("alice", now=4) == 0
+    assert th.wait("bob", now=70) == 0                             # window passed
+    th.ok("bob"); assert th.wait("bob", now=5) == 0
+    for i in range(5): th.fail(f"u{i}", now=10)
+    assert th.wait("fresh", now=11) > 0                            # global cap
+
+
+def test_accounts():
+    h = AC.hash_password("hunter22!")
+    assert AC.verify_password("hunter22!", h) and not AC.verify_password("nope", h)
+    assert AC.check_password("short", "short") and not AC.check_password("longenough1", "longenough1")
+
+
+def test_car_and_combo_page():
+    for team in pll_car.LIVERIES:
+        assert not re.search(r"__[A-Z0-9]+__", pll_car.car_svg(team))
+    parts = [{"n": "ECU", "c": "R", "top": 10}, {"n": "Impact", "c": "R", "top": 10}]
+    combos = [{"n": "Backbone", "b": "x", "p": ["ECU", "Impact"], "cats": "R"}]
+    th = {"text": "#fff", "card": "#111", "border": "#222", "accent": "#e10600"}
+    html = combo_visual.build_html(parts, combos, {"ECU": 6, "Impact": 4}, th, car=parts, team="Edge")
+    assert "Backbone" in html and "__" not in re.sub(r"__[a-z]+__|__next_f", "", html).replace("__DATA", "")
+
+
+def test_discord():
+    assert D.hook_ok("https://discord.com/api/webhooks/123/abc-_x") and not D.hook_ok("https://evil.com/api/webhooks/1/a") and not D.hook_ok("http://discord.com/api/webhooks/1/a")
+    assert D.post("nope", "x")[0] is False
+    e = D.patch_embed({"v": "1.0", "title": "t", "added": ["**A:** b"], "fixed": ["c"], "tag": "X", "date": "d"})
+    assert [f["name"] for f in e["fields"]] == ["New", "Fixed"]
+    assert len(D.clip("x" * 5000, 100)) == 100
+
+
+def test_alerts():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+    import discord_alerts as A, pll_rounds as PR
+    now, hm = 1_000_000_000_000, (17, 0)
+    w = PR.next_daily_ms(now, hm)
+    assert A.daily(w - 10 * 60000, hm) and A.daily(w - 3 * 60000, hm) is None and A.daily(w - 20 * 60000, hm) is None
+
+
+def test_setup_permissions():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+    import discord_setup as S
+    ids = {"@everyone": "1", "Admin": "2", "Team Lead": "3", "Driver": "4", "App Tester": "5", "Edge": "6"}
+    deny_view = lambda ows: any(o["id"] == "1" and int(o["deny"]) & 1024 for o in ows)
+    assert deny_view(S.overwrites("staff", "rw", ids, False)) and deny_view(S.overwrites(("team", "Edge"), "rw", ids, False))
+    assert not deny_view(S.overwrites("member", "rw", ids, False)) and deny_view(S.overwrites("member", "rw", ids, True))
+    assert any(o["id"] == "1" and int(o["deny"]) & 2048 for o in S.overwrites("open", "ro", ids, False))  # announcements: nobody posts
+
+
+def test_starter_page():
+    import pll_driver_page as DP
+    rows, heads = DP.build_starter("Ann", "Edge", "ann1", {"Engine": 5, "ECU": 3}, {"Pace": 10}, "50")
+    assert rows[0] == ["Driver", "Ann", "Team", "Edge", "Handle", "ann1"] and ["Main", "Engine", 5] in rows and ["Pace", 10] in rows
+    assert all(rows[h - 1] for h in heads) and max(len(r) for r in rows) <= 6          # fits the snapshot columns A:F
+    rows, _ = DP.build_starter("Bo", "Snow", "", None, {}, "")
+    assert ["Driver level", "-"] in rows and ["No car levels on the stats sheet yet."] in rows
+
+
+def test_claim_codes():
+    now = 1000
+    rows = [["h"], [CL.hash_code("ABCD2345"), "42", "annie|ann", 900, now + 500, ""], [CL.hash_code("USED2222"), "1", "ann", 1, now + 500, "x"], [CL.hash_code("OLD22222"), "2", "ann", 1, now - 1, ""]]
+    assert CL.check(rows, "Ann", "abcd-2345", now) == (True, "", 2, "42")
+    assert not any(CL.check(rows, d, c, now)[0] for d, c in [("Bob", "ABCD2345"), ("Ann", "USED2222"), ("Ann", "OLD22222"), ("Ann", "NOPE2222")])
+    al = [["Bob", "42"], ["Cy", "annie"], ["Dee", "99"]]
+    assert CL.check(rows, "Bob", "ABCD2345", now, aliases=al)[0]       # listed by Discord ID
+    assert CL.check(rows, "Cy", "ABCD2345", now, aliases=al)[0]        # listed by a name
+    assert not CL.check(rows, "Dee", "ABCD2345", now, aliases=al)[0]   # a different person's ID
+    assert not CL.check(rows, "Bob", "ABCD2345", now, aliases=[])[0]
+
+
+def test_bot_core():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "discord-bot"))
+    import bot_core as B
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    k = Ed25519PrivateKey.generate()
+    pub = k.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+    body, ts = b'{"type":1}', "123"
+    sig = k.sign(ts.encode() + body).hex()
+    assert B.verify_signature(pub, sig, ts, body) and not B.verify_signature(pub, sig, ts, body + b"x") and not B.verify_signature("", "", ts, body)
+    assert B.handle({"type": 1}, None) == B.PONG
+    assert B.hash_code("abcd-2345") == CL.hash_code("ABCD2345")   # bot and app hash codes the same way
+
+
+if __name__ == "__main__":
+    for n, f in list(globals().items()):
+        if n.startswith("test_"):
+            f(); print("ok", n)
