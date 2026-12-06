@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.15"
+BETA_VERSION = "1.0-alpha.16"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.16", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Pages for every driver, claims for every name",
+         added=[
+             "**A page for every driver:** the PLLDrivers sheet now has a tab for each driver, not only those with an account. New ones start from what the stats sheet holds and fill in on the first game sync. Admins can add pages for new drivers with one button.",
+             "**Claim when your names differ:** if your Discord name does not match your driver name, an admin lists your Discord ID once and the claim code works.",
+         ],
+         changed=[
+             "**Discord bot answers faster:** a slow lookup no longer holds up commands.",
+         ]),
     dict(v="1.0-alpha.15", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Discord bot and safer profile claims",
          added=[
              "**Discord bot:** /standings, /rank, /next-race in the league server.",

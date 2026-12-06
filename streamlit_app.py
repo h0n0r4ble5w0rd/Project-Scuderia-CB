@@ -2868,6 +2868,25 @@ def write_driver_page(d, drv, g, inv, cards, equipped, left):
     return name
 
 
+def ensure_driver_tabs(d):
+    """Gives every driver on the stats sheet a tab in PLLDrivers, not only the ones who synced. A new tab holds what the stats sheet already knows;
+    the first game sync replaces it. Existing tabs are never touched. One request creates the tabs and one fills them. Returns the names added."""
+    sh = book_by_id(drivers_sheet_id())
+    have = {w.title for w in sh.worksheets()}
+    names = [n for n in dict.fromkeys(str(x).strip() for x in d["drivers"]["Driver"]) if n and DP.safe_tab_name(n) not in have]
+    if not names:
+        return []
+    fresh = {n: DP.safe_tab_name(n) for n in names}
+    sh.batch_update({"requests": [{"addSheet": {"properties": {"title": t, "gridProperties": {"rowCount": 700, "columnCount": 14}}}} for t in fresh.values()]})
+    data = []
+    for n, t in fresh.items():
+        rows, _ = DP.build_starter(n, team_of(d, n), (d["handles"].get(n, {}) or {}).get("handle", ""), car_levels(d, n), driver_stats(d, n)[0], driver_stats(d, n)[1])
+        data.append({"range": f"'{t}'!A1", "values": rows})
+        data.append({"range": f"'{t}'!{DP.HIST_COL}1", "values": [DP.HIST_HEADER]})
+    sh.values_batch_update({"valueInputOption": "RAW", "data": data})
+    return list(fresh.values())
+
+
 def apply_sync(d, drv, g, inv, cards, eq_cards, left):
     """After a sync: the driver's page in PLLDrivers, the Stash tab and the Loadout Log all take what the game says. Returns what happened, one line each.
     Each part runs on its own, so one failing does not stop the others."""
@@ -3331,7 +3350,7 @@ def announcement_banner():
                 st.rerun()
 
 
-def page_announce():
+def page_announce(d=None):
     """Admin page: write an announcement everyone sees at the top of the app, and optionally send it to Discord."""
     st.subheader("Announcements")
     st.caption("Shown at the top of every page until the end date. Plain text only.")
@@ -3370,6 +3389,17 @@ def page_announce():
                     st.rerun()
                 except Exception as e:
                     st.error(f"Could not end it: {why(e)}")
+
+    if d:
+        st.markdown("---")
+        st.markdown("**Driver pages**")
+        st.caption("Every driver on the stats sheet gets a tab in the PLLDrivers sheet. Tabs for drivers who have not synced yet start from what the stats sheet holds; their first sync replaces it.")
+        if st.button("Create missing driver pages"):
+            try:
+                made = ensure_driver_tabs(d)
+                st.success(f"Added {len(made)} page(s): {', '.join(made)}." if made else "Every driver already has a page.")
+            except Exception as e:
+                st.error(f"Could not create them: {why(e)}")
 
 
 def page_feedback(role):
@@ -3430,7 +3460,7 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
     elif page == "Feedback":
         page_feedback(role)
     elif page == "Announce" and admin:
-        page_announce()
+        page_announce(d)
     elif page == "Knowledge":
         tab_knowledge(d, role, mine_drivers, section=sub)
     elif page == "Ranked":

@@ -69,6 +69,15 @@ def test_setup_permissions():
     assert any(o["id"] == "1" and int(o["deny"]) & 2048 for o in S.overwrites("open", "ro", ids, False))  # announcements: nobody posts
 
 
+def test_starter_page():
+    import pll_driver_page as DP
+    rows, heads = DP.build_starter("Ann", "Edge", "ann1", {"Engine": 5, "ECU": 3}, {"Pace": 10}, "50")
+    assert rows[0] == ["Driver", "Ann", "Team", "Edge", "Handle", "ann1"] and ["Main", "Engine", 5] in rows and ["Pace", 10] in rows
+    assert all(rows[h - 1] for h in heads) and max(len(r) for r in rows) <= 6          # fits the snapshot columns A:F
+    rows, _ = DP.build_starter("Bo", "Snow", "", None, {}, "")
+    assert ["Driver level", "-"] in rows and ["No car levels on the stats sheet yet."] in rows
+
+
 def test_claim_codes():
     now = 1000
     rows = [["h"], [CL.hash_code("ABCD2345"), "42", "annie|ann", 900, now + 500, ""], [CL.hash_code("USED2222"), "1", "ann", 1, now + 500, "x"], [CL.hash_code("OLD22222"), "2", "ann", 1, now - 1, ""]]

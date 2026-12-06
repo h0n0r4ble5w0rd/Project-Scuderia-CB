@@ -88,6 +88,48 @@ def build_snapshot(driver, team, handle, g, inv, cards, equipped, unmapped, now)
     return rows, heads
 
 
+PART_ORDER = ["Engine", "Handling", "Aerodynamics", "Reliability", "Tyre", "Fuel", "Mechanic", "Composure"]
+
+
+def build_starter(driver, team, handle, car=None, stats=None, level=""):
+    """The page a driver has before their first game sync: same layout as build_snapshot, filled only with what the PLLStats sheet already holds.
+    -> (rows, header_rows). The first sync replaces everything in A:F, so nothing here has to be kept."""
+    rows, heads = [], []
+
+    def title(t):
+        if rows:
+            rows.append([])
+        rows.append([t])
+        heads.append(len(rows))
+
+    rows.append(["Driver", driver, "Team", team, "Handle", handle or ""])
+    heads.append(1)
+    rows.append(["Last synced", "never", "Source", "Waiting for this driver's first game sync. Until then this page shows what the stats sheet holds."])
+    rows.append(["Race results are not kept here. They stay in PLLTrack."])
+    title("Wallet and level")
+    rows += [["Coins", "-"], ["Pit Bucks", "-"], ["Driver level", level if str(level) != "" else "-"]]
+    title("Car")
+    if car:
+        rows.append(["Group", "Part", "Level"])
+        heads.append(len(rows))
+        for p in [k for k in PART_ORDER if k in car] + [k for k in car if k not in PART_ORDER]:
+            rows.append([GROUP.get(p, "Branch"), p, car[p]])
+    else:
+        rows.append(["No car levels on the stats sheet yet."])
+    title("Driver stats")
+    got = [k for k in STAT_ORDER if k in (stats or {})]
+    rows += [[k, stats[k]] for k in got] or [["No driver stats on the stats sheet yet."]]
+    title("Equipped loadout")
+    rows += [["Skill", "none", ""], ["Sponsor", "none", ""]]
+    title("Cards")
+    rows.append(["Type", "Name", "Rarity", "Copies", "Uses left", "Uses total"])
+    heads.append(len(rows))
+    rows.append(["No cards read."])
+    title("Chests waiting")
+    rows.append(["None"])
+    return rows, heads
+
+
 def history_row(g, inv, now):
     return [now, g.get("coins"), g.get("pit_bucks"), (g.get("driver") or {}).get("level"),
             sum(c["Copies"] for c in (inv or {}).get("cards", [])), len((inv or {}).get("chests") or [])]
