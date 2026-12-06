@@ -65,3 +65,5 @@ Turns on when `LINK_KEY` is set under `[app]` in the **beta's** Secrets: a long 
 - **Ranked admin editing:** `ranked_write_map` (Ranked tab row by map name, adds the map if new) and `ranked_notes_save` (rewrites the Ranked Basics tab, creating it if missing). Both refuse non-admins. The service account needs Editor on PLLStats, which it already has.
 
 - **Data-driven recommendations:** `pll_logic.league_trends` also returns the league-wide averages (`car_all_avg`, `stat_all_avg`) and `ranked_maps`. `want_level` blends better drivers, league average and Ranked maps (weights n/(n+3), half weight for the league average, maps n/(n+2)); `data_value` scores a step by levels closed toward that target. Used by `pll_advice`, `auto_car_plan` and `auto_driver_build`.
+
+- **Patch notes** have their own page in the menu (own tab in the old layout). Every patch uses one format: New, Better, Fixed. Live notes are in `patch_notes.py`, beta-only ones in `patch_notes_beta.py`.

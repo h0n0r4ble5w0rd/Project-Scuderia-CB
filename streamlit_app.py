@@ -1252,16 +1252,36 @@ def change_password_panel():
 
 
 def patch_notes_panel():
-    """Sidebar expander with short patch notes, newest first."""
-    from patch_notes import PATCHES, VERSION
-    if beta_on():
-        from patch_notes_beta import BETA_PATCHES, BETA_VERSION
-        PATCHES, VERSION = BETA_PATCHES + PATCHES, BETA_VERSION
-    with st.expander(lbl("📝", f"Patch notes · v{VERSION}")):
-        for ver, tag, date, items in PATCHES:
-            st.markdown(f'<div class="pn-ver"><b>v{ver}</b>' + (f'<span class="pn-tag">{tag}</span>' if tag else "")
-                        + f'<span class="pn-date">{date}</span></div>', unsafe_allow_html=True)
-            st.markdown("\n".join(f"- {i}" for i in items))
+    """Sidebar line pointing at the Patch notes page."""
+    from patch_notes_beta import BETA_VERSION
+    st.caption(lbl("📝", f"v{BETA_VERSION} · what's new is under Patch notes"))
+
+
+def patch_notes_page():
+    """The Patch notes page: one card per patch, the same shape every time, grouped by series."""
+    from patch_notes import PATCHES, SECTIONS, series_of
+    from patch_notes_beta import BETA_PATCHES, BETA_VERSION
+    _render_patches(BETA_PATCHES + PATCHES, f"v{BETA_VERSION} (beta)", series_of)
+
+
+def _render_patches(patches, current, series_of):
+    from patch_notes import SECTIONS
+    st.subheader("Patch notes")
+    st.caption(f"You are on {current}. Newest first.")
+    groups = {}
+    for pt in patches:
+        groups.setdefault(pt.get("series") or series_of(pt["v"]), []).append(pt)
+    opts = list(groups) + ["All"]
+    pick = st.radio("Show", opts, horizontal=True, key="pn_series", label_visibility="collapsed")
+    for pt in (patches if pick == "All" else groups[pick]):
+        with st.container(border=True):
+            st.markdown(f'<div class="pn-ver"><b>v{pt["v"]}</b>' + (f'<span class="pn-tag">{pt["tag"]}</span>' if pt.get("tag") else "")
+                        + f'<span class="pn-date">{pt["date"]}</span></div>', unsafe_allow_html=True)
+            st.markdown(f'**{pt["title"]}**')
+            for key, label in SECTIONS:
+                items = pt.get(key) or []
+                if items:
+                    st.markdown(f"_{label}_\n" + "\n".join(f"- {i}" for i in items))
 
 
 def ribbon(d, role, admin, mine_drivers):
@@ -3063,6 +3083,8 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
             account_panel(d)
         else:
             tab_profile(d, mine_drivers, pairs, section=sub)
+    elif page == "Patch notes":
+        patch_notes_page()
     elif page == "Knowledge":
         tab_knowledge(d, role, mine_drivers, section=sub)
     elif page == "Ranked":
@@ -3819,7 +3841,7 @@ def _main(pov=None):
         if beta_on() and (pov or st.session_state.get("role") == "admin"):
             st.selectbox(lbl("👁", "View as"), ["Admin"] + TEAMS, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
         if menu_layout:
-            main_pages = ["Home", "Build", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else [])
+            main_pages = ["Home", "Build", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes"]
             admin_pages = ["Synergy", "Accounts", "Trends"] + (["Assistant"] if ai_on() else []) if admin else []
             page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
             st.divider()
@@ -3862,12 +3884,13 @@ def _main(pov=None):
         return
     ribbon(d, role, admin, mine_drivers)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
-              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Trends": "📈 Trends"}
+              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
     if admin:
         names += ["Teams", "Synergy", "Accounts"] + (["Trends"] if beta_on() else []) + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
+    names += ["Notes"]
     tabs = dict(zip(names, st.tabs([labels[n] for n in names])))
 
     with tabs["Profile"]:
@@ -3876,6 +3899,8 @@ def _main(pov=None):
         tab_knowledge(d, role, mine_drivers)
     with tabs["Ranked"]:
         tab_ranked(d)
+    with tabs["Notes"]:
+        patch_notes_page()
     with tabs["Standings"]:
         tab_standings(d, pairs, admin, role)
     if admin:
