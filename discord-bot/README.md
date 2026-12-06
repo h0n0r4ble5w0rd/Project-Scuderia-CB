@@ -8,7 +8,7 @@ It is a **serverless endpoint**: Discord sends each command to a web address, th
    - General Information: copy **Application ID** and **Public Key**.
 2. **Put the code on Vercel** (vercel.com, sign up with GitHub, free plan):
    - Add New > Project > import the repo, pick branch `beta` (or `main` after the merge).
-   - **Root Directory: `discord-bot`**. Framework: Other.
+   - **Root Directory: `discord-bot`**. Framework: leave it on automatic (it finds `app.py`, a small Flask app).
    - Environment Variables:
      - `DISCORD_PUBLIC_KEY` = the Public Key
      - `GCP_SERVICE_ACCOUNT_JSON` = the same service account JSON the app uses, pasted whole

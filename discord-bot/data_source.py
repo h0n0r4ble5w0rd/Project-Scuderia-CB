@@ -1,18 +1,9 @@
-"""Vercel serverless endpoint for Discord slash commands. Set it as the Interactions Endpoint URL in the Discord Developer Portal.
-Environment variables (Vercel > Settings > Environment Variables):
-  DISCORD_PUBLIC_KEY        Developer Portal > General Information > Public Key
-  GCP_SERVICE_ACCOUNT_JSON  the same service account JSON the app uses (the whole JSON as one value)
-  PLLTRACK_ID, PLLSTATS_ID  the two spreadsheet IDs"""
+"""Sheets and game access for the bot (kept apart from bot_core so that stays pure)."""
 import json
 import os
 import re
-import sys
 import time
 import urllib.request
-from http.server import BaseHTTPRequestHandler
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import bot_core as B
 
 _cache = {}
 
@@ -57,27 +48,3 @@ class Data:
             ws = sh.add_worksheet("Claim Codes", rows=1000, cols=6)
             ws.append_row(["CodeHash", "DiscordId", "Names", "Created", "Expires", "Used"])
         ws.append_row(row, value_input_option="RAW")
-
-
-class handler(BaseHTTPRequestHandler):
-    def _send(self, code, obj):
-        body = json.dumps(obj).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_GET(self):
-        self._send(200, {"ok": True, "service": "PLL Discord bot"})
-
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        if not B.verify_signature(os.environ.get("DISCORD_PUBLIC_KEY", ""), self.headers.get("X-Signature-Ed25519", ""), self.headers.get("X-Signature-Timestamp", ""), body):
-            return self._send(401, {"error": "bad signature"})
-        try:
-            out = B.handle(json.loads(body), Data())
-        except Exception as e:  # never show internals in Discord
-            print("interaction error:", type(e).__name__, str(e)[:200])
-            out = B.reply("Something went wrong on my side. Try again in a minute.", private=True)
-        self._send(200, out)
