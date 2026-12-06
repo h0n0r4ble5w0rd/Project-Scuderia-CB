@@ -2109,6 +2109,121 @@ def view_stash(d, name):
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
 
+def _stash_view(d, name):
+    """The stash, the latest loadout cards, and what this driver can recommend from them."""
+    ents = stash_entries(d, name)
+    lg = d["log"]
+    mine = lg[lg["Driver"] == name].sort_values("_row", ascending=False) if not lg.empty else lg
+    last = mine.iloc[0] if mine is not None and not mine.empty else None
+    in_lo = ({("Skill", last["Skill"], last["Skill rarity"]), ("Sponsor", last["Sponsor"], last["Sponsor rarity"])} if last is not None else set())
+    return ents, last, in_lo, mine
+
+
+def reco_loadouts(d, name, ents):
+    """{mode: (picks, note)} from the cards this driver holds."""
+    team = team_of(d, name)
+    lg = d["log"]
+    logv = lg[lg["Team"] == team] if (lg is not None and not lg.empty) else lg
+    stats = {(r["Skill"], r["Skill rarity"], r["Sponsor"], r["Sponsor rarity"]): r["Avg placement"]
+             for r in (L.combos_from_log(logv.to_dict("records")) if logv is not None and not logv.empty else [])}
+    build = L.build_strength(car_levels(d, name))
+    skr, spr = d["skills"].to_dict("records"), d["sponsors"].to_dict("records")
+    return {m: L.recommend_loadouts(ents, skr, spr, m, stats, build=build, effect_cat=d.get("emap"), ratings=d.get("ratings", {}).get("Skill")) for m in L.MODES}, build
+
+
+def reco_stash(d, name):
+    """Stash page as advice only: what to sell, what to keep, and the loadout to use. Nothing here writes to the sheet; a sync fills the stash."""
+    ents, last, in_lo, _ = _stash_view(d, name)
+    if not ents:
+        empty_state("garage", "Nothing in the stash yet. Sync your game account under Profile, Account and your cards show up here.")
+        return
+    sells, sell_rows, keep_rows, unrated = d.get("sells"), [], [], []
+    for e in sorted(ents, key=lambda e: (-L.rarity_index(e["Rarity"]), e["Name"])):
+        row = card_row(d, e["Type"], e["Name"], e["Rarity"])
+        rating = d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower())
+        adv = L.sell_advice(rating, e["Rarity"])
+        size = L.stack_size(row)
+        copies = e["Uses"] // size if size else None
+        price = L.sell_price(row, e["Rarity"], sells)
+        using = (e["Type"], e["Name"], e["Rarity"]) in in_lo
+        base = {"Card": f"{e['Name']} {e['Type'].lower()}", "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"])}
+        if not rating:
+            unrated.append(f"{e['Name']} {e['Rarity']}")
+        elif adv == "Sell" and not using:
+            n = copies if copies else e["Uses"]
+            sell_rows.append({**base, "Sell": f"{n} card{'s' if n != 1 else ''}" if copies else f"{e['Uses']} uses", "Coins": (price * copies) if (price is not None and copies) else None,
+                              "Why": f"{rating} star card, {e['Rarity']} is below the keep line"})
+        else:
+            keep_rows.append({**base, "Keep": f"{copies} card{'s' if copies != 1 else ''}" if copies else f"{e['Uses']} uses",
+                              "Why": "In your current loadout" if using else ("Rated well enough to keep" if adv == "Keep" else "")})
+    total = sum(r["Coins"] or 0 for r in sell_rows)
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Sell", len(sell_rows), help="Cards your star ratings say to sell. Cards in your current loadout are never listed.")
+    m2.metric("Coins from selling", f"{total:,.0f}" if total else "-")
+    m3.metric("Keep", len(keep_rows))
+    st.markdown("**Sell these**")
+    if sell_rows:
+        st.dataframe(pd.DataFrame(sell_rows), hide_index=True, width="stretch")
+        st.caption("Rule: 1 star, sell at any rarity. 2 stars, Platinum and below. 3 stars, Gold and below. 4 and 5 stars are kept.")
+    else:
+        st.success("Nothing to sell right now.")
+    with st.expander(f"Keep these ({len(keep_rows)})"):
+        st.dataframe(pd.DataFrame(keep_rows), hide_index=True, width="stretch") if keep_rows else st.caption("Nothing.")
+    if unrated:
+        st.caption("No star rating yet, so no advice: " + ", ".join(unrated[:12]) + (f" and {len(unrated) - 12} more." if len(unrated) > 12 else "."))
+    recs, _ = reco_loadouts(d, name, ents)
+    best = next(((m, r[0][0]) for m, r in recs.items() if r[0]), None)
+    if best:
+        p = best[1]
+        st.markdown(f"**Use next:** {p['Skill']} {p['Skill rarity']} with {p['Sponsor']} {p['Sponsor rarity']} ({best[0]} style). More on the Loadout page.")
+
+
+def reco_loadout(d, name):
+    """Loadout page as advice only: which cards to use, per style. The cards come from the synced stash; the loadout log fills from the game."""
+    ents, last, in_lo, mine = _stash_view(d, name)
+    if last is not None:
+        st.markdown(f"**In use now:** {RARITY_ICON.get(last['Skill rarity'], '')} {last['Skill']} {last['Skill rarity']} with {RARITY_ICON.get(last['Sponsor rarity'], '')} {last['Sponsor']} {last['Sponsor rarity']}")
+    if not ents:
+        empty_state("garage", "No cards yet. Sync your game account under Profile, Account and the advice appears here.")
+        return
+    recs, build = reco_loadouts(d, name, ents)
+    if build:
+        st.caption("Your build: " + " · ".join(f"{L.CATEGORY[c]} {round(v * 10)}/10" for c, v in build.items()))
+    for mode, tb in zip(L.MODES, st.tabs(L.MODES)):
+        with tb:
+            picks, note = recs[mode]
+            st.caption(L.MODE_HELP[mode])
+            if not picks:
+                st.info(note or "Not enough cards for this style yet.")
+                continue
+            top = picks[0]
+            same = last is not None and (top["Skill"], top["Skill rarity"], top["Sponsor"], top["Sponsor rarity"]) == (last["Skill"], last["Skill rarity"], last["Sponsor"], last["Sponsor rarity"])
+            st.markdown(f"### Use {RARITY_ICON.get(top['Skill rarity'], '')} {top['Skill']} {top['Skill rarity']}  \nwith {RARITY_ICON.get(top['Sponsor rarity'], '')} {top['Sponsor']} {top['Sponsor rarity']}")
+            st.caption(top["Why"] + (" This is what you already use." if same else ""))
+            if top.get("Logged avg placement") not in (None, ""):
+                st.caption(f"Your team's logged average placement with this pair: {top['Logged avg placement']}.")
+            if len(picks) > 1:
+                with st.expander("Other options"):
+                    show = pd.DataFrame(picks[1:]).drop(columns=["_nodata", "Skill count", "Sponsor count"], errors="ignore")
+                    st.dataframe(show, hide_index=True, width="stretch")
+            if note:
+                st.caption(note)
+    team = team_of(d, name)
+    lg = d["log"]
+    view = lg[lg["Team"] == team] if not lg.empty else lg
+    res = L.combos_from_log(view.to_dict("records")) if view is not None and not view.empty else []
+    with st.expander("What has worked for your team"):
+        if not res:
+            st.caption("No loadouts with a placement logged yet.")
+        else:
+            cols = ["Skill", "Skill rarity", "Sponsor", "Sponsor rarity", "Runs", "Avg placement", "Best", "Worst"]
+            st.dataframe(pd.DataFrame(res, columns=cols), hide_index=True, width="stretch")
+            st.caption("Lower average placement is better. Small run counts are not reliable.")
+    if mine is not None and not mine.empty:
+        with st.expander("Loadout history"):
+            st.dataframe(mine.drop(columns=["Team", "Driver", "_row"]).head(15), hide_index=True, width="stretch")
+
+
 def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
     """One profile section (menu layout). A claimed driver is view-only: only Overview, Loadout and Stash open."""
     if view_only and sec not in ("Overview", "Loadout", "Stash"):
@@ -2121,9 +2236,9 @@ def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
     elif sec == "Driver Skills":
         tab_skills(d, name)
     elif sec == "Loadout":
-        view_loadout(d, name) if view_only else tab_loadout(d, name)
+        reco_loadout(d, name) if menu_on() else (view_loadout(d, name) if view_only else tab_loadout(d, name))
     elif sec == "Stash":
-        view_stash(d, name) if view_only else tab_stash(d, name)
+        reco_stash(d, name) if menu_on() else (view_stash(d, name) if view_only else tab_stash(d, name))
     elif sec == "Race data":
         tab_scan(d, mine_drivers, name) if is_admin() else tab_scan_driver(d, name)
 
@@ -2439,6 +2554,43 @@ def write_driver_page(d, drv, g, inv, cards, equipped, left):
     return name
 
 
+def apply_sync(d, drv, g, inv, cards, eq_cards, left):
+    """After a sync: the driver's page in PLLDrivers, the Stash tab and the Loadout Log all take what the game says. Returns what happened, one line each.
+    Each part runs on its own, so one failing does not stop the others."""
+    out = []
+    try:
+        out.append(f"{write_driver_page(d, drv, g, inv, cards, eq_cards, left)}'s page in PLLDrivers updated.")
+    except Exception as e:
+        out.append(f"Driver page not written: {type(e).__name__}: {str(e)[:160]}")
+    try:
+        held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, drv)}
+        entries, _ = PSY.stash_plan(held, cards)
+        if entries:
+            save_stash(team_of(d, drv), drv, entries)
+        out.append(f"Stash: {len(entries)} change(s) written." if entries else "Stash already matched the game.")
+    except Exception as e:
+        out.append(f"Stash not written: {type(e).__name__}: {str(e)[:160]}")
+    try:
+        sk = next((e for e in eq_cards if e["Type"] == "Skill"), None)
+        sp = next((e for e in eq_cards if e["Type"] == "Sponsor"), None)
+        if sk or sp:
+            lg = d["log"]
+            mine = lg[lg["Driver"] == drv].sort_values("_row", ascending=False) if not lg.empty else lg
+            last = mine.iloc[0] if not mine.empty else None
+            now = ((sk or {}).get("Name", ""), (sk or {}).get("Rarity", ""), (sp or {}).get("Name", ""), (sp or {}).get("Rarity", ""))
+            if last is not None and (last["Skill"], last["Skill rarity"], last["Sponsor"], last["Sponsor rarity"]) == now:
+                out.append("Loadout already matched the game.")
+            else:
+                append_row("PLLSTATS_ID", "Loadout Log", [str(dt.date.today()), team_of(d, drv), drv, "Game", now[0], now[1], now[2], now[3], "", "From game sync", "", ""])
+                out.append("Loadout logged from the game.")
+        else:
+            out.append("Nothing is equipped in the game, so no loadout was logged.")
+    except Exception as e:
+        out.append(f"Loadout not written: {type(e).__name__}: {str(e)[:160]}")
+    load.clear()
+    return out
+
+
 def _pll_results(g, inv, d, rounds=None):
     """What the last sync found, with buttons that copy it onto the sheet. Nothing is written until a button is pressed."""
     car, lad, ss = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}
@@ -2457,11 +2609,11 @@ def _pll_results(g, inv, d, rounds=None):
         st.info(f"No driver matches the handle {g.get('handle') or '(unknown)'}. Pick one above, or save the handle under Build, Race data.")
     else:
         st.caption(f"Writing to driver **{drv}**" + (" (picked by hand)." if pick else f" (handle {g.get('handle')})."))
-    if st.session_state.get("plk_page"):
-        st.caption("📄 " + st.session_state["plk_page"])
-    if drv and d and st.button(f"Write {drv}'s page in PLLDrivers", key="plk_page_btn"):
+    for line in st.session_state.get("plk_page") or []:
+        (st.error if "not written" in line or "Not written" in line else st.caption)(("📄 " if "not written" not in line else "") + line)
+    if drv and d and st.button(f"Copy this to {drv}'s page, stash and loadout", key="plk_page_btn"):
         try:
-            st.session_state["plk_page"] = f"{write_driver_page(d, drv, g, inv, cards, eq_cards, left)}'s page in PLLDrivers updated."
+            st.session_state["plk_page"] = apply_sync(d, drv, g, inv, cards, eq_cards, left)
             st.rerun()
         except Exception as e:
             st.error(f"The driver page was not written: {type(e).__name__}: {str(e)[:300]}")
@@ -2621,20 +2773,19 @@ def pll_link_panel(d=None):
                         pass
                     st.session_state["plk_last"] = {"g": g, "inv": inv, "owner": owner, "rounds": rounds}
                     st.session_state["plk_wallet"] = (g["coins"], g["pit_bucks"], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"), owner)
+                    notes = []
                     try:
                         inv_log(owner, g, inv)
                         link_mark(owner, "connected")
-                        _wallet_from_sheet.clear()
-                        if d:
-                            try:
-                                dv, cds, lft, eqc = sync_context(d, g, inv)
-                                st.session_state["plk_page"] = (f"{dv}'s page in PLLDrivers updated." if dv and write_driver_page(d, dv, g, inv, cds, eqc, lft)
-                                                                else "No driver matches this game account, so no driver page was written. Pick one under Write to driver.")
-                            except Exception as e:
-                                st.session_state["plk_page"] = f"The driver page was not written: {type(e).__name__}: {str(e)[:200]}"
-                        st.rerun()  # redraws the page so the chip at the top shows the new coins
                     except Exception as e:
-                        save_error(e)
+                        notes.append(f"Sync log not written: {type(e).__name__}: {str(e)[:160]}")
+                    _wallet_from_sheet.clear()
+                    if d:
+                        dv, cds, lft, eqc = sync_context(d, g, inv)
+                        notes += apply_sync(d, dv, g, inv, cds, eqc, lft) if dv else \
+                            ["No driver matches this game account, so nothing was copied to the sheets. Pick one under Write to driver, or save the handle on Settings."]
+                    st.session_state["plk_page"] = notes
+                    st.rerun()  # redraws the page so the chip at the top shows the new coins
             if c2.button("Disconnect and delete", key="plk_off"):
                 link_delete(owner)
                 st.session_state.pop("plk_last", None)
@@ -3367,6 +3518,8 @@ def _main(pov=None):
             st.rerun()
         ago = int((__import__("time").time() - d.get("loaded_at", __import__("time").time())) / 60)
         st.caption(f"Data updated {'just now' if ago < 1 else f'{ago} min ago'}. It refreshes by itself every 5 minutes.")
+        if st.query_params.get(LINK_PARAM):
+            st.caption("🔒 Staying signed in on this device. Bookmark this page to come straight back; do not share its address.")
         st.link_button("🏁 Open the game leaderboard", SITE, width="stretch")
         for h in sorted({v for v in st.session_state.get("own", {}).values() if v})[:3]:
             st.link_button(f"👤 My game profile: {h}", f"https://racing.mdesigns.dk/racers/{h}", width="stretch")
