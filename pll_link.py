@@ -183,3 +183,20 @@ def get_inventory(cookies, base=None):
     import pll_garage
     st, html = get_page("/inventory", cookies, base)
     return pll_garage.parse_inventory(html) if st == 200 else None
+
+
+def get_league_rounds(cookies, href, base=None, pause=0.3):
+    """The player's own rounds in their ladder league, each with its date. href comes from the garage (for example /leagues/champions)."""
+    import time
+    import pll_garage
+    if not re.fullmatch(r"/leagues/[a-z0-9\-]{2,40}", href or ""):
+        return []
+    st, html = get_page(href, cookies, base)
+    rounds = pll_garage.parse_league_rounds(html) if st == 200 else []
+    for r in rounds:
+        r["date"] = None
+        if r.get("race_id"):
+            time.sleep(pause)
+            st2, h2 = get_page(f"/races/{r['race_id']}", cookies, base)
+            r["date"] = pll_garage.parse_race_date(h2) if st2 == 200 else None
+    return rounds

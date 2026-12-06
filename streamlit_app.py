@@ -2331,7 +2331,7 @@ def inv_log(owner, g, inv):
             ws.update(range_name="A2", values=keep + new, value_input_option="RAW")
 
 
-def _pll_results(g, inv, d):
+def _pll_results(g, inv, d, rounds=None):
     """What the last sync found, with buttons that copy it onto the sheet. Nothing is written until a button is pressed."""
     car, lad, ss = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}
     m = st.columns(4)
@@ -2392,13 +2392,46 @@ def _pll_results(g, inv, d):
                             save_error(e)
                 else:
                     st.success("The stash already matches the game.")
+            eq = inv.get("equipped") or []
+            sk = next((e for e in eq if e["Type"] == "Skill"), None)
+            sp = next((e for e in eq if e["Type"] == "Sponsor"), None)
+            st.markdown("**Equipped loadout**")
+            if not eq:
+                st.caption("Nothing is equipped in the game right now.")
+            else:
+                st.write(f"Skill: {sk['Name'] + ' ' + sk['Rarity'] if sk else 'none'} · Sponsor: {sp['Name'] + ' ' + sp['Rarity'] if sp else 'none'}")
+                if drv:
+                    lg = d["log"]
+                    mine = lg[lg["Driver"] == drv].sort_values("_row", ascending=False) if not lg.empty else lg
+                    last_lo = mine.iloc[0] if not mine.empty else None
+                    same = last_lo is not None and (last_lo["Skill"], last_lo["Skill rarity"], last_lo["Sponsor"], last_lo["Sponsor rarity"]) == \
+                        ((sk or {}).get("Name", ""), (sk or {}).get("Rarity", ""), (sp or {}).get("Name", ""), (sp or {}).get("Rarity", ""))
+                    if same:
+                        st.success("Your latest logged loadout already matches.")
+                    elif st.button("Log this as my loadout", key="plk_ap_lo"):
+                        try:
+                            need_edit(drv)
+                            append_row("PLLSTATS_ID", "Loadout Log", [str(dt.date.today()), team_of(d, drv), drv, "Game", (sk or {}).get("Name", ""), (sk or {}).get("Rarity", ""),
+                                                                        (sp or {}).get("Name", ""), (sp or {}).get("Rarity", ""), "", "From game sync", "", ""])
+                            st.success("Loadout logged.")
+                        except Exception as e:
+                            save_error(e)
             st.dataframe(pd.DataFrame(inv["cards"]), hide_index=True, width="stretch")
     with t_res:
+        lname = (g.get("ladder") or {}).get("name") or "ladder league"
+        st.markdown(f"**{lname}: your rounds**")
+        if rounds:
+            st.dataframe(pd.DataFrame([{"Round": r["round"], "Date": str(r["date"] or ""), "Track": r["track"], "Group": r["group"], "Quali": r["quali"], "Race": r["race"] if r["race"] is not None else "DNF",
+                                        "Points": r["points"]} for r in sorted(rounds, key=lambda x: x["round"])]), hide_index=True, width="stretch")
+            st.caption("Only these real league rounds go into the Ladder tab, as the race finish. Friendly leagues are never used.")
+        else:
+            st.caption("No ladder rounds were found on the league page.")
+        st.markdown("**Daily and Vej**")
         races = g.get("races", [])
         st.dataframe(pd.DataFrame([{"Race": r["race"], "Date": str(r["date"]), "Finish": r["finish"]} for r in races]), hide_index=True, width="stretch")
         if drv and st.button("Fill Daily, Vej and Ladder from this", key="plk_ap_res"):
             try:
-                res = scan_profiles(d, [drv], write=True, profs={drv: PLG.to_profile(g)})
+                res = scan_profiles(d, [drv], write=True, profs={drv: PLG.to_profile(g, rounds)})
                 st.success(f"{res[0]['Filled']} cell(s) written. " + (" ".join(res[0]["Notes"][:3]) if res[0]["Notes"] else ""))
             except Exception as e:
                 save_error(e)
@@ -2429,7 +2462,12 @@ def pll_link_panel(d=None):
                 if not g:
                     st.warning("The game answered, but the garage page did not look the way I expect. It may have changed.")
                 else:
-                    st.session_state["plk_last"] = {"g": g, "inv": inv, "owner": owner}
+                    rounds = []
+                    try:
+                        rounds = PLK.get_league_rounds(saved, (g.get("ladder") or {}).get("href", ""))
+                    except Exception:
+                        pass
+                    st.session_state["plk_last"] = {"g": g, "inv": inv, "owner": owner, "rounds": rounds}
                     try:
                         inv_log(owner, g, inv)
                         link_mark(owner, "connected")
@@ -2441,7 +2479,7 @@ def pll_link_panel(d=None):
                 st.rerun()
             last = st.session_state.get("plk_last")
             if last and last.get("owner") == owner:
-                _pll_results(last["g"], last["inv"], d)
+                _pll_results(last["g"], last["inv"], d, last.get("rounds"))
             return
         st.caption("The game emails you a 6-digit code. The app swaps it for a session and keeps that sealed. The email and the code are not stored. "
                    "Only connect an account that is yours.")
@@ -2881,7 +2919,7 @@ def tab_prices(d):
 
 
 ASSISTANT_TOOLS = [
-    {"name": "driver_overview", "description": "Driver stats, level, car part levels, combo strengths and how many stash cards they hold. Use before advising on a driver.",
+    {"name": "driver_overview", "description": "Driver stats, level, car part levels, combo strengths, the stash cards they hold and their latest loadout. Use before advising on a driver.",
      "input_schema": {"type": "object", "properties": {"driver": {"type": "string"}}, "required": ["driver"]}},
     {"name": "price_plan", "description": "Exact coin cost, dev points and ordered upgrade path to take a driver's car from its current levels to target levels. "
      "Always use this for costs; never add prices up yourself.",
@@ -2915,7 +2953,9 @@ def run_assistant_tool(d, scope, name, args):
         combos = ([{"combo": c["name"], "status": c["status"], "strength_pct": c["strength"], "parts": c["parts"], "lowest_part_level": c["lowest"]}
                    for c in L.combo_status(cur, d["costs"]["combos"])] if cur else [])
         return {"driver": drv, "team": team_of(d, drv), "stats": stats or "unknown", "level": level or "unknown",
-                "car_levels": cur or "no car data on file", "combos": combos, "stash_cards": len(stash_entries(d, drv))}
+                "car_levels": cur or "no car data on file", "combos": combos, "stash_cards": len(stash_entries(d, drv)),
+                "stash": [f"{e['Type']} {e['Name']} {e['Rarity']}: {e['Uses']} uses" for e in sorted(stash_entries(d, drv), key=lambda e: (e["Type"], e["Name"]))[:60]],
+                "latest_loadout": (loadout_label(_lo.iloc[0]) if not (_lo := (d["log"][d["log"]["Driver"] == drv].sort_values("_row", ascending=False) if not d["log"].empty else d["log"])).empty else "none logged")}
     if name == "price_plan":
         if not cur:
             return {"error": "No car data on file for this driver."}

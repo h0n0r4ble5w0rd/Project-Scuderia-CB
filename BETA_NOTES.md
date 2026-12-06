@@ -49,3 +49,6 @@ Turns on when `LINK_KEY` is set under `[app]` in the **beta's** Secrets: a long 
 - **Sync now** reads your garage and card pages (the data the game embeds in them): coins, Pit Bucks, car and part levels, driver stats, cards, ladder rank and tier, ballast and recent races. It adds a row to `PLL Inventory` and keeps your latest card list on `PLL Cards`. Nothing touches the main sheet tabs until you press an Update button, and each shows what will change first. It needs your handle saved on the Settings tab so it knows which driver you are.
 - **Disconnect and delete** removes the row. Changing LINK_KEY makes every saved session unreadable, which is the quick way to cut everything off.
 - The game has no public API. These calls are the ones its own login page makes, so they can change without warning.
+
+- **Ladder:** Sync reads your own rounds from your ladder league page (the one the garage links to, for example Champions League), looks up each round's date, and fills the Ladder tab with the race finish for that day. Friendly leagues are skipped. Qualifying place and points are shown but not written.
+- **Cards and loadout:** the stash update and the Log this as my loadout button write to the Stash and Loadout Log tabs, so the assistant's driver_overview tool now sees the cards held and the latest loadout.

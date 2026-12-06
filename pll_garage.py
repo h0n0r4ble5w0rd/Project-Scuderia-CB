@@ -120,7 +120,8 @@ def parse_garage(html):
     lb = obj_after(s, '"leagueBoards":') or {}
     lad = lb.get("ladder") if isinstance(lb, dict) else None
     if isinstance(lad, dict):
-        out["ladder"] = {"name": _txt(lad.get("name"), 40), "rank": _int(lad.get("rank"), 1, 100000), "of": _int(lad.get("of"), 1, 100000), "tier": _int(lad.get("tier"), 0, 99)}
+        href = str(lad.get("href", ""))
+        out["ladder"] = {"href": href if re.match(r"^/leagues/[a-z0-9\-]{2,40}$", href) else "", "name": _txt(lad.get("name"), 40), "rank": _int(lad.get("rank"), 1, 100000), "of": _int(lad.get("of"), 1, 100000), "tier": _int(lad.get("tier"), 0, 99)}
     j = s.find('"season":{"name":')
     if j >= 0:
         ss = obj_after(s[j:], '"season":')
@@ -153,9 +154,14 @@ def parse_garage(html):
     return out
 
 
-def to_profile(g):
-    """The garage as the same 'profile' shape the public-page scanner uses, so the same sheet updater can take it."""
-    return {"races": g.get("races", []), "tier": (g.get("ladder") or {}).get("tier"), "ranked": "",
+def to_profile(g, rounds=None):
+    """The garage as the same 'profile' shape the public-page scanner uses, so the same sheet updater can take it.
+    rounds = the player's real ladder league rounds (see parse_league_rounds); they become 'Ladder' races. Friendly leagues are never used."""
+    lad = []
+    for r in rounds or []:
+        if r.get("date") and isinstance(r.get("race"), int):
+            lad.append({"race": f"Ladder {(g.get('ladder') or {}).get('name') or 'League'} R{r['round']}", "date": r["date"], "finish": r["race"]})
+    return {"races": g.get("races", []) + lad, "tier": (g.get("ladder") or {}).get("tier"), "ranked": "",
             "season_pos": (f"P{g['season']['rank']} of {g['season']['of']}" if g.get("season") and g["season"].get("rank") else "")}
 
 
@@ -179,8 +185,51 @@ def parse_inventory(html):
         a["Uses left"] += _int(c.get("uses_left"), 0, 10**6) or 0
         a["Uses total"] += _int(c.get("uses_total"), 0, 10**6) or 0
         a["Equipped"] += 1 if c.get("equipped") else 0
+    equipped = []
+    for c in list(ini.get("collection") or []) + [x for x in (ini.get("loadout") or []) if isinstance(x, dict)]:
+        if not isinstance(c, dict) or not (c.get("equipped") or c in (ini.get("loadout") or [])):
+            continue
+        typ = {"skill": "Skill", "sponsor": "Sponsor"}.get(str(c.get("type")).lower())
+        name, rk = _txt(c.get("name"), 60), RARITY.get(str(c.get("rank")).lower())
+        if typ and name and rk and not any(e["Type"] == typ and e["Name"] == name and e["Rarity"] == rk for e in equipped):
+            equipped.append({"Type": typ, "Name": name, "Rarity": rk})
     cards = sorted(agg.values(), key=lambda a: (a["Type"], a["Name"], a["Rarity"]))
     chests = [{"Chest": _txt(c.get("name"), 40), "Status": _txt(c.get("status"), 20), "Source": _txt(c.get("source"), 30)} for c in (ini.get("chests") or []) if isinstance(c, dict)]
     slots = ini.get("slots") if isinstance(ini.get("slots"), dict) else {}
     return {"coins": _int(ini.get("coins")), "pit_bucks": _int(ini.get("pitBucks")), "slots": {k: _int(v, 0, 20) for k, v in slots.items()},
-            "cards": cards, "chests": chests, "loadout": len(ini.get("loadout") or [])}
+            "cards": cards, "chests": chests, "equipped": equipped, "loadout": len(ini.get("loadout") or [])}
+
+
+COMMENT = re.compile(r"<!--.*?-->", re.S)
+TAGS = re.compile(r"<[^>]+>")
+
+
+def parse_league_rounds(html):
+    """The player's own rounds on one ladder league page -> [{'round','group','track','quali','race','points','race_id'}].
+    race is a finishing place (int) or None when the player did not finish. Nothing is guessed."""
+    h = COMMENT.sub("", html or "")
+    out = []
+    for blk in h.split('class="roundcard"')[1:]:
+        blk = blk[:4000]
+        rnd = re.search(r'class="rc-round">R(\d{1,2})<', blk)
+        if not rnd:
+            continue
+        txt = lambda cls: (lambda m: TAGS.sub("", m.group(1)).strip() if m else "")(re.search(r'class="%s[^"]*">(.*?)</' % cls, blk, re.S))
+        pos = lambda t: int(t[1:]) if re.fullmatch(r"P\d{1,5}", t) and 1 <= int(t[1:]) <= 5000 else None
+        pts = re.fullmatch(r"\+?(-?\d{1,5})", txt("rc-pts"))
+        rid = re.search(r"/races/(\d{1,9})/play", blk)
+        out.append({"round": int(rnd.group(1)), "group": _txt(txt("rc-group"), 12), "track": _txt(txt("rc-track"), 60), "quali": pos(txt("rc-qpos")),
+                    "race": pos(txt("rc-pos")), "points": int(pts.group(1)) if pts else None, "race_id": int(rid.group(1)) if rid else None})
+    return out
+
+
+def parse_race_date(html):
+    """The date of a race from its result page (a token like 2026-12-05-440 shown under the title), or None."""
+    import datetime as dt
+    m = re.search(r">(\d{4})-(\d{2})-(\d{2})-\d{1,5}(?:<|\s)", COMMENT.sub("", html or ""))
+    if not m:
+        return None
+    try:
+        return dt.date(int(m[1]), int(m[2]), int(m[3]))
+    except ValueError:
+        return None
