@@ -163,14 +163,19 @@ class _Prefixed:
         return getattr(self.sock, name)
 
 
-def fetch_ranked(cookies=None, wait=6, base=None):
+def fetch_ranked(cookies=None, wait=5, base=None):
     """(schedule or None, reason). Tries without a sign-in first (the game answers that), then with the given session cookies."""
     base = base or BASE
-    jar = "; ".join(f"{k}={v}" for k, v in (cookies or {}).items())
     why = ""
-    for cookie in ([""] + ([jar] if jar else [])):
+    try:
+        return _listen(base, "", wait), ""
+    except Exception as e:
+        why = f"{type(e).__name__}: {str(e)[:80]}"
+    jar_src = cookies() if callable(cookies) else cookies  # only looked up now that the open request failed
+    jar = "; ".join(f"{k}={v}" for k, v in (jar_src or {}).items())
+    if jar:
         try:
-            return _listen(base, cookie, wait), ""
+            return _listen(base, jar, wait), ""
         except Exception as e:
             why = f"{type(e).__name__}: {str(e)[:80]}"
     return None, why

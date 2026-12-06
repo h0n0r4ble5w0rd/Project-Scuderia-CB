@@ -67,3 +67,5 @@ Turns on when `LINK_KEY` is set under `[app]` in the **beta's** Secrets: a long 
 - **Data-driven recommendations:** `pll_logic.league_trends` also returns the league-wide averages (`car_all_avg`, `stat_all_avg`) and `ranked_maps`. `want_level` blends better drivers, league average and Ranked maps (weights n/(n+3), half weight for the league average, maps n/(n+2)); `data_value` scores a step by levels closed toward that target. Used by `pll_advice`, `auto_car_plan` and `auto_driver_build`.
 
 - **Patch notes** have their own page in the menu (own tab in the old layout). Every patch uses one format: New, Better, Fixed. Live notes are in `patch_notes.py`, beta-only ones in `patch_notes_beta.py`.
+
+- Combo page: `combo_visual.py` + `pll_car.py` draw a plain car with part-level pins and one card per combo (replaces the old map with crossing lines).

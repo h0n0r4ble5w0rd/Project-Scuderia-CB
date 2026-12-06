@@ -1,6 +1,7 @@
 """Pit Lane Legends assistant: password-locked Streamlit app on top of the PLLTrack / PLLStats Google Sheets."""
 import base64
 import datetime as dt
+import functools
 import hashlib
 import hmac
 import json
@@ -111,6 +112,7 @@ def _on(hex_color):
     return "#14161c" if (0.299 * r + 0.587 * g + 0.114 * b) > 150 else "#ffffff"
 
 
+@functools.lru_cache(maxsize=16)
 def css(role):
     t = THEMES.get(role, THEMES["admin"])
     on = _on(t["accent"])
@@ -290,7 +292,16 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 </style>"""
 
 
+@functools.lru_cache(maxsize=64)
+def _data_uri_cached(path, mtime):
+    return _data_uri_raw(__import__("pathlib").Path(path))
+
+
 def _data_uri(path):
+    return _data_uri_cached(str(path), path.stat().st_mtime_ns)
+
+
+def _data_uri_raw(path):
     import base64
     import mimetypes
 
@@ -2630,11 +2641,22 @@ def link_ws(create=False):
         return ws
 
 
-def link_row(owner):
+@st.cache_data(ttl=20, show_spinner=False)
+def _link_rows():
+    """The PLL Links tab, shared for 20 seconds. Pages ask about links on almost every run, so this saves a Google read each time."""
+    ws = link_ws()
+    return ws.get_values("A1:E200") if ws else None
+
+
+def link_row(owner, fresh=False):
+    """(worksheet, (row number, row)) for this owner. Reads are shared for 20 s; anything that changes a row asks for fresh=True."""
     ws = link_ws()
     if not ws:
         return None, None
-    for i, r in enumerate(ws.get_values("A1:E200"), start=1):
+    if fresh:
+        _link_rows.clear()
+    rows = _link_rows()
+    for i, r in enumerate(rows or [], start=1):
         if i > 1 and r and r[0] == owner:
             return ws, (i, r + [""] * (5 - len(r)))
     return ws, None
@@ -2650,25 +2672,28 @@ def link_load(owner):
 
 def link_save(owner, cookies):
     ws = link_ws(create=True)
-    _, hit = link_row(owner)
+    _, hit = link_row(owner, fresh=True)
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
     row = [owner, PLK.seal(link_key(), PLK.pack(cookies), owner), now, now, "connected"]
     if hit:
         ws.update(range_name=f"A{hit[0]}:E{hit[0]}", values=[row], value_input_option="RAW")
     else:
         ws.append_row(row, value_input_option="RAW")
+    _link_rows.clear()
 
 
 def link_delete(owner):
-    ws, hit = link_row(owner)
+    ws, hit = link_row(owner, fresh=True)
     if hit:
         ws.delete_rows(hit[0])
+    _link_rows.clear()
 
 
 def link_mark(owner, status):
-    ws, hit = link_row(owner)
+    ws, hit = link_row(owner, fresh=True)
     if hit:
         ws.update(range_name=f"D{hit[0]}:E{hit[0]}", values=[[dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), status]], value_input_option="RAW")
+    _link_rows.clear()
 
 
 def _tab(name, header, rows=2000):
@@ -2964,13 +2989,12 @@ def _wallet_from_sheet(owner):
 @st.cache_data(ttl=15, show_spinner=False)
 def _rounds_feed(linked):
     """The ranked schedule, shared by everyone for 15 seconds. Tries without a sign-in; with `linked` it may also use the owner's saved game session."""
-    cookies = None
-    if linked:
+    def saved():  # only called if the game does not answer without a sign-in
         try:
-            cookies = link_load(link_owner())
+            return link_load(link_owner()) if linked else None
         except Exception:
-            cookies = None
-    return PR.fetch_ranked(cookies)  # (schedule or None, reason)
+            return None
+    return PR.fetch_ranked(saved)  # (schedule or None, reason)
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
@@ -3100,7 +3124,7 @@ def link_used(owner):
     ws = link_ws()
     if not ws:
         return []
-    ids = [r[0] for i, r in enumerate(ws.get_values("A1:A200")) if i and r and (r[0] == owner or r[0].startswith(owner + "#"))]
+    ids = [r[0] for i, r in enumerate(_link_rows() or []) if i and r and (r[0] == owner or r[0].startswith(owner + "#"))]
     return sorted(ids, key=lambda x: int(x.split("#")[1]) if "#" in x else 1)
 
 

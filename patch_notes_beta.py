@@ -1,8 +1,16 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "2.1-beta.8"
+BETA_VERSION = "2.1-beta.9"
 
 BETA_PATCHES = [
+    dict(v="2.1-beta.9", tag="BETA", date="Dec 6", series="Beta", title="Combo page redesign and lighter reads",
+         added=[
+             "**New combo page:** a clean side-on car with a level pin on every part, and one card per combo listing the parts it needs, with - and + to try levels. Click a combo or a pin to light up what is linked. Filter by Engine, Handling, Aero or Reliability, and order by closest to the next step.",
+         ],
+         fixed=[
+             "**Less confusing:** the crossing-lines map is gone. A red edge marks each combo's weakest part.",
+             "**Fewer Google reads:** the saved-link list is shared for 20 seconds, the round banner only looks up your saved game session if the open request fails, and logos and styles are built once.",
+         ]),
     dict(v="2.1-beta.8", tag="BETA", date="Dec 5", series="Beta", title="Fewer Google reads on Sync",
          fixed=[
              "**Sync no longer trips Google's read limit:** tab lists are remembered for a few minutes instead of being fetched before every read and write, and the PLLDrivers sheet is opened once an hour.",
