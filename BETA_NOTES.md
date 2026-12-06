@@ -52,3 +52,7 @@ Turns on when `LINK_KEY` is set under `[app]` in the **beta's** Secrets: a long 
 
 - **Ladder:** Sync reads your own rounds from your ladder league page (the one the garage links to, for example Champions League), looks up each round's date, and fills the Ladder tab with the race finish for that day. Friendly leagues are skipped. Qualifying place and points are shown but not written.
 - **Cards and loadout:** the stash update and the Log this as my loadout button write to the Stash and Loadout Log tabs, so the assistant's driver_overview tool now sees the cards held and the latest loadout.
+
+- **Driver pages (PLLDrivers sheet):** one tab per driver, rewritten at every Sync (wallet, car, crew, stats, combos, equipped loadout, cards, chests) with a coins and Pit Bucks history at H:M. Race results are not included. The sheet ID defaults to the PLLDrivers sheet; override with `PLLDRIVERS_ID` under [app]. Share the sheet with the app's service account as Editor.
+- **Card names:** `pll_sync.match_card_name` maps the game's names to the Skills and Sponsors tab names (words in order, last word may be a longer word). Names with no match are listed and never written.
+- **Stay signed in:** the signed token is kept in a cookie and in the page address (`?s=`) for browsers that refuse the cookie. Treat the address like a password.

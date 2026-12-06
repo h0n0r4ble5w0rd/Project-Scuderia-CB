@@ -46,3 +46,70 @@ def stash_plan(held, game_cards):
             entries.append((*k, 0))
             rows.append({"Type": k[0], "Name": k[1], "Rarity": k[2], "Sheet": u, "Game": 0, "Change": "set to 0"})
     return entries, rows
+
+
+# ---------------------------------------------------------------- card names
+def _toks(name):
+    """Lower-case words of a card name with apostrophes dropped and hyphens read as spaces: "Prize-Money Backer" -> [prize, money, backer]."""
+    s = str(name or "").lower().replace("’", "").replace("'", "").replace("-", " ")
+    return [t for t in "".join(c if c.isalnum() or c == " " else " " for c in s).split() if t]
+
+
+def match_card_name(game_name, sheet_names):
+    """The sheet's short card name for a game card name, or None when none or several fit.
+    The game writes "Turbocharger", "Daredevil's Charm", "Prize-Money Backer"; the sheet keeps "Turbo", "Daredevil", "Prize Money".
+    A sheet name fits when its words appear in the game name in order and next to each other, and the last of them may be the start of a longer word."""
+    g = _toks(game_name)
+    best, score = [], 0
+    for sn in sheet_names:
+        s = _toks(sn)
+        if not s or len(s) > len(g):
+            continue
+        for i in range(len(g) - len(s) + 1):
+            win = g[i:i + len(s)]
+            if win[:-1] != s[:-1]:
+                continue
+            last_ok = win[-1] == s[-1] or (len(s[-1]) >= 5 and win[-1].startswith(s[-1]))
+            if last_ok:
+                sc = sum(len(w) for w in s) * 2 + (1 if win == s else 0)
+                if sc > score:
+                    best, score = [sn], sc
+                elif sc == score and sn not in best:
+                    best.append(sn)
+                break
+    return best[0] if len(best) == 1 else None
+
+
+def map_cards(game_cards, skill_names, sponsor_names):
+    """game_cards from parse_inventory -> (cards with the sheet's names, aggregated; the game names that matched nothing).
+    Each mapped card keeps the game's own name under 'Game name'."""
+    out, left = {}, []
+    for c in game_cards:
+        names = skill_names if c["Type"] == "Skill" else sponsor_names
+        sn = match_card_name(c["Name"], names)
+        if sn is None:
+            left.append(f"{c['Type']} {c['Name']}")
+            continue
+        k = (c["Type"], sn, c["Rarity"])
+        a = out.setdefault(k, {**c, "Name": sn, "Game name": c["Name"], "Copies": 0, "Uses left": 0, "Uses total": 0, "Equipped": 0})
+        for f in ("Copies", "Uses left", "Uses total", "Equipped"):
+            a[f] += c[f]
+    return sorted(out.values(), key=lambda a: (a["Type"], a["Name"], a["Rarity"])), sorted(set(left))
+
+
+def map_equipped(equipped, skill_names, sponsor_names):
+    res = []
+    for e in equipped or []:
+        sn = match_card_name(e["Name"], skill_names if e["Type"] == "Skill" else sponsor_names)
+        res.append({**e, "Name": sn or e["Name"], "Known": sn is not None})
+    return res
+
+
+def handles_from_accounts(rows):
+    """Accounts tab rows (header first) -> {driver: {'handle': ...}} for active claims. Used when Settings has no handle for a driver."""
+    out = {}
+    for r in rows[1:]:
+        r = list(r) + [""] * 10
+        if r[5].strip() == "Active" and r[2].strip() and r[4].strip():
+            out.setdefault(r[2].strip(), {"handle": r[4].strip().lstrip("@")})
+    return out

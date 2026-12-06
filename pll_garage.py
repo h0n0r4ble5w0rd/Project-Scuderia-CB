@@ -77,7 +77,11 @@ def _txt(x, n=80):
 
 def parse_garage(html):
     """-> dict, or None when the page does not look like a logged-in garage."""
-    s = flight_text(html)
+    return garage_from_text(flight_text(html))
+
+
+def garage_from_text(s):
+    """The same, from the already joined page data."""
     m = re.search(r'"coins":(\d+),"pitBucks":(\d+)', s)
     car_m = re.search(r'"engine":(\d+),"handling":(\d+),"aero":(\d+),"reliability":(\d+),"nitro":(\d+),"nitroScope":"[^"]*","nitroCap":(\d+)', s)
     if not (m and car_m):
@@ -167,7 +171,11 @@ def to_profile(g, rounds=None):
 
 def parse_inventory(html):
     """-> dict with coins, pit_bucks, slots, cards (one row per card name and rank) and chests, or None."""
-    s = flight_text(html)
+    return inventory_from_text(flight_text(html))
+
+
+def inventory_from_text(s):
+    """The same, from the already joined page data."""
     ini = obj_after(s, '"initial":')
     if not isinstance(ini, dict) or "collection" not in ini:
         return None

@@ -21,6 +21,7 @@ import pll_ranked as RK
 import pll_link as PLK
 import pll_garage as PLG
 import pll_sync as PSY
+import pll_driver_page as DP
 if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
@@ -435,6 +436,7 @@ def personal_login(user, pw, keep=False):
 
 # ---------------------------------------------------------------- stay signed in
 COOKIE = "pll_session"
+LINK_PARAM = "s"
 
 
 def _secret():
@@ -444,12 +446,21 @@ def _secret():
 
 def remember(kind, ident, fp):
     """Queue a signed cookie to be written to this browser on the next draw."""
-    st.session_state["_cookie_op"] = ("set", SS.make_token(_secret(), kind, ident, fp))
+    tok = SS.make_token(_secret(), kind, ident, fp)
+    st.session_state["_cookie_op"] = ("set", tok)
+    try:  # for browsers that refuse the cookie: the page address carries the same signed token, so a reload or a bookmark signs you back in
+        st.query_params[LINK_PARAM] = tok
+    except Exception:
+        pass
 
 
 def forget():
     st.session_state.clear()
     st.session_state["signed_out"] = True  # do not restore from the old cookie in this session
+    try:
+        st.query_params.pop(LINK_PARAM, None)
+    except Exception:
+        pass
     st.session_state["_cookie_op"] = ("clear", "")
 
 
@@ -474,13 +485,16 @@ def restore_session():
     The reason it did or did not work is kept in _restore_note so an admin can see it under Account settings."""
     if st.session_state.get("role") or st.session_state.get("signed_out"):
         return
-    note = "no sign-in cookie reached the app"
+    note = "no sign-in cookie or page-address token reached the app"
     try:
         tok = st.context.cookies.get(COOKIE)
+        src = "cookie"
+        if not tok:
+            tok, src = st.query_params.get(LINK_PARAM), "page address"
         if tok:
             got = SS.parse_token(_secret(), tok)
             if not got:
-                note = "cookie found but its signature or date is not valid (was SESSION_SECRET changed?)"
+                note = f"{src} found but its signature or date is not valid (was SESSION_SECRET changed?)"
             else:
                 kind, ident, fp = got
                 if kind == "t":
@@ -489,17 +503,17 @@ def restore_session():
                     if stored and SS.fingerprint(stored) == fp:
                         st.session_state["role"] = role
                         remember("t", role, fp)
-                        note = "restored from cookie"
+                        note = f"restored from the {src}"
                     else:
-                        note = "cookie found but the password changed since"
+                        note = f"{src} found but the password changed since"
                 else:
                     links = AC.user_links(accounts_rows(), ident)
                     if links and SS.fingerprint(links[0]["Credential"]) == fp:
                         _apply_links(links, stamp=False)
                         remember("u", ident, fp)
-                        note = "restored from cookie"
+                        note = f"restored from the {src}"
                     else:
-                        note = "cookie found but the account or password changed since"
+                        note = f"{src} found but the account or password changed since"
     except Exception as e:
         note = f"restore failed: {type(e).__name__}: {str(e)[:120]}"
     st.session_state["_restore_note"] = note
@@ -2367,6 +2381,64 @@ def inv_log(owner, g, inv):
             ws.update(range_name="A2", values=keep + new, value_input_option="RAW")
 
 
+PLLDRIVERS_DEFAULT = "1FQRoGhpEXUEZa54PVW0XirSQJ49XIPd7mrzm5optPUA"
+
+
+def drivers_sheet_id():
+    try:
+        return str(st.secrets["app"].get("PLLDRIVERS_ID") or PLLDRIVERS_DEFAULT)
+    except Exception:
+        return PLLDRIVERS_DEFAULT
+
+
+def sync_context(d, g, inv, pick=None):
+    """Which sheet driver this game account is, and the cards under the sheet's own names.
+    -> (driver or None, cards, game card names that matched nothing, equipped cards). The driver comes from the handle saved on the Settings tab,
+    else the handle on the Accounts tab; an admin can pick one by hand."""
+    handles = {}
+    try:
+        handles.update(PSY.handles_from_accounts(accounts_rows()))
+    except Exception:
+        pass
+    if d:
+        handles.update({k: v for k, v in d["handles"].items() if (v or {}).get("handle")})
+    drv = pick or PSY.driver_for_handle(handles, g.get("handle"))
+    cat = lambda k: sorted(d[k]["Name"].dropna().unique()) if d and k in d and not d[k].empty else []
+    sk, sp = cat("skills"), cat("sponsors")
+    if not sk and not sp:  # no card list to match against: keep the game's own names
+        return drv, (inv or {}).get("cards", []), [], (inv or {}).get("equipped", [])
+    cards, left = PSY.map_cards((inv or {}).get("cards", []), sk, sp)
+    return drv, cards, left, PSY.map_equipped((inv or {}).get("equipped"), sk, sp)
+
+
+def write_driver_page(d, drv, g, inv, cards, equipped, left):
+    """Rewrites this driver's tab in the PLLDrivers sheet and adds one line to its history. Needs the sheet shared with the app's service account."""
+    import gspread
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    sh = client().open_by_key(drivers_sheet_id())
+    name = DP.safe_tab_name(drv)
+    try:
+        ws = sh.worksheet(name)
+    except gspread.exceptions.WorksheetNotFound:
+        ws = sh.add_worksheet(name, rows=700, cols=14)
+    team = team_of(d, drv) if d else ""
+    handle = (d["handles"].get(drv, {}).get("handle") if d else "") or g.get("handle", "")
+    rows, heads = DP.build_snapshot(drv, team, handle, g, inv, cards, equipped, left, now)
+    old = _with_retry(lambda: ws.get_values(f"{DP.HIST_COL}1:M{DP.HIST_MAX + 5}"))
+    hist = DP.merge_history(old, DP.history_row(g, inv, now))
+    _with_retry(lambda: ws.batch_clear([DP.SNAP_COLS, f"{DP.HIST_COL}1:M{DP.HIST_MAX + 5}"]))
+    if ws.row_count < len(rows) + 5:
+        ws.add_rows(len(rows) + 5 - ws.row_count)
+    _with_retry(lambda: ws.update(range_name="A1", values=rows, value_input_option="RAW"))
+    _with_retry(lambda: ws.update(range_name=f"{DP.HIST_COL}1", values=hist, value_input_option="RAW"))
+    try:
+        fm = {"textFormat": {"bold": True}}
+        ws.batch_format([{"range": f"A{h}:F{h}", "format": fm} for h in heads] + [{"range": f"{DP.HIST_COL}1:M1", "format": fm}])
+    except Exception:
+        pass  # looks only
+    return name
+
+
 def _pll_results(g, inv, d, rounds=None):
     """What the last sync found, with buttons that copy it onto the sheet. Nothing is written until a button is pressed."""
     car, lad, ss = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}
@@ -2375,11 +2447,26 @@ def _pll_results(g, inv, d, rounds=None):
     m[1].metric("Pit Bucks", g["pit_bucks"])
     m[2].metric("Ladder", f"P{lad['rank']} of {lad['of']}" if lad.get("rank") else "-", f"tier {lad['tier']}" if lad.get("tier") is not None else None, delta_color="off")
     m[3].metric("Daily season", f"P{ss['rank']} of {ss['of']}" if ss.get("rank") else "-", delta_color="off")
-    drv = PSY.driver_for_handle(d["handles"], g.get("handle")) if d else None
+    names = sorted(d["drivers"]["Driver"].tolist()) if d else []
+    pick = None
+    if names:
+        ch = st.selectbox("Write to driver", ["Match by handle"] + names, key="plk_target", help="Normally the driver whose handle matches this game account (Settings tab, or the Accounts tab).")
+        pick = None if ch == "Match by handle" else ch
+    drv, cards, left, eq_cards = sync_context(d, g, inv, pick) if d else (None, (inv or {}).get("cards", []), [], (inv or {}).get("equipped", []))
     if not drv:
-        st.info(f"No driver on the sheet has the handle {g.get('handle') or '(unknown)'} saved yet. Save it under Build, Race data (Save handles), then sync again to copy anything over.")
+        st.info(f"No driver matches the handle {g.get('handle') or '(unknown)'}. Pick one above, or save the handle under Build, Race data.")
     else:
-        st.caption(f"Matches driver **{drv}** on the sheet.")
+        st.caption(f"Writing to driver **{drv}**" + (" (picked by hand)." if pick else f" (handle {g.get('handle')})."))
+    if st.session_state.get("plk_page"):
+        st.caption("📄 " + st.session_state["plk_page"])
+    if drv and d and st.button(f"Write {drv}'s page in PLLDrivers", key="plk_page_btn"):
+        try:
+            st.session_state["plk_page"] = f"{write_driver_page(d, drv, g, inv, cards, eq_cards, left)}'s page in PLLDrivers updated."
+            st.rerun()
+        except Exception as e:
+            st.error(f"The driver page was not written: {type(e).__name__}: {str(e)[:300]}")
+    if left:
+        st.warning("Not on the Skills or Sponsors tab, so not copied: " + ", ".join(left))
     t_car, t_drv, t_cards, t_res = st.tabs(["Car", "Driver", "Cards", "Results"])
     with t_car:
         st.caption(f"Car model {car.get('model') or '-'}. Nitro {car.get('nitro')} of {car.get('nitro_cap')}.")
@@ -2417,7 +2504,7 @@ def _pll_results(g, inv, d, rounds=None):
             st.caption(f"{sum(c['Copies'] for c in inv['cards'])} cards, {len(inv['chests'])} chest(s) waiting, slots: skill {inv['slots'].get('skill')}, sponsor {inv['slots'].get('sponsor')}.")
             if drv:
                 held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, drv)}
-                entries, rows = PSY.stash_plan(held, inv["cards"])
+                entries, rows = PSY.stash_plan(held, cards)
                 if rows:
                     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
                     if st.button(f"Update {drv}'s stash ({len(entries)} change(s))", key="plk_ap_cards"):
@@ -2428,7 +2515,7 @@ def _pll_results(g, inv, d, rounds=None):
                             st.error(f"The stash update failed: {type(e).__name__}: {str(e)[:300]}")
                 else:
                     st.success("The stash already matches the game.")
-            eq = inv.get("equipped") or []
+            eq = eq_cards
             sk = next((e for e in eq if e["Type"] == "Skill"), None)
             sp = next((e for e in eq if e["Type"] == "Sponsor"), None)
             st.markdown("**Equipped loadout**")
@@ -2452,7 +2539,7 @@ def _pll_results(g, inv, d, rounds=None):
                             st.success("Loadout logged.")
                         except Exception as e:
                             save_error(e)
-            st.dataframe(pd.DataFrame(inv["cards"]), hide_index=True, width="stretch")
+            st.dataframe(pd.DataFrame(cards), hide_index=True, width="stretch")
     with t_res:
         lname = (g.get("ladder") or {}).get("name") or "ladder league"
         st.markdown(f"**{lname}: your rounds**")
@@ -2538,6 +2625,13 @@ def pll_link_panel(d=None):
                         inv_log(owner, g, inv)
                         link_mark(owner, "connected")
                         _wallet_from_sheet.clear()
+                        if d:
+                            try:
+                                dv, cds, lft, eqc = sync_context(d, g, inv)
+                                st.session_state["plk_page"] = (f"{dv}'s page in PLLDrivers updated." if dv and write_driver_page(d, dv, g, inv, cds, eqc, lft)
+                                                                else "No driver matches this game account, so no driver page was written. Pick one under Write to driver.")
+                            except Exception as e:
+                                st.session_state["plk_page"] = f"The driver page was not written: {type(e).__name__}: {str(e)[:200]}"
                         st.rerun()  # redraws the page so the chip at the top shows the new coins
                     except Exception as e:
                         save_error(e)
@@ -2597,8 +2691,9 @@ def account_panel(d=None):
             st.write(f"Cookie reached the app on this page load: **{'yes' if has else 'no'}**")
             st.write(f"Last page-load check: **{st.session_state.get('_restore_note', 'not needed, you signed in on this page')}**")
             st.write(f"SESSION_SECRET set in Secrets: **{'yes' if str(st.secrets.get('app', {}).get('SESSION_SECRET', '') or '') else 'no (falls back to the passwords)'}**")
-            st.caption("Reload the page after signing in with Keep me signed in ticked. If the cookie says no, the browser is refusing to store it, "
-                       "for example private mode or blocked third-party cookies for the app host.")
+            st.write(f"Sign-in token in the page address: **{'yes' if st.query_params.get(LINK_PARAM) else 'no'}**")
+            st.caption("Some browsers refuse the cookie on the app's host, so the same signed token is also kept in the page address (the s= part). "
+                       "After signing in with Keep me signed in ticked, bookmark the page or reload it and you stay in. Treat that address like a password: do not share it. Log out removes it.")
     user = st.session_state.get("user")
     if not user:
         st.info("This is a shared team login, so there are no personal settings here. Make your own login from the login page (Claim your profile) to get a password and game accounts of your own."
