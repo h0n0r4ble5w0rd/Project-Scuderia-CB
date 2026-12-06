@@ -176,14 +176,23 @@ def main(argv):
         cat = have.get((4, cat_name.lower()))
         if cat:
             print(f"\n[{cat_name}] exists")
+            if gate and apply and kind == "member":  # gate mode re-applies permissions to the categories this script defines
+                api.req("PATCH", f"/channels/{cat['id']}", {"permission_overwrites": overwrites(kind, "rw", ids, gate)})
+                print("    gated the category")
         else:
             print(f"\n[{cat_name}] + category")
             cat = api.req("POST", f"/guilds/{guild}/channels", {"name": cat_name, "type": 4, "permission_overwrites": overwrites(kind, "rw", ids, gate)}) if apply else {"id": "0"}
         for name, ctype, topic, mode in chs:
             t = 0 if ctype == "t" else 2
             if (t, name.lower()) in have:
-                print(f"    exists: #{name}")
-                made[name] = have[(t, name.lower())]
+                ex = have[(t, name.lower())]
+                made[name] = ex
+                if gate and kind == "member" and ex.get("parent_id") == cat["id"]:  # only channels sitting in our own category, never an older channel of the same name
+                    print(f"    {'gating' if apply else 'would gate'}: #{name}")
+                    if apply:
+                        api.req("PATCH", f"/channels/{ex['id']}", {"permission_overwrites": overwrites(kind, mode, ids, gate)})
+                else:
+                    print(f"    exists: #{name}")
                 continue
             print(f"    + {'#' if t == 0 else 'voice '}{name}")
             body = {"name": name, "type": t, "parent_id": cat["id"], "permission_overwrites": overwrites(kind, mode, ids, gate)}
