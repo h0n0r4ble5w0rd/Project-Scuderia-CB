@@ -18,6 +18,7 @@ import pll_session as SS
 import pll_trends as TR
 import pll_art as ART
 import pll_ranked as RK
+import pll_link as PLK
 if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
@@ -2225,8 +2226,158 @@ def _open_profile(sub="Overview"):
     st.session_state["nav_s_Profile"] = sub
 
 
+# ---------------------------------------------------------------- direct link to the game account (beta, admins)
+LINK_HEADER = ["Owner", "Sealed session", "Linked", "Last sync", "Status"]
+INV_HEADER = ["Time", "Owner", "Coins", "Pit Bucks"]
+
+
+def link_key():
+    try:
+        return str(st.secrets["app"].get("LINK_KEY") or "")
+    except Exception:
+        return ""
+
+
+def link_owner():
+    return str(st.session_state.get("user") or st.session_state.get("role") or "")
+
+
+def link_ws(create=False):
+    import gspread
+    sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    try:
+        return sh.worksheet("PLL Links")
+    except gspread.exceptions.WorksheetNotFound:
+        if not create:
+            return None
+        ws = sh.add_worksheet("PLL Links", rows=200, cols=len(LINK_HEADER))
+        ws.append_row(LINK_HEADER)
+        return ws
+
+
+def link_row(owner):
+    ws = link_ws()
+    if not ws:
+        return None, None
+    for i, r in enumerate(ws.get_values("A1:E200"), start=1):
+        if i > 1 and r and r[0] == owner:
+            return ws, (i, r + [""] * (5 - len(r)))
+    return ws, None
+
+
+def link_load(owner):
+    """The saved game session for this owner, or None."""
+    _, hit = link_row(owner)
+    if not hit or hit[1][4] != "connected":
+        return None
+    return PLK.unpack(PLK.unseal(link_key(), hit[1][1], owner) or "")
+
+
+def link_save(owner, cookies):
+    ws = link_ws(create=True)
+    _, hit = link_row(owner)
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+    row = [owner, PLK.seal(link_key(), PLK.pack(cookies), owner), now, now, "connected"]
+    if hit:
+        ws.update(range_name=f"A{hit[0]}:E{hit[0]}", values=[row], value_input_option="RAW")
+    else:
+        ws.append_row(row, value_input_option="RAW")
+
+
+def link_delete(owner):
+    ws, hit = link_row(owner)
+    if hit:
+        ws.delete_rows(hit[0])
+
+
+def link_mark(owner, status):
+    ws, hit = link_row(owner)
+    if hit:
+        ws.update(range_name=f"D{hit[0]}:E{hit[0]}", values=[[dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), status]], value_input_option="RAW")
+
+
+def inv_log(owner, hud):
+    import gspread
+    sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    try:
+        ws = sh.worksheet("PLL Inventory")
+    except gspread.exceptions.WorksheetNotFound:
+        ws = sh.add_worksheet("PLL Inventory", rows=2000, cols=len(INV_HEADER))
+        ws.append_row(INV_HEADER)
+    ws.append_row([dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), owner, hud.get("coins"), hud.get("pit_bucks")], value_input_option="RAW")
+
+
+def pll_link_panel():
+    """Connect the game account with the game's own email code. Only the sealed session is kept; never the email or the code."""
+    owner = link_owner()
+    with st.expander(lbl("🔗", "Connect my PLL account (beta)"), expanded=True):
+        if not link_key() or len(link_key()) < 24:
+            st.info("Not switched on yet. Add a long random LINK_KEY (24+ characters) under [app] in this app's Secrets, then reload.")
+            return
+        saved = None
+        try:
+            saved = link_load(owner)
+        except Exception:
+            st.caption("Could not read the saved link just now.")
+        if saved:
+            st.success("Connected. The app holds a sealed game session, not your email or any code.")
+            c1, c2 = st.columns(2)
+            if c1.button("Sync now", key="plk_sync", type="primary"):
+                code, hud = PLK.get_hud(saved)
+                if code == 401:
+                    link_mark(owner, "expired")
+                    st.warning("The game ended that session. Connect again below.")
+                elif hud:
+                    inv_log(owner, hud)
+                    link_mark(owner, "connected")
+                    st.metric("Coins", f"{hud['coins']:,}" if isinstance(hud.get("coins"), int) else str(hud.get("coins")))
+                    st.metric("Pit Bucks", str(hud.get("pit_bucks")))
+                else:
+                    st.warning("The game did not answer. Try again in a minute.")
+            if c2.button("Disconnect and delete", key="plk_off"):
+                link_delete(owner)
+                st.rerun()
+            return
+        st.caption("The game emails you a 6-digit code. The app swaps it for a session and keeps that sealed. The email and the code are not stored. "
+                   "Only connect an account that is yours.")
+        pend = st.session_state.get("plk_pending")
+        if not pend:
+            em = st.text_input("Email you use for Pit Lane Legends", key="plk_email")
+            if st.button("Send code", key="plk_send"):
+                ok, msg = PLK.start_login(em)
+                if ok:
+                    st.session_state["plk_pending"] = em.strip()
+                    st.session_state.pop("plk_email", None)
+                    st.rerun()
+                else:
+                    st.warning(msg)
+        else:
+            st.caption("Code sent. Check your email.")
+            cd = st.text_input("6-digit code", key="plk_code", max_chars=7)
+            c1, c2 = st.columns(2)
+            if c1.button("Connect", key="plk_go", type="primary"):
+                ok, ck, msg = PLK.verify_login(pend, cd)
+                if ok:
+                    try:
+                        link_save(owner, ck)
+                    except Exception:
+                        st.error("Connected, but the session could not be saved. Nothing was kept.")
+                        return
+                    st.session_state.pop("plk_pending", None)
+                    st.session_state.pop("plk_code", None)
+                    st.rerun()
+                else:
+                    st.warning(msg)
+            if c2.button("Start over", key="plk_back"):
+                st.session_state.pop("plk_pending", None)
+                st.session_state.pop("plk_code", None)
+                st.rerun()
+
+
 def account_panel():
     """Account settings for personal logins: password and extra game accounts. Team and admin logins are shared, so nothing to change here."""
+    if beta_on() and is_admin():
+        pll_link_panel()
     user = st.session_state.get("user")
     if not user:
         st.info("This is a shared team login, so there are no personal settings here. Make your own login from the login page (Claim your profile) to get a password and game accounts of your own."
@@ -2872,7 +3023,7 @@ def _main(pov=None):
                     pop = st.popover("Account", use_container_width=True)
                 with pop:  # drops down with Profile, Account settings and Log out
                     st.button(lbl("👤", "My profile"), key="pill_profile", width="stretch", on_click=_open_profile, args=("Overview",))
-                    if st.session_state.get("user"):
+                    if st.session_state.get("user") or (beta_on() and is_admin()):
                         st.button(lbl("⚙️", "Account settings"), key="pill_account", width="stretch", on_click=_open_profile, args=("Account",))
                     if st.button("Log out", key="pill_logout", width="stretch"):
                         forget()

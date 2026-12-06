@@ -39,3 +39,13 @@ The beta is the `beta` branch of this repo. The live app keeps running from `mai
 - **New features** go on `beta` first. Everything beta-only sits behind the `BETA` flag, so merging `beta` into `main` is safe: the live app looks the same until a feature is opened up.
 - **Going live:** `git checkout main && git merge beta`, then in `patch_notes.py` bump `VERSION` and add the new entry, and open up any tab you want live (remove its `beta_on()` check).
 - Beta-only files: `patch_notes_beta.py`, `BETA_NOTES.md`. `pll_trends.py` is only used when `BETA` is on.
+
+
+## PLL account link (admins, beta only)
+
+Turns on when `LINK_KEY` is set under `[app]` in the **beta's** Secrets: a long random value of 24+ characters you make up yourself (a different one from SESSION_SECRET and from the live app). Keep it out of chat and the repo.
+
+- Sign-in uses the game's own email code. Only the session cookie is kept, sealed with LINK_KEY and tied to the owner, on a `PLL Links` tab in PLLStats. The email and the code are never stored.
+- **Sync now** reads coins and Pit Bucks from the game and adds a row to a `PLL Inventory` tab.
+- **Disconnect and delete** removes the row. Changing LINK_KEY makes every saved session unreadable, which is the quick way to cut everything off.
+- The game has no public API. These calls are the ones its own login page makes, so they can change without warning.
