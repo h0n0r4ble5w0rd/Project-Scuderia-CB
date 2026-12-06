@@ -23,7 +23,7 @@ import pll_garage as PLG
 import pll_sync as PSY
 import pll_driver_page as DP
 import pll_advice as AD
-if not hasattr(L, "parse_effect_map"):  # a running app can keep an older cached copy of pll_logic after an update
+if not (hasattr(L, "parse_effect_map") and hasattr(L, "want_level")):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
 def beta_on() -> bool:
@@ -1331,7 +1331,7 @@ def tab_planner(d, name):
     rec = AD.combo_takes(costs_, sheet_cur, combos_, d.get("assign"))
     val = AD.value_steps(costs_, sheet_cur, combos_, trends, top=8)
     sec = AD.section_rows(costs_, sheet_cur, combos_, trends, ranked_rows, d.get("assign"))
-    st.markdown("**What to upgrade next: three ways to look at it**")
+    st.markdown("**What to upgrade next: four ways to look at it**")
     if trends.get("drivers_with_data"):
         st.caption(f"Based on your car, {trends['drivers_with_data']} drivers with data, and what the Ranked maps ask for. Pick a view, then start the targets below from it.")
     t_val, t_cmb, t_sec, t_cmp = st.tabs(["Best value now", "Combos", "By section", "Side by side"])
@@ -1355,7 +1355,7 @@ def tab_planner(d, name):
         cmpr = AD.compare_takes(costs_, sheet_cur, combos_, trends, ranked_rows, d.get("assign"))
         if cmpr:
             st.dataframe(pd.DataFrame(cmpr), hide_index=True, width="stretch", column_config=NUM_CFG)
-            st.caption("The three views often disagree. Combos buy the biggest jump in one go, a section builds a base the maps lean on, and best value is the cheapest gain this minute.")
+            st.caption("The views often disagree. Combos buy the biggest jump in one go, a section builds a base the maps lean on, and best value is the cheapest gain this minute.")
     stats_block(d, name)
 
     plans = plans_for(name)
