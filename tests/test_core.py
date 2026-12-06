@@ -74,6 +74,11 @@ def test_claim_codes():
     rows = [["h"], [CL.hash_code("ABCD2345"), "42", "annie|ann", 900, now + 500, ""], [CL.hash_code("USED2222"), "1", "ann", 1, now + 500, "x"], [CL.hash_code("OLD22222"), "2", "ann", 1, now - 1, ""]]
     assert CL.check(rows, "Ann", "abcd-2345", now) == (True, "", 2, "42")
     assert not any(CL.check(rows, d, c, now)[0] for d, c in [("Bob", "ABCD2345"), ("Ann", "USED2222"), ("Ann", "OLD22222"), ("Ann", "NOPE2222")])
+    al = [["Bob", "42"], ["Cy", "annie"], ["Dee", "99"]]
+    assert CL.check(rows, "Bob", "ABCD2345", now, aliases=al)[0]       # listed by Discord ID
+    assert CL.check(rows, "Cy", "ABCD2345", now, aliases=al)[0]        # listed by a name
+    assert not CL.check(rows, "Dee", "ABCD2345", now, aliases=al)[0]   # a different person's ID
+    assert not CL.check(rows, "Bob", "ABCD2345", now, aliases=[])[0]
 
 
 def test_bot_core():

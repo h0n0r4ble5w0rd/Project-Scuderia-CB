@@ -133,7 +133,8 @@ def cmd_link(interaction, data):
     now = int(time.time())
     data.save_claim([hash_code(code), uid, "|".join(dict.fromkeys(names_of(interaction))), now, now + 15 * 60, ""])
     return reply(f"Your claim code is **`{code}`**. Open the PLL Assistant, tap *New here? Claim your profile*, and enter it with your driver name. "
-                 f"It works once and expires in 15 minutes. Do not share it.", private=True)
+                 f"It works once and expires in 15 minutes. Do not share it.\n"
+                 f"If the app says your Discord name does not match your driver, send an admin this ID so they can add you: `{uid}`", private=True)
 
 
 def handle(interaction, data):

@@ -601,7 +601,11 @@ def claim_code_check(driver, code):
         rows = book("PLLSTATS_ID").worksheet("Claim Codes").get_values("A1:F2000")
     except Exception:
         return False, "Claim codes are not set up yet. Ask an admin.", 0, ""
-    return PCL.check(rows, driver, code)
+    try:
+        aliases = book("PLLSTATS_ID").worksheet("Discord Aliases").get_values("A2:B500")
+    except Exception:
+        aliases = []
+    return PCL.check(rows, driver, code, aliases=aliases)
 
 
 def claim_code_use(row):
