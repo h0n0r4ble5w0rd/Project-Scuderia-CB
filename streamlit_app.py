@@ -15,6 +15,7 @@ import pll_logic as L
 import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
+import pll_throttle as PT
 import pll_advice as AD
 if not (hasattr(L, "parse_effect_map") and hasattr(L, "want_level")):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
@@ -448,14 +449,16 @@ def claim_flow(p, user=None):
             h = handle.strip().lstrip("@")
             rows = accounts_rows()
             fails = st.session_state.get("fails", 0)
-            if fails >= 5:
-                st.error("Too many attempts. Reload the page in a few minutes.")
+            tkey = "team:" + str((ros.get(canon) or {}).get("team", "?"))
+            if fails >= 5 or THR().wait(tkey):
+                st.error(PT.wait_text(THR().wait(tkey) or 900))
             elif not canon:
                 st.error("No driver with that Discord name. Use it exactly as it appears in the league tables.")
             elif not SC.HANDLE_OK.match(h):
                 st.error("The handle can only use letters, numbers, dots, dashes and underscores.")
             elif not check_password(ros[canon]["team"], tpw):
                 st.session_state["fails"] = fails + 1
+                THR().fail(tkey)
                 st.error("That is not the team password for this driver's team.")
             elif AC.claimed_by(rows, driver=canon):
                 st.error("That driver is already claimed. Ask your team lead if it needs to be released.")
@@ -503,6 +506,12 @@ def claim_flow(p, user=None):
                     save_error(e)
 
 
+@st.cache_resource
+def THR():
+    """The one sign-in throttle for this server process, shared by every browser session."""
+    return PT.Throttle()
+
+
 def login():
     apply_cookie_op()
     restore_session()
@@ -524,11 +533,13 @@ def login():
             claim_flow("login")
     if go:
         fails = st.session_state.get("fails", 0)
-        if fails >= 5:
-            st.error("Too many attempts. Reload the page in a few minutes.")
+        ukey = user.strip().lower()
+        if fails >= 5 or THR().wait(ukey):
+            st.error(PT.wait_text(THR().wait(ukey) or 900))
         elif (role := next((r for r in TEAMS + ["admin"] if r.lower() == user.strip().lower()), None)) and check_password(role, pw):
             st.session_state["role"] = role
             st.session_state["fails"] = 0
+            THR().ok(ukey)
             if keep:
                 remember("t", role, SS.fingerprint(st.secrets["passwords"].get(role)))
             st.rerun()
@@ -539,11 +550,14 @@ def login():
                 msg = "Could not check that login right now. Try again in a minute."
             if not msg:
                 st.session_state["fails"] = 0
+                THR().ok(ukey)
                 st.rerun()
             st.session_state["fails"] = fails + 1
+            THR().fail(ukey)
             st.error(msg)
         else:
             st.session_state["fails"] = fails + 1
+            THR().fail(ukey)
             st.error("Wrong username or password.")
     return False
 

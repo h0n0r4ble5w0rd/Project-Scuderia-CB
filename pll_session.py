@@ -24,9 +24,12 @@ def _sig(secret, body):
     return hmac.new(secret.encode(), body.encode(), hashlib.sha256).hexdigest()[:32]
 
 
-def make_token(secret, kind, ident, fp, now=None):
+URL_MAX_AGE = 3 * 24 * 3600  # the copy that rides in the page address lives shorter, because an address gets shared and bookmarked
+
+
+def make_token(secret, kind, ident, fp, now=None, max_age=None):
     """kind 't' = team or admin login, 'u' = personal account."""
-    exp = int((now if now is not None else time.time()) + MAX_AGE)
+    exp = int((now if now is not None else time.time()) + (max_age or MAX_AGE))
     body = f"{kind}.{_b64(ident)}.{exp}.{fp}"
     return f"{body}.{_sig(secret, body)}"
 
