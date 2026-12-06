@@ -2,13 +2,6 @@
 Each zone is a group marked data-z="<part name>" (the names match the sheet's car parts). The combo map lights them up.
 No team or manufacturer artwork is used."""
 
-# part -> category letter is in pll_logic.PART_CAT; zones are listed here so the map can say which parts have no zone
-ZONES = ["Engine", "Compressor", "Launch Map", "Injectors", "Variable Intake",
-         "Handling", "Anti-Roll", "Brake Discs", "Steering Rack", "Ride Height",
-         "Aerodynamics", "Dynamic Wing", "Diffuser", "Bodywork", "Front Wing",
-         "Reliability", "Impact", "Chassis", "Cooling", "ECU",
-         "Tyre", "Fuel", "Mechanic", "Composure"]
-
 CAR_SVG = r"""
 <svg id="car" viewBox="0 36 680 176" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Formula car with glowing parts">
   <defs>

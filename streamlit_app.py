@@ -69,7 +69,6 @@ PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": 
 STAT_COLS = ["Pace", "Focus", "Control", "Craft", "Intel", "Nerve"]
 RARITIES = ["Bronze", "Silver", "Gold", "Platinum", "Diamond"]
 RARITY_ICON = {"Bronze": "🟤", "Silver": "⚪", "Gold": "🟡", "Platinum": "🔷", "Diamond": "💎"}
-STATUS_ICON = {"Locked": "🔒 Locked", "Active (part strength)": "🟡 Active", "Full": "🟢 Full"}
 NUM_CFG = {
     "Composite": st.column_config.NumberColumn("Composite", format="%.2f"),
     "Avg composite": st.column_config.NumberColumn("Avg composite", format="%.2f"),
@@ -372,7 +371,7 @@ def check_password(role: str, password: str) -> bool:
 # ---------------------------------------------------------------- personal accounts
 def accounts_ws(create=False):
     import gspread
-    sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    sh = book("PLLSTATS_ID")
     try:
         ws = sh.worksheet("Accounts")
         if create and ws.col_count < len(AC.HEADER):  # older sheets lack the Role and Discord columns
@@ -397,7 +396,7 @@ def accounts_rows():
 @st.cache_data(ttl=120, show_spinner=False)
 def roster():
     """driver -> {team, handle}. Used before login, so it holds only names, teams and handles."""
-    sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    sh = book("PLLSTATS_ID")
     out = {}
     drv, hnd = _vals(sh, ["Driver!A2:B60", "Settings!K2:L60"])
     for r in drv:
@@ -522,7 +521,7 @@ def restore_session():
 
 
 def set_handle_in_settings(driver, handle):
-    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Settings")
+    ws = book("PLLSTATS_ID").worksheet("Settings")
     for i, r in enumerate(ws.get_values("K1:L60")):
         if i and r and r[0].strip() == driver:
             ws.batch_update([{"range": f"L{i + 1}", "values": [[handle]]}], value_input_option="RAW")
@@ -669,6 +668,12 @@ def client():
     return gspread.service_account_from_dict(info)
 
 
+@st.cache_resource(ttl=3600)
+def book(key):
+    """A workbook handle by its Secrets name. Opening one costs a Google request, so each is opened once an hour, not on every read and write."""
+    return client().open_by_key(st.secrets["app"][key])
+
+
 def to_df(grid, header_row=0):
     if not grid:
         return pd.DataFrame()
@@ -712,15 +717,14 @@ def _stamp(ovr_rows):
 @st.cache_data(ttl=60, show_spinner=False)
 def data_stamp():
     """One cheap read of OVR, shared by every open session, at most once a minute."""
-    track = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
+    track = book("PLLTRACK_ID")
     return _stamp(_vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0])
 
 
 def _load_once():
     import gspread
-    gc = client()
-    track = gc.open_by_key(st.secrets["app"]["PLLTRACK_ID"])
-    stats = gc.open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    track = book("PLLTRACK_ID")
+    stats = book("PLLSTATS_ID")
 
     ovr_g = _vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0]
     teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I9", "Pairs!F1:O58", "Synergy!A4:E100"])
@@ -800,7 +804,7 @@ def pairs_for(team, raw):
 
 
 def append_row(sheet_key, tab, row):
-    ss = client().open_by_key(st.secrets["app"][sheet_key])
+    ss = book(sheet_key)
     ss.worksheet(tab).append_row(row, value_input_option="USER_ENTERED")
     load.clear()
 
@@ -847,7 +851,7 @@ def write_chart(driver, team, cards):
     Every write is listed on the Scan Log tab. Returns the log rows."""
     from gspread.utils import rowcol_to_a1
 
-    ss = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    ss = book("PLLSTATS_ID")
     today, log = str(dt.date.today()), []
     for kind, tab, rng in (("Skill", "Skills", "A1:X400"), ("Sponsor", "Sponsors", "A1:H200")):
         cs = [c for c in cards if c["Type"] == kind and c["ok"] and c["effects"]]
@@ -924,7 +928,7 @@ def save_stash(team, driver, entries):
     """entries = [(Type, Name, Rarity, total uses)]. Updates the matching row or adds one; 0 uses keeps the row at 0.
     One read and one write per 200 rows, each retried when Google is rate limiting."""
     need_edit(driver)
-    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Stash")
+    ws = book("PLLSTATS_ID").worksheet("Stash")
     vals = _with_retry(lambda: ws.get_values("A1:G3000"))
     index = {(r[1], r[2], r[3], r[4]): i + 1 for i, r in enumerate(vals) if i > 0 and len(r) > 4}
     today, updates, new = str(dt.date.today()), [], []
@@ -1030,7 +1034,7 @@ def write_car(name, levels):
     need_edit(name)
     from gspread.utils import rowcol_to_a1
 
-    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Car")
+    ws = book("PLLSTATS_ID").worksheet("Car")
     vals = ws.get_values("A1:Z80")
     hdr = vals[0]
     r = _row_for(vals, name, "Car")
@@ -1043,7 +1047,7 @@ def write_car(name, levels):
 def write_driver(name, stats, level):
     """Write the six driver stats and level into the driver's row on the Driver tab (columns C:I)."""
     need_edit(name)
-    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Driver")
+    ws = book("PLLSTATS_ID").worksheet("Driver")
     vals = ws.get_values("A1:I80")
     r = _row_for(vals, name, "Driver")
     ws.update(range_name=f"C{r}:I{r}", values=[[int(stats[s]) for s in STAT_COLS] + [int(level)]], value_input_option="USER_ENTERED")
@@ -1053,7 +1057,7 @@ def write_driver(name, stats, level):
 def plans_for(name):
     """Saved plans for a driver as (sheet row number, dict) pairs, newest last."""
     try:
-        grid = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Car Plans").get_values("A1:K1000")
+        grid = book("PLLSTATS_ID").worksheet("Car Plans").get_values("A1:K1000")
     except Exception:
         return []
     out = []
@@ -1067,7 +1071,7 @@ def plans_for(name):
 def save_plan(name, team, pname, total, pts, levels_txt, active, notes, status):
     """Update the driver's plan with this name in place, or add a new row."""
     need_edit(name)
-    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Car Plans")
+    ws = book("PLLSTATS_ID").worksheet("Car Plans")
     today = str(dt.date.today())
     row = [today, team, name, pname, total, pts, levels_txt, active, notes, status, today]
     match = [r for r, pl in plans_for(name) if pl["Plan name"] == pname]
@@ -1602,7 +1606,7 @@ NEW_LOADOUT = 0
 
 def update_loadout_row(row, values, driver):
     need_edit(driver)
-    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Loadout Log")
+    ws = book("PLLSTATS_ID").worksheet("Loadout Log")
     who = ws.get_values(f"C{row}")
     if not who or not who[0] or who[0][0] != driver:
         raise RuntimeError("That log row has moved. Reload the page and try again.")
@@ -1873,7 +1877,7 @@ def site_profile(handle):
 
 def save_handles(d, changes):
     """changes = {driver: handle}. Writes the Settings tab (driver list in K, handle in L)."""
-    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Settings")
+    ws = book("PLLSTATS_ID").worksheet("Settings")
     ups, new = [], []
     for drv in changes:
         need_edit(drv)
@@ -1900,7 +1904,7 @@ def scan_profiles(d, drivers, write, profs=None):
             need_edit(x)
     import time
     from gspread.utils import rowcol_to_a1
-    sh = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
+    sh = book("PLLTRACK_ID")
     out, ups, stamps = [], {}, []
     grids = {t: sh.worksheet(t).get_values("A1:BZ400") for t in ("Daily", "Vej", "Ladder")} if write or drivers else {}
     for i, drv in enumerate(drivers):
@@ -1937,7 +1941,7 @@ def scan_profiles(d, drivers, write, profs=None):
         for tab, u in ups.items():
             sh.worksheet(tab).batch_update(u, value_input_option="RAW")
         if stamps:
-            client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Settings").batch_update(stamps, value_input_option="RAW")
+            book("PLLSTATS_ID").worksheet("Settings").batch_update(stamps, value_input_option="RAW")
         try:
             ballast_catchup(d, [r["Driver"] for r in out if r["Status"] == "Scanned"])
         except Exception:
@@ -2005,7 +2009,7 @@ def tab_scan(d, drivers, default):
 def ballast_catchup(d, drivers):
     """Fill blank Ballast cells up to tomorrow: eased values after a reading (5 days back to 0), or 0 when there is none. Returns cells written."""
     from gspread.utils import rowcol_to_a1
-    ws = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"]).worksheet("Ballast")
+    ws = book("PLLTRACK_ID").worksheet("Ballast")
     rows = ws.get_values("A1:BZ400")
     ups = []
     for drv in drivers:
@@ -2023,7 +2027,7 @@ def ballast_save(d, driver, value, read_on, before_daily=False):
     """A reading taken after the Daily goes in the next day's column; one taken before the Daily counts for the same day. Later blank days are eased or zeroed."""
     need_edit(driver)
     from gspread.utils import rowcol_to_a1
-    sh = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
+    sh = book("PLLTRACK_ID")
     ws = sh.worksheet("Ballast")
     rows = ws.get_values("A1:BZ400")
     applies = read_on if before_daily else read_on + dt.timedelta(days=1)
@@ -2031,7 +2035,7 @@ def ballast_save(d, driver, value, read_on, before_daily=False):
     if not w:
         return notes or ["Nothing to write."], False
     ws.batch_update([{"range": rowcol_to_a1(x["row"], x["col"]), "values": [[x["value"]]]} for x in w], value_input_option="RAW")
-    cfg = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Settings")
+    cfg = book("PLLSTATS_ID").worksheet("Settings")
     info = d["handles"].get(driver)
     if info:
         cfg.batch_update([{"range": f"O{info['row']}:P{info['row']}", "values": [[value, str(applies)]]}], value_input_option="RAW")
@@ -2413,8 +2417,6 @@ def tab_profile(d, mine_drivers, pairs, section=None):
             tab_scan_driver(d, name)
 
 
-PAGE_LABEL = {"Home": "🏠 Home", "Build": "🔧 Build", "Profile": "👤 My profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Synergy": "🔗 Synergy",
-              "Accounts": "🔑 Accounts", "Trends": "📈 Trends", "Assistant": "🤖 Assistant"}
 PLAIN_LABEL = {"Profile": "My profile"}
 PLAIN_TO_ICON = {"My profile": "Profile", "Account settings": "Account", "Change my password": "Password", "Link another game account": "Synergy", "Refresh data": "Refresh"}  # the menu draws its own icons, so labels are plain text
 
@@ -2427,10 +2429,6 @@ def nav_icons(key, names):
 
 SUBS = {"Home": ["Standings", "Teams"], "Build": ["Car Planner", "Driver Skills", "Loadout", "Stash"], "Profile": ["Overview", "Race data", "Account"],
         "Knowledge": ["Cards", "Combos", "Prices"], "Ranked": ["Maps", "Strategy", "Basic knowledge"], "Trends": ["Vej", "Ladder", "Builds vs results"]}
-SUB_ICON = {"Standings": "🏆", "Teams": "👥", "Overview": "📊", "Car Planner": "🔧", "Driver Skills": "🧠", "Loadout": "🎯", "Stash": "📦", "Race data": "🔄", "Account": "⚙️",
-            "Cards": "🃏", "Combos": "🔗", "Prices": "💰", "Vej": "🛣️", "Ladder": "🪜", "Builds vs results": "🔧"}
-
-
 def nav_menu(main_pages, admin_pages, hidden=()):
     """Sidebar page picker. The picked page opens its sections right underneath it (no separate box), and both are kept in the address
     (?page=...&sub=...) so a refresh stays put. The list is split around the open page so the sections sit inside it."""
@@ -2536,7 +2534,7 @@ def link_owner():
 
 def link_ws(create=False):
     import gspread
-    sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    sh = book("PLLSTATS_ID")
     try:
         return sh.worksheet("PLL Links")
     except gspread.exceptions.WorksheetNotFound:
@@ -2590,7 +2588,7 @@ def link_mark(owner, status):
 
 def _tab(name, header, rows=2000):
     import gspread
-    sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    sh = book("PLLSTATS_ID")
     try:
         ws = sh.worksheet(name)
     except gspread.exceptions.WorksheetNotFound:
@@ -2858,7 +2856,7 @@ def _pll_results(g, inv, d, rounds=None):
 @st.cache_data(ttl=300, show_spinner=False)
 def _wallet_from_sheet(owner):
     """Coins and Pit Bucks from this owner's latest row on the PLL Inventory tab (written at every sync)."""
-    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("PLL Inventory")
+    ws = book("PLLSTATS_ID").worksheet("PLL Inventory")
     for r in reversed(ws.get_values("A2:D2000")):
         if len(r) >= 4 and (r[1] == owner or r[1].startswith(owner + "#")):
             return int(float(r[2])), int(float(r[3])), r[0]
@@ -3070,7 +3068,7 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
 
 @st.cache_data(ttl=300, show_spinner="Reading trends...")
 def trend_data():
-    track = client().open_by_key(st.secrets["app"]["PLLTRACK_ID"])
+    track = book("PLLTRACK_ID")
     v, l = _vals(track, ["Vej!A1:Z60", "Ladder!A1:Z60"], "UNFORMATTED_VALUE")
     return TR.parse_series(v, 3), TR.parse_series(l, 5)
 
@@ -3157,7 +3155,7 @@ def empty_state(kind, text):
 def ranked_notes():
     """Optional 'Ranked Basics' tab (Topic, Text) for team notes under each basic-knowledge block. Missing tab = no notes."""
     try:
-        return RK.notes_by_topic(client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Ranked Basics").get_all_values())
+        return RK.notes_by_topic(book("PLLSTATS_ID").worksheet("Ranked Basics").get_all_values())
     except Exception:
         return {}
 
@@ -3181,7 +3179,7 @@ def ranked_write_map(map_name, fields):
     if not is_admin():
         raise PermissionError("Only admins can change the Ranked tab.")
     from gspread.utils import rowcol_to_a1
-    ws = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Ranked")
+    ws = book("PLLSTATS_ID").worksheet("Ranked")
     vals = _with_retry(lambda: ws.get_values("A1:V200"))
     hdr = vals[0]
     name = map_name.strip()
@@ -3203,7 +3201,7 @@ def ranked_write_map(map_name, fields):
 def ranked_notes_rows():
     """The Ranked Basics tab as [Topic, Text] rows (no header), read fresh. [] when the tab does not exist yet."""
     try:
-        g = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"]).worksheet("Ranked Basics").get_all_values()
+        g = book("PLLSTATS_ID").worksheet("Ranked Basics").get_all_values()
     except Exception:
         return []
     return [[(r[0] if r else "").strip(), (r[1] if len(r) > 1 else "").strip()] for r in g[1:] if r and (r[0].strip() or (len(r) > 1 and r[1].strip()))]
@@ -3214,7 +3212,7 @@ def ranked_notes_save(rows):
     if not is_admin():
         raise PermissionError("Only admins can change the Ranked Basics tab.")
     import gspread
-    sh = client().open_by_key(st.secrets["app"]["PLLSTATS_ID"])
+    sh = book("PLLSTATS_ID")
     try:
         ws = sh.worksheet("Ranked Basics")
     except gspread.exceptions.WorksheetNotFound:

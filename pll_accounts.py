@@ -9,7 +9,6 @@ import secrets
 HEADER = ["Username", "Credential", "Driver", "Team", "Handle", "Status", "Created", "Last login", "Role", "Discord name"]
 ITER = 200000
 USER_OK = re.compile(r"^[A-Za-z0-9_.\-]{3,24}$")
-ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def hash_password(pw: str, salt: str | None = None) -> str:
@@ -22,14 +21,6 @@ def verify_password(pw: str, stored: str) -> bool:
         return False
     salt, digest = stored.split("$", 1)
     return hmac.compare_digest(hashlib.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), ITER).hex(), digest)
-
-
-def new_code() -> str:
-    return "PLL-" + "".join(secrets.choice(ALPHABET) for _ in range(6))
-
-
-def code_in_page(code: str, html: str) -> bool:
-    return bool(code) and code.upper() in (html or "").upper()
 
 
 def check_username(u: str, reserved, rows) -> str:

@@ -206,9 +206,3 @@ def empty_svg(kind, accent="#E10600"):
                 f'<circle cx="64" cy="86" r="6" fill="none" stroke="{accent}" stroke-width="2.6"/><circle cx="104" cy="86" r="6" fill="none" stroke="{accent}" stroke-width="2.6"/>')
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 110" width="150" height="103" role="img">{body}</svg>'
 
-
-def favicon_svg():
-    squares = "".join(f'<rect x="{29 + c * 8}" y="{13 + r * 8}" width="8" height="8" fill="#fff"/>' for r in range(3) for c in range(4) if (r + c) % 2 == 0)
-    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#14161c"/>'
-            '<path d="M-4 46 L 40 14 L 52 14 L 8 46z" fill="#E10600"/><path d="M6 54 L 44 28 L 50 28 L 14 54z" fill="#E10600" opacity=".55"/>'
-            f'{squares}</svg>')
