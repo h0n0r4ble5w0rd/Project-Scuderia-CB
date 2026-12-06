@@ -32,12 +32,29 @@ import pll_advice as AD
 if not (hasattr(L, "parse_effect_map") and hasattr(L, "want_level")):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
-def beta_on() -> bool:
-    """Closed beta build: only admins get in, and the beta-only tabs show. Set BETA = "true" under [app] on the beta deployment."""
+def closed_beta() -> bool:
+    """Closed test build: only admins get in and it is marked ALPHA. Set BETA = "true" under [app] on a private test deployment. Off on the live app."""
     try:
         return str(st.secrets.get("app", {}).get("BETA", "false")).lower() in ("1", "true", "yes")
     except Exception:
         return False
+
+
+def beta_on() -> bool:
+    """The current look (side menu, team icons, banners). It is the standard UI now, on every build."""
+    return True
+
+
+def vshow(v):
+    """A version as players see it: a closed test build keeps its stage ('1.0-alpha.16'); the live app shows plain '1.0.16'."""
+    v = str(v)
+    return v if closed_beta() else v.replace("-alpha.", ".").replace("-beta.", ".").replace("-rc.", ".")
+
+
+def sshow(name):
+    """A patch-note series name without the stage word on the live app."""
+    n = str(name)
+    return n if closed_beta() else n.replace("1.0 Alpha", "1.0").replace("1.0 Public beta", "1.0").replace("1.0 Release candidate", "1.0")
 
 
 def menu_on():
@@ -64,10 +81,10 @@ EMOJI_FOR = {"Tires": "🛞", "Systems": "⚙️", "Nitro": "⚡", "Notes": "�
 def _page_icon():
     from pathlib import Path
     f = Path(__file__).parent / "assets" / "art" / "favicon.png"
-    return str(f) if beta_on() and f.exists() else ("🧪" if beta_on() else "🏁")
+    return str(f) if f.exists() else ("🧪" if closed_beta() else "🏁")
 
 
-st.set_page_config(page_title="PLL Assistant (alpha)" if beta_on() else "PLL Assistant", page_icon=_page_icon(), layout="wide", initial_sidebar_state="auto")
+st.set_page_config(page_title="PLL Assistant (alpha)" if closed_beta() else "PLL Assistant", page_icon=_page_icon(), layout="wide", initial_sidebar_state="auto")
 HERO_ART = ART.data_uri(ART.hero_art())
 
 TEAMS = ["Edge", "BMW", "Carbon", "Ferrari", "Snow"]
@@ -727,7 +744,7 @@ def login():
         st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🏁 PLL Assistant</h1><p>Your Pit Lane Legends pit wall</p></div></div>'
                     '<div class="flagbar"></div><div class="lfeat"><div>🔧 Plan car upgrades and see what they cost</div><div>🃏 Build loadouts from your stash</div>'
                     '<div>📈 Track your results and rank</div><div>🔗 Find combos worth chasing</div></div>', unsafe_allow_html=True)
-        if beta_on():
+        if closed_beta():
             st.warning("🧪 Closed alpha. Admins only. The live app is somewhere else.")
         with st.form("login"):
             user = st.text_input("Username")
@@ -1390,7 +1407,7 @@ def change_password_panel():
 def patch_notes_panel():
     """Sidebar line pointing at the Patch notes page."""
     from patch_notes_beta import BETA_VERSION
-    st.caption(lbl("📝", f"v{BETA_VERSION} · what's new is under Patch notes"))
+    st.caption(lbl("📝", f"v{vshow(BETA_VERSION)} · what's new is under Patch notes"))
 
 
 def patch_notes_page():
@@ -1405,7 +1422,7 @@ def patch_notes_page():
                 st.success("Posted.")
             else:
                 st.error(m or "No Discord webhook is set.")
-    _render_patches(BETA_PATCHES + PATCHES, f"v{BETA_VERSION} ({CHANNEL})", lambda v: "Pre-release " + ("0.x" if series_of(v) == "Before 1.0" else series_of(v)))
+    _render_patches(BETA_PATCHES + PATCHES, f"v{vshow(BETA_VERSION)}" + (f" ({CHANNEL})" if closed_beta() else ""), lambda v: "Pre-release " + ("0.x" if series_of(v) == "Before 1.0" else series_of(v)))
 
 
 def _render_patches(patches, current, series_of):
@@ -1414,12 +1431,12 @@ def _render_patches(patches, current, series_of):
     st.caption(f"You are on {current}. Newest first.")
     groups = {}
     for pt in patches:
-        groups.setdefault(pt.get("series") or series_of(pt["v"]), []).append(pt)
+        groups.setdefault(sshow(pt.get("series") or series_of(pt["v"])), []).append(pt)
     opts = list(groups) + ["All"]
     pick = st.radio("Show", opts, horizontal=True, key="pn_series", label_visibility="collapsed")
     for pt in (patches if pick == "All" else groups[pick]):
         with st.container(border=True):
-            st.markdown(f'<div class="pn-ver"><b>v{pt["v"]}</b>' + (f'<span class="pn-tag">{pt["tag"]}</span>' if pt.get("tag") else "")
+            st.markdown(f'<div class="pn-ver"><b>v{vshow(pt["v"])}</b>' + (f'<span class="pn-tag">{pt["tag"]}</span>' if pt.get("tag") and closed_beta() else "")
                         + f'<span class="pn-date">{pt["date"]}</span></div>', unsafe_allow_html=True)
             st.markdown(f'**{pt["title"]}**')
             for key, label in SECTIONS:
@@ -3253,7 +3270,7 @@ LINK_MAX = 6
 def pll_link_panel(d=None):
     """Connect game accounts with the game's own email code. A profile can hold several (one per game account), each sealed on its own."""
     owner = link_owner()
-    with st.expander(lbl("🔗", "Connect my PLL accounts (beta)"), expanded=True):
+    with st.expander(lbl("🔗", "Connect my PLL accounts"), expanded=True):
         if not link_key() or len(link_key()) < 24:
             st.info("Not switched on yet. Add a long random LINK_KEY (24+ characters) under [app] in this app's Secrets, then reload.")
             return
@@ -3275,7 +3292,7 @@ def account_panel(d=None):
     """Account settings for personal logins: password and extra game accounts. Team and admin logins are shared, so nothing to change here."""
     if beta_on() and is_admin():
         pll_link_panel(d)
-        with st.expander(lbl("🔒", "Stay signed in: check (beta)")):
+        with st.expander(lbl("🔒", "Stay signed in: check")):
             try:
                 has = bool(st.context.cookies.get(COOKIE))
             except Exception:
@@ -4181,7 +4198,7 @@ def main():
     if not login():
         return
     role = st.session_state["role"]
-    if beta_on() and role != "admin":
+    if closed_beta() and role != "admin":
         st.markdown(css(role), unsafe_allow_html=True)
         st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🧪 Closed alpha</h1><p>This version is not open yet.</p></div></div><div class="flagbar"></div>', unsafe_allow_html=True)
         empty_state("beta", "This is the private test version. The normal PLL Assistant is still where you left it.")
@@ -4269,7 +4286,7 @@ def _main(pov=None):
         for h in sorted({v for v in st.session_state.get("own", {}).values() if v})[:3]:
             st.link_button(f"👤 My game profile: {h}", f"https://racing.mdesigns.dk/racers/{h}", width="stretch")
         if beta_on():
-            st.toggle("Menu layout (experimental)", value=True, key="exp_layout", help="Off = the old tabs along the top.")
+            st.toggle("Menu layout", value=True, key="exp_layout", help="Off = the old tabs along the top.")
         if menu_layout:  # tags each menu item with its icon name (the icons themselves are drawn by CSS)
             try:
                 import streamlit.components.v1 as components
@@ -4279,7 +4296,7 @@ def _main(pov=None):
 
     st.markdown(css(role), unsafe_allow_html=True)
     who = st.session_state.get("user")
-    chips = ('<span class="hchip">🧪 ALPHA</span>' if beta_on() else "") + f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
+    chips = ('<span class="hchip">🧪 ALPHA</span>' if closed_beta() else "") + f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
     st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><div class="htag">Pit Lane Legends</div><h1>PLL Assistant</h1>'
                 f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>'
                 '<div class="flagbar"></div>', unsafe_allow_html=True)

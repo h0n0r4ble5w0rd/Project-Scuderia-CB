@@ -19,7 +19,7 @@ BETA_PATCHES = [
          ]),
     dict(v="1.0-alpha.14", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Release plan, announcements, feedback and Discord",
          added=[
-             "**Release stages:** the build is now the 1.0 Alpha (closed, admins). It moves to Public beta, then a Release candidate, then 1.0. Everything before is filed as Pre-release.",
+             "**Version numbers:** this build is the start of the 1.0 line. Everything before it is filed as Pre-release.",
              "**Announcements:** admins can post a message that every player sees at the top of the app, and send it to Discord at the same time.",
              "**Send feedback:** every player can report a bug or suggest something from the menu. It lands in the sheet and in your Discord feedback channel.",
              "**Discord button:** one click from the menu to the league server.",
