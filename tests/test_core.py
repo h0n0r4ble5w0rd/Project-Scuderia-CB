@@ -1,7 +1,7 @@
 """Run with: python -m pytest tests  (or: python tests/test_core.py). Pure-module checks, no Streamlit and no network."""
 import os, sys, re
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import pll_session as SS, pll_throttle as PT, pll_accounts as AC, pll_car, combo_visual
+import pll_session as SS, pll_throttle as PT, pll_accounts as AC, pll_car, combo_visual, pll_discord as D
 
 
 def test_session_tokens():
@@ -41,6 +41,32 @@ def test_car_and_combo_page():
     th = {"text": "#fff", "card": "#111", "border": "#222", "accent": "#e10600"}
     html = combo_visual.build_html(parts, combos, {"ECU": 6, "Impact": 4}, th, car=parts, team="Edge")
     assert "Backbone" in html and "__" not in re.sub(r"__[a-z]+__|__next_f", "", html).replace("__DATA", "")
+
+
+def test_discord():
+    assert D.hook_ok("https://discord.com/api/webhooks/123/abc-_x") and not D.hook_ok("https://evil.com/api/webhooks/1/a") and not D.hook_ok("http://discord.com/api/webhooks/1/a")
+    assert D.post("nope", "x")[0] is False
+    e = D.patch_embed({"v": "1.0", "title": "t", "added": ["**A:** b"], "fixed": ["c"], "tag": "X", "date": "d"})
+    assert [f["name"] for f in e["fields"]] == ["New", "Fixed"]
+    assert len(D.clip("x" * 5000, 100)) == 100
+
+
+def test_alerts():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+    import discord_alerts as A, pll_rounds as PR
+    now, hm = 1_000_000_000_000, (17, 0)
+    w = PR.next_daily_ms(now, hm)
+    assert A.daily(w - 10 * 60000, hm) and A.daily(w - 3 * 60000, hm) is None and A.daily(w - 20 * 60000, hm) is None
+
+
+def test_setup_permissions():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+    import discord_setup as S
+    ids = {"@everyone": "1", "Admin": "2", "Team Lead": "3", "Driver": "4", "App Tester": "5", "Edge": "6"}
+    deny_view = lambda ows: any(o["id"] == "1" and int(o["deny"]) & 1024 for o in ows)
+    assert deny_view(S.overwrites("staff", "rw", ids, False)) and deny_view(S.overwrites(("team", "Edge"), "rw", ids, False))
+    assert not deny_view(S.overwrites("member", "rw", ids, False)) and deny_view(S.overwrites("member", "rw", ids, True))
+    assert any(o["id"] == "1" and int(o["deny"]) & 2048 for o in S.overwrites("open", "ro", ids, False))  # announcements: nobody posts
 
 
 if __name__ == "__main__":

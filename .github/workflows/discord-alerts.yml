@@ -1,0 +1,21 @@
+name: Discord race alerts
+on:
+  schedule:
+    - cron: "*/10 * * * *"   # every 10 minutes; the script only posts when the daily race is 5-15 minutes away
+  workflow_dispatch:
+    inputs:
+      what:
+        description: "daily or ranked"
+        default: "ranked"
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python tools/discord_alerts.py "${{ github.event.inputs.what || 'daily' }}"
+        env:
+          DISCORD_ALERTS_WEBHOOK: ${{ secrets.DISCORD_ALERTS_WEBHOOK }}
+          PLL_APP_URL: ${{ vars.PLL_APP_URL }}

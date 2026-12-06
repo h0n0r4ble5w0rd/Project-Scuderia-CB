@@ -18,6 +18,7 @@ import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
 import pll_throttle as PT
+import pll_discord as PD
 import pll_trends as TR
 import pll_art as ART
 import pll_ranked as RK
@@ -65,7 +66,7 @@ def _page_icon():
     return str(f) if beta_on() and f.exists() else ("🧪" if beta_on() else "🏁")
 
 
-st.set_page_config(page_title="PLL Assistant (beta)" if beta_on() else "PLL Assistant", page_icon=_page_icon(), layout="wide", initial_sidebar_state="auto")
+st.set_page_config(page_title="PLL Assistant (alpha)" if beta_on() else "PLL Assistant", page_icon=_page_icon(), layout="wide", initial_sidebar_state="auto")
 HERO_ART = ART.data_uri(ART.hero_art())
 
 TEAMS = ["Edge", "BMW", "Carbon", "Ferrari", "Snow"]
@@ -682,7 +683,7 @@ def login():
                     '<div class="flagbar"></div><div class="lfeat"><div>🔧 Plan car upgrades and see what they cost</div><div>🃏 Build loadouts from your stash</div>'
                     '<div>📈 Track your results and rank</div><div>🔗 Find combos worth chasing</div></div>', unsafe_allow_html=True)
         if beta_on():
-            st.warning("🧪 Closed beta. Admins only. The live app is somewhere else.")
+            st.warning("🧪 Closed alpha. Admins only. The live app is somewhere else.")
         with st.form("login"):
             user = st.text_input("Username")
             pw = st.text_input("Password", type="password")
@@ -1351,7 +1352,15 @@ def patch_notes_page():
     """The Patch notes page: one card per patch, the same shape every time, grouped by series."""
     from patch_notes import PATCHES, SECTIONS, series_of
     from patch_notes_beta import BETA_PATCHES, BETA_VERSION
-    _render_patches(BETA_PATCHES + PATCHES, f"v{BETA_VERSION} (beta)", series_of)
+    from patch_notes_beta import CHANNEL
+    if is_admin() and (dcfg("updates_webhook") or dcfg("announce_webhook")):
+        if st.button("Post the latest patch notes to Discord", key="pn_dc"):
+            ok, m = discord_send("updates", [PD.patch_embed(BETA_PATCHES[0])])
+            if ok:
+                st.success("Posted.")
+            else:
+                st.error(m or "No Discord webhook is set.")
+    _render_patches(BETA_PATCHES + PATCHES, f"v{BETA_VERSION} ({CHANNEL})", lambda v: "Pre-release " + ("0.x" if series_of(v) == "Before 1.0" else series_of(v)))
 
 
 def _render_patches(patches, current, series_of):
@@ -3224,6 +3233,138 @@ def account_panel(d=None):
         claim_flow("in", user=user)
 
 
+def dcfg(name):
+    """A setting from the [discord] section of Secrets: announce_webhook, feedback_webhook, updates_webhook, invite_url."""
+    try:
+        return str(st.secrets.get("discord", {}).get(name, "") or "").strip()
+    except Exception:
+        return ""
+
+
+def discord_send(kind, embeds):
+    """Post to the webhook for `kind` ('announce', 'feedback' or 'updates'). Returns (ok, message); quietly (False, '') when it is not set up."""
+    url = dcfg(kind + "_webhook") or (dcfg("announce_webhook") if kind == "updates" else "")
+    if not url:
+        return False, ""
+    return PD.post(url, embeds=embeds)
+
+
+ANN_HEADER = ["Time", "Author", "Title", "Message", "Until", "Discord"]
+FB_HEADER = ["Time", "From", "Team", "Kind", "Message", "Page", "Version", "Status"]
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def announcements_active():
+    """Announcements that have not ended yet, newest first, as dicts with a sheet row number. Shared for a minute so every page view does not read Google."""
+    try:
+        ws = book("PLLSTATS_ID").worksheet("Announcements")
+        vals = ws.get_values("A1:F80")
+    except Exception:
+        return []
+    today = dt.date.today().isoformat()
+    out = []
+    for i, r in enumerate(vals, start=1):
+        if i == 1 or not r or len(r) < 4 or not str(r[3]).strip():
+            continue
+        r = r + [""] * (6 - len(r))
+        if not r[4] or r[4] >= today:
+            out.append({"row": i, "time": r[0], "author": r[1], "title": r[2], "message": r[3], "until": r[4]})
+    return out[::-1][:3]
+
+
+def announcement_banner():
+    """Up to three live announcements at the top of every page. A player can hide one for this visit."""
+    hidden = st.session_state.setdefault("ann_hidden", set())
+    for a in announcements_active():
+        if a["row"] in hidden:
+            continue
+        with st.container(border=True):
+            c1, c2 = st.columns([8, 1])
+            c1.markdown(f"📣 **{html_mod.escape(a['title'] or 'Announcement')}**  \n{html_mod.escape(a['message'])}")
+            if c2.button("Hide", key=f"ann_hide_{a['row']}"):
+                hidden.add(a["row"])
+                st.rerun()
+
+
+def page_announce():
+    """Admin page: write an announcement everyone sees at the top of the app, and optionally send it to Discord."""
+    st.subheader("Announcements")
+    st.caption("Shown at the top of every page until the end date. Plain text only.")
+    with st.form("ann_form", clear_on_submit=True):
+        title = st.text_input("Title", max_chars=80)
+        msg = st.text_area("Message", max_chars=600, height=110)
+        until = st.date_input("Show until", value=dt.date.today() + dt.timedelta(days=7))
+        can_dc = bool(dcfg("announce_webhook"))
+        also = st.checkbox("Also post it in Discord", value=can_dc, disabled=not can_dc, help="Set announce_webhook under [discord] in Secrets to turn this on.")
+        go = st.form_submit_button("Post announcement", type="primary")
+    if go:
+        if not msg.strip():
+            st.error("Write a message first.")
+        else:
+            try:
+                ws = _tab("Announcements", ANN_HEADER, rows=300)
+                ws.append_row([dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), str(st.session_state.get("user") or "admin"), title.strip(), msg.strip(),
+                               until.isoformat(), "yes" if also else ""], value_input_option="RAW")
+                announcements_active.clear()
+                note = ""
+                if also:
+                    ok, m = discord_send("announce", [PD.announcement_embed(title.strip(), msg.strip(), str(st.session_state.get("user") or "admin"))])
+                    note = " Sent to Discord." if ok else f" Discord: {m}"
+                st.success("Announcement is live." + note)
+            except Exception as e:
+                st.error(f"Could not save it: {why(e)}")
+    live = announcements_active()
+    st.markdown("**Live now**" if live else "_Nothing live._")
+    for a in live:
+        with st.container(border=True):
+            st.markdown(f"**{html_mod.escape(a['title'] or 'Announcement')}** · until {a['until'] or 'no end date'}  \n{html_mod.escape(a['message'])}")
+            if st.button("End now", key=f"ann_end_{a['row']}"):
+                try:
+                    book("PLLSTATS_ID").worksheet("Announcements").update_acell(f"E{a['row']}", (dt.date.today() - dt.timedelta(days=1)).isoformat())
+                    announcements_active.clear()
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Could not end it: {why(e)}")
+
+
+def page_feedback(role):
+    """Every player: report a bug, suggest something, or ask a question. Goes to the Feedback tab and, if set up, a Discord channel."""
+    from patch_notes_beta import BETA_VERSION
+    st.subheader("Send feedback")
+    st.caption("Found a bug, have an idea, or stuck on something? Tell us here. Admins read every message.")
+    sent = st.session_state.setdefault("fb_sent", [])
+    now = time.time()
+    sent[:] = [t for t in sent if now - t < 3600]
+    with st.form("fb_form", clear_on_submit=True):
+        kind = st.selectbox("What is it?", ["Bug", "Idea", "Question", "Other"])
+        msg = st.text_area("Tell us what happened or what you would like", max_chars=1500, height=140,
+                           help="For a bug: what you did, what you expected, what you saw, and on which page.")
+        go = st.form_submit_button("Send", type="primary")
+    if go:
+        if len(msg.strip()) < 10:
+            st.error("A little more detail please (at least 10 characters).")
+        elif len(sent) >= 5:
+            st.error("That is 5 messages in the last hour. Please try again later.")
+        else:
+            who = str(st.session_state.get("user") or role)
+            page = str(st.session_state.get("page") or "")
+            try:
+                ws = _tab("Feedback", FB_HEADER, rows=1000)
+                ws.append_row([dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), who, role, kind, msg.strip(), page, BETA_VERSION, "new"], value_input_option="RAW")
+                sent.append(now)
+                discord_send("feedback", [PD.feedback_embed(kind, msg.strip(), who, role, page, BETA_VERSION)])
+                st.success("Thank you, that went to the admins.")
+            except Exception as e:
+                st.error(f"Could not send it right now: {why(e)}")
+    if is_admin():
+        with st.expander("Admin: recent feedback"):
+            try:
+                rows = book("PLLSTATS_ID").worksheet("Feedback").get_values("A1:H400")
+                st.dataframe(pd.DataFrame(rows[1:][::-1][:50], columns=rows[0][:8]) if len(rows) > 1 else pd.DataFrame(), hide_index=True, width="stretch")
+            except Exception:
+                st.caption("No feedback yet.")
+
+
 def page_body(page, sub, d, pairs, role, admin, mine_drivers):
     """What each menu page shows (experimental menu layout). `sub` is the section picked in the drop-down."""
     if page == "Home":
@@ -3241,6 +3382,10 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
             tab_profile(d, mine_drivers, pairs, section=sub)
     elif page == "Patch notes":
         patch_notes_page()
+    elif page == "Feedback":
+        page_feedback(role)
+    elif page == "Announce" and admin:
+        page_announce()
     elif page == "Knowledge":
         tab_knowledge(d, role, mine_drivers, section=sub)
     elif page == "Ranked":
@@ -3958,7 +4103,7 @@ def main():
     role = st.session_state["role"]
     if beta_on() and role != "admin":
         st.markdown(css(role), unsafe_allow_html=True)
-        st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🧪 Closed beta</h1><p>This version is not open yet.</p></div></div><div class="flagbar"></div>', unsafe_allow_html=True)
+        st.markdown('<div class="hero"><div><div class="htag">Pit Lane Legends</div><h1>🧪 Closed alpha</h1><p>This version is not open yet.</p></div></div><div class="flagbar"></div>', unsafe_allow_html=True)
         empty_state("beta", "This is the private test version. The normal PLL Assistant is still where you left it.")
         if st.button("Log out"):
             forget()
@@ -4021,8 +4166,8 @@ def _main(pov=None):
         if beta_on() and (pov or st.session_state.get("role") == "admin"):
             st.selectbox(lbl("👁", "View as"), ["Admin"] + TEAMS, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
         if menu_layout:
-            main_pages = ["Home", "Build", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes"]
-            admin_pages = ["Synergy", "Accounts", "Trends"] + (["Assistant"] if ai_on() else []) if admin else []
+            main_pages = ["Home", "Build", "Knowledge", "Ranked"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
+            admin_pages = ["Announce", "Synergy", "Accounts", "Trends"] + (["Assistant"] if ai_on() else []) if admin else []
             page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
             st.divider()
         else:
@@ -4039,6 +4184,8 @@ def _main(pov=None):
         if st.query_params.get(LINK_PARAM):
             st.caption("🔒 Staying signed in on this device. Bookmark this page to come straight back; do not share its address.")
         st.link_button("🏁 Open the game leaderboard", SITE, width="stretch")
+        if dcfg("invite_url").startswith("https://discord.gg/") or dcfg("invite_url").startswith("https://discord.com/invite/"):
+            st.link_button("💬 Join the league Discord", dcfg("invite_url"), width="stretch")
         for h in sorted({v for v in st.session_state.get("own", {}).values() if v})[:3]:
             st.link_button(f"👤 My game profile: {h}", f"https://racing.mdesigns.dk/racers/{h}", width="stretch")
         if beta_on():
@@ -4052,7 +4199,7 @@ def _main(pov=None):
 
     st.markdown(css(role), unsafe_allow_html=True)
     who = st.session_state.get("user")
-    chips = ('<span class="hchip">🧪 BETA</span>' if beta_on() else "") + f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
+    chips = ('<span class="hchip">🧪 ALPHA</span>' if beta_on() else "") + f'<span class="hchip">{"ADMIN" if admin else role.upper()}</span>' + (f'<span class="hchip">👤 {html_mod.escape(who)}</span>' if who else "")
     st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><div class="htag">Pit Lane Legends</div><h1>PLL Assistant</h1>'
                 f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>'
                 '<div class="flagbar"></div>', unsafe_allow_html=True)
@@ -4061,6 +4208,7 @@ def _main(pov=None):
     if pov:
         st.warning(f"👁 You are looking at the app as the {pov} team login. Anything you save is saved for real.")
     if beta_on():
+        announcement_banner()
         rounds_banner(role)
     if menu_layout:
         page_body(page, sub, d, pairs, role, admin, mine_drivers)

@@ -11,3 +11,9 @@ Tabs: Profile, Knowledge, Ranked, Standings (admin: Teams, Synergy). See RELEASE
 
 ## Setup
 See secrets format in `secrets_simple.toml` (not in this repo). The Google service account needs **Editor** access on PLLStats (to save plans and loadouts) and **Viewer** on PLLTrack.
+
+
+## More docs
+- `RELEASES.md`: release stages (Alpha, Public beta, Release candidate, 1.0) and the checklist.
+- `DISCORD.md`: Discord server layout, how the app posts to it, and setup steps (`tools/discord_setup.py`, `tools/discord_alerts.py`).
+- `tests/test_core.py`: pure-module tests (`python tests/test_core.py`).

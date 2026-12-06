@@ -1,32 +1,40 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "2.1-beta.13"
+BETA_VERSION = "1.0-alpha.14"
+CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
-    dict(v="2.1-beta.13", tag="BETA", date="Dec 6", series="Beta", title="Sign-in hardening",
+    dict(v="1.0-alpha.14", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Release plan, announcements, feedback and Discord",
+         added=[
+             "**Release stages:** the build is now the 1.0 Alpha (closed, admins). It moves to Public beta, then a Release candidate, then 1.0. Everything before is filed as Pre-release.",
+             "**Announcements:** admins can post a message that every player sees at the top of the app, and send it to Discord at the same time.",
+             "**Send feedback:** every player can report a bug or suggest something from the menu. It lands in the sheet and in your Discord feedback channel.",
+             "**Discord button:** one click from the menu to the league server.",
+         ]),
+    dict(v="1.0-alpha.13", tag="BETA", date="Dec 6", series="1.0 Alpha", title="Sign-in hardening",
          fixed=[
              "**Wrong-password lockout that a reload cannot reset:** after 6 wrong tries for a username in 15 minutes (or 80 across the whole app in 10), sign-in and profile claiming wait. The count now lives on the server, not in your browser tab.",
              "**Sign-in addresses expire sooner:** the signed token that can ride in the page address now lasts 3 days instead of 30 (the cookie still lasts 30).",
              "**Error messages:** players see a short, generic message when a Google write fails; admins still see the full detail.",
              "**Admin warning** appears if SESSION_SECRET is not set in Secrets.",
          ]),
-    dict(v="2.1-beta.12", tag="BETA", date="Dec 6", series="Beta", title="Team-coloured car",
+    dict(v="1.0-alpha.12", tag="BETA", date="Dec 6", series="1.0 Alpha", title="Team-coloured car",
          added=[
              "**The Combos car takes your team's colours:** green for Edge, blue for BMW, red for Ferrari, ice blue for Snow, black and red for Carbon, violet for admin. The drawing also got a gloss highlight, side stripes and a rear light.",
          ]),
-    dict(v="2.1-beta.11", tag="BETA", date="Dec 6", series="Beta", title="Game-style car, wallet in the menu",
+    dict(v="1.0-alpha.11", tag="BETA", date="Dec 6", series="1.0 Alpha", title="Game-style car, wallet in the menu",
          added=[
              "**New car on the Combos page:** a top-down car in the game's white and blue look, with the four tyre slots, front and rear wings. Parts sit on it as level pins: handling and anti-roll at the rear tyres, brake discs at the front, engine parts in the engine cover.",
          ],
          fixed=[
              "**Coins and Pit Bucks moved out of the header pill** into the side menu, right under your account card, one row per linked account.",
          ]),
-    dict(v="2.1-beta.10", tag="BETA", date="Dec 6", series="Beta", title="Combo map is back, coins per account",
+    dict(v="1.0-alpha.10", tag="BETA", date="Dec 6", series="1.0 Alpha", title="Combo map is back, coins per account",
          added=[
              "**Combo map, redone:** parts on the left, combos on the right, and no lines until you pick something. Pick a combo to see a line from each part it needs (the weakest one is dotted red), or pick a part to see the combos it feeds. Everything else fades.",
              "**Coins and Pit Bucks per account:** with more than one game account linked, the header shows each account's coins and PB separately.",
          ]),
-    dict(v="2.1-beta.9", tag="BETA", date="Dec 6", series="Beta", title="Combo page redesign and lighter reads",
+    dict(v="1.0-alpha.9", tag="BETA", date="Dec 6", series="1.0 Alpha", title="Combo page redesign and lighter reads",
          added=[
              "**New combo page:** a clean side-on car with a level pin on every part, and one card per combo listing the parts it needs, with - and + to try levels. Click a combo or a pin to light up what is linked. Filter by Engine, Handling, Aero or Reliability, and order by closest to the next step.",
          ],
@@ -34,16 +42,16 @@ BETA_PATCHES = [
              "**Less confusing:** the crossing-lines map is gone. A red edge marks each combo's weakest part.",
              "**Fewer Google reads:** the saved-link list is shared for 20 seconds, the round banner only looks up your saved game session if the open request fails, and logos and styles are built once.",
          ]),
-    dict(v="2.1-beta.8", tag="BETA", date="Dec 5", series="Beta", title="Fewer Google reads on Sync",
+    dict(v="1.0-alpha.8", tag="BETA", date="Dec 5", series="1.0 Alpha", title="Fewer Google reads on Sync",
          fixed=[
              "**Sync no longer trips Google's read limit:** tab lists are remembered for a few minutes instead of being fetched before every read and write, and the PLLDrivers sheet is opened once an hour.",
              "**A rate-limit pause that is long enough:** when Google still says 429, the app now waits 15, 30 and 45 seconds before trying again (the limit is per minute, so 2 seconds never helped).",
          ]),
-    dict(v="2.1-beta.7", tag="BETA", date="Dec 5", series="Beta", title="Dev points check",
+    dict(v="1.0-alpha.7", tag="BETA", date="Dec 5", series="1.0 Alpha", title="Dev points check",
          new=[
              "**Dev points check** on Sync: each Main part above level 10 is checked against the dev points invested in it, using the Point Cost table on the Car tab (level 13 takes 4, level 15 takes 9). It says OK, or which level the points add up to when they don't match.",
          ]),
-    dict(v="2.1-beta.6", tag="BETA", date="Dec 5", series="Beta", title="Queue card and phone layout",
+    dict(v="1.0-alpha.6", tag="BETA", date="Dec 5", series="1.0 Alpha", title="Queue card and phone layout",
          new=[
              "**Currently queued** card in the round banner: how many drivers are waiting for the next ranked round, and how many are racing now.",
          ],
@@ -52,12 +60,12 @@ BETA_PATCHES = [
              "**Round banner swipes sideways** on narrow screens instead of stacking tall.",
              "**Combo diagram fits narrow screens** without sideways scrolling.",
          ]),
-    dict(v="2.1-beta.5", tag="BETA", date="Dec 5", series="Beta", title="Dev levels and the round banner",
+    dict(v="1.0-alpha.5", tag="BETA", date="Dec 5", series="1.0 Alpha", title="Dev levels and the round banner",
          fixed=[
              "**Levels above 10 sync correctly:** Engine, Handling, Aero and Reliability were adding the dev points spent on top of the level the game already shows (15 read as 17, 12 as 15). They now match the game.",
              "**Round banner connects:** it uses its own socket client instead of an extra package. If the game can't be reached it now says why.",
          ]),
-    dict(v="2.1-beta.4", tag="BETA", date="Dec 5", series="Beta", title="Round timers banner",
+    dict(v="1.0-alpha.4", tag="BETA", date="Dec 5", series="1.0 Alpha", title="Round timers banner",
          new=[
              "**Ranked round banner** under the header on every page: the map and type of the round in front of you with a live countdown, then the next two round types.",
              "**Daily race timer** beside it, counting down to the next daily race.",
@@ -66,7 +74,7 @@ BETA_PATCHES = [
              "**Timers tick in your browser** and the schedule refreshes about every 20 seconds, so the page itself doesn't reload.",
              "**Honest about what the game shows:** only the next round's map is published, so later rounds show their type and say the map appears when the round opens.",
          ]),
-    dict(v="2.1-beta.3", tag="BETA", date="Dec 5", series="Beta", title="Several game accounts, tidier tables",
+    dict(v="1.0-alpha.3", tag="BETA", date="Dec 5", series="1.0 Alpha", title="Several game accounts, tidier tables",
          new=[
              "**Several game accounts per profile:** connect up to 6 PLL accounts under one login. Each is sealed and synced on its own, and your first link keeps working.",
              "**Patch notes page** in the menu, with the whole history.",
@@ -77,7 +85,7 @@ BETA_PATCHES = [
              "**Tables match everywhere,** with a dash where a value is missing and the top-15 chart in rank order.",
              "**Fewer Google requests** and about a dozen unused bits of code removed.",
          ]),
-    dict(v="2.1-beta.2", tag="BETA", date="Dec 5", series="Beta", title="Advice pages and game sync",
+    dict(v="1.0-alpha.2", tag="BETA", date="Dec 5", series="1.0 Alpha", title="Advice pages and game sync",
          new=[
              "**Connect my PLL account:** the game emails a 6-digit code and the app keeps only a sealed session. Sync now reads coins, car, driver, cards and ladder.",
              "**Sync fills everything:** driver page, car levels, driver stats, Stash and Loadout Log, and it says what it wrote.",
@@ -94,7 +102,7 @@ BETA_PATCHES = [
              "**Card names match your sheet:** the game's names (Turbocharger) land on your rows (Turbo) instead of making new ones.",
              "**Stay signed in** also works when the browser refuses the cookie: the signed token rides in the page address.",
          ]),
-    dict(v="2.1-beta.1", tag="BETA", date="Dec 5", series="Beta", title="Closed beta opens",
+    dict(v="1.0-alpha.1", tag="BETA", date="Dec 5", series="1.0 Alpha", title="Closed beta opens",
          new=[
              "**Menu layout (experimental):** Home, Build, Knowledge and Ranked in the left menu, with a page's sections right under it.",
              "**My profile:** tap your name for Profile and Account settings. Log out is there too.",
