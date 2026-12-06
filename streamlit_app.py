@@ -3855,6 +3855,11 @@ def tab_knowledge(d, role, mine_drivers, section=None):
 def tab_combos(d, role, mine_drivers):
     import streamlit.components.v1 as components
     import combo_visual
+    import inspect
+    if "team" not in inspect.signature(combo_visual.build_html).parameters:  # a running app can keep an older cached copy of a module after an update
+        import pll_car
+        importlib.reload(pll_car)
+        combo_visual = importlib.reload(combo_visual)
 
     st.caption("Each card is a combo and lists the parts it needs. Pick a combo or a part to light it up on the car, and use − and + to try other levels." + (" Pins on the car show every part's level." if beta_on() else ""))
     opts = ["All parts at 5"] + list(mine_drivers)
