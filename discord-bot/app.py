@@ -17,7 +17,10 @@ app = Flask(__name__)
 @app.get("/")
 @app.get("/api/interactions")
 def health():
-    return {"ok": True, "service": "PLL Discord bot"}
+    key = os.environ.get("DISCORD_PUBLIC_KEY", "")
+    ok_key = len(key) == 64 and all(c in "0123456789abcdefABCDEF" for c in key)
+    return {"ok": True, "service": "PLL Discord bot", "public_key": "ok" if ok_key else f"WRONG (found {len(key)} characters, need 64 letters and numbers)" if key else "MISSING",
+            "sheets": "set" if all(os.environ.get(k) for k in ("GCP_SERVICE_ACCOUNT_JSON", "PLLTRACK_ID", "PLLSTATS_ID")) else "MISSING one of GCP_SERVICE_ACCOUNT_JSON, PLLTRACK_ID, PLLSTATS_ID"}
 
 
 @app.post("/")
