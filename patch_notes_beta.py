@@ -1,8 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "2.1-beta.3"
+BETA_VERSION = "2.1-beta.4"
 
 BETA_PATCHES = [
+    dict(v="2.1-beta.4", tag="BETA", date="Dec 5", series="Beta", title="Round timers banner",
+         new=[
+             "**Ranked round banner** under the header on every page: the map and type of the round in front of you with a live countdown, then the next two round types.",
+             "**Daily race timer** beside it, counting down to the next daily race.",
+         ],
+         better=[
+             "**Timers tick in your browser** and the schedule refreshes about every 20 seconds, so the page itself doesn't reload.",
+             "**Honest about what the game shows:** only the next round's map is published, so later rounds show their type and say the map appears when the round opens.",
+         ]),
     dict(v="2.1-beta.3", tag="BETA", date="Dec 5", series="Beta", title="Several game accounts, tidier tables",
          new=[
              "**Several game accounts per profile:** connect up to 6 PLL accounts under one login. Each is sealed and synced on its own, and your first link keeps working.",

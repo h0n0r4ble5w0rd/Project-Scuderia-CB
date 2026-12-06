@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 
 import pandas as pd
 import streamlit as st
@@ -19,6 +20,7 @@ import pll_trends as TR
 import pll_art as ART
 import pll_ranked as RK
 import pll_link as PLK
+import pll_rounds as PR
 import pll_garage as PLG
 import pll_sync as PSY
 import pll_driver_page as DP
@@ -2897,6 +2899,34 @@ def _wallet_from_sheet(owner):
     return None
 
 
+@st.cache_data(ttl=15, show_spinner=False)
+def _rounds_feed(linked):
+    """The ranked schedule, shared by everyone for 15 seconds. Tries without a sign-in; with `linked` it may also use the owner's saved game session."""
+    cookies = None
+    if linked:
+        try:
+            cookies = link_load(link_owner())
+        except Exception:
+            cookies = None
+    return PR.fetch_ranked(cookies)
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def _daily_time():
+    return PR.fetch_daily_time()
+
+
+@st.fragment(run_every="20s")
+def rounds_banner(role):
+    """Beta banner: the ranked round in front of the player (map, type, timer), the two after it, and the daily race timer. The page only refetches every 20 seconds; the timers tick in the browser."""
+    import streamlit.components.v1 as components
+
+    linked = bool(beta_on() and is_admin() and len(link_key()) >= 24)
+    now = int(time.time() * 1000)
+    hm = _daily_time()
+    components.html(PR.banner_html(_rounds_feed(linked), PR.next_daily_ms(now, hm) if hm else None, now, THEMES.get(role, THEMES["admin"])["accent"]), height=118)
+
+
 def wallet_chip():
     """The coins and Pit Bucks chip for the top of the page (beta, linked admins). Fresh from the last sync, else from the last logged one."""
     if not (beta_on() and is_admin() and len(link_key()) >= 24):
@@ -3899,6 +3929,8 @@ def _main(pov=None):
                 '<div class="flagbar"></div>', unsafe_allow_html=True)
     if pov:
         st.warning(f"👁 You are looking at the app as the {pov} team login. Anything you save is saved for real.")
+    if beta_on():
+        rounds_banner(role)
     if menu_layout:
         page_body(page, sub, d, pairs, role, admin, mine_drivers)
         st.markdown('<div class="foot">PLL Assistant · a fan-made helper for Pit Lane Legends</div>', unsafe_allow_html=True)
