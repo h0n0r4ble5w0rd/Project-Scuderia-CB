@@ -1,9 +1,14 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.14"
+BETA_VERSION = "1.0-alpha.15"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.15", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Discord bot and safer profile claims",
+         added=[
+             "**Discord bot:** /standings, /rank, /next-race in the league server.",
+             "**Claim with a Discord code:** type /link in the server, and the bot privately gives you a one-time code. Enter it when you claim your profile. It proves the Discord account is yours, replacing the shared team password. The app then gives you your Driver and team roles.",
+         ]),
     dict(v="1.0-alpha.14", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Release plan, announcements, feedback and Discord",
          added=[
              "**Release stages:** the build is now the 1.0 Alpha (closed, admins). It moves to Public beta, then a Release candidate, then 1.0. Everything before is filed as Pre-release.",

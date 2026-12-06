@@ -1,7 +1,7 @@
 """Run with: python -m pytest tests  (or: python tests/test_core.py). Pure-module checks, no Streamlit and no network."""
 import os, sys, re
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import pll_session as SS, pll_throttle as PT, pll_accounts as AC, pll_car, combo_visual, pll_discord as D
+import pll_session as SS, pll_throttle as PT, pll_accounts as AC, pll_car, combo_visual, pll_discord as D, pll_claim as CL
 
 
 def test_session_tokens():
@@ -67,6 +67,27 @@ def test_setup_permissions():
     assert deny_view(S.overwrites("staff", "rw", ids, False)) and deny_view(S.overwrites(("team", "Edge"), "rw", ids, False))
     assert not deny_view(S.overwrites("member", "rw", ids, False)) and deny_view(S.overwrites("member", "rw", ids, True))
     assert any(o["id"] == "1" and int(o["deny"]) & 2048 for o in S.overwrites("open", "ro", ids, False))  # announcements: nobody posts
+
+
+def test_claim_codes():
+    now = 1000
+    rows = [["h"], [CL.hash_code("ABCD2345"), "42", "annie|ann", 900, now + 500, ""], [CL.hash_code("USED2222"), "1", "ann", 1, now + 500, "x"], [CL.hash_code("OLD22222"), "2", "ann", 1, now - 1, ""]]
+    assert CL.check(rows, "Ann", "abcd-2345", now) == (True, "", 2, "42")
+    assert not any(CL.check(rows, d, c, now)[0] for d, c in [("Bob", "ABCD2345"), ("Ann", "USED2222"), ("Ann", "OLD22222"), ("Ann", "NOPE2222")])
+
+
+def test_bot_core():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "discord-bot"))
+    import bot_core as B
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    k = Ed25519PrivateKey.generate()
+    pub = k.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+    body, ts = b'{"type":1}', "123"
+    sig = k.sign(ts.encode() + body).hex()
+    assert B.verify_signature(pub, sig, ts, body) and not B.verify_signature(pub, sig, ts, body + b"x") and not B.verify_signature("", "", ts, body)
+    assert B.handle({"type": 1}, None) == B.PONG
+    assert B.hash_code("abcd-2345") == CL.hash_code("ABCD2345")   # bot and app hash codes the same way
 
 
 if __name__ == "__main__":

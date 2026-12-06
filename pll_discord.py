@@ -69,3 +69,23 @@ def announcement_embed(title, message, author=None):
 def feedback_embed(kind, message, who, team, page, version):
     color = {"Bug": "bad", "Idea": "good", "Question": "info"}.get(kind, "warn")
     return embed(f"{kind} from {who}", message, color, [("Team", team or "-", True), ("Page", page or "-", True), ("Version", version or "-", True)])
+
+
+def grant_roles(token, guild_id, user_id, role_names, timeout=10):
+    """Give a member roles by name (e.g. Driver and their team). Needs the bot token and the Manage Roles permission, and the bot's role above those roles.
+    Returns (ok, message). Never raises."""
+    hdr = {"Authorization": f"Bot {token}", "User-Agent": "DiscordBot (pll, 1.0)", "Content-Type": "application/json"}
+    base = "https://discord.com/api/v10"
+    try:
+        roles = json.load(urllib.request.urlopen(urllib.request.Request(f"{base}/guilds/{guild_id}/roles", headers=hdr), timeout=timeout))
+        by = {r["name"].lower(): r["id"] for r in roles}
+        done = []
+        for n in role_names:
+            rid = by.get(str(n).lower())
+            if not rid:
+                continue
+            urllib.request.urlopen(urllib.request.Request(f"{base}/guilds/{guild_id}/members/{int(user_id)}/roles/{rid}", data=b"", headers=hdr, method="PUT"), timeout=timeout).read()
+            done.append(n)
+        return bool(done), ("Roles given: " + ", ".join(done)) if done else "No matching roles found on the server."
+    except Exception as e:
+        return False, f"Could not give roles ({type(e).__name__})."

@@ -19,6 +19,7 @@ import pll_accounts as AC
 import pll_session as SS
 import pll_throttle as PT
 import pll_discord as PD
+import pll_claim as PCL
 import pll_trends as TR
 import pll_art as ART
 import pll_ranked as RK
@@ -586,6 +587,30 @@ def set_handle_in_settings(driver, handle):
     load.clear()
 
 
+def claim_by_code():
+    """True when profile claims must be proven with a one-time code from the Discord bot (set CLAIM_MODE = "discord" under [app] in Secrets)."""
+    try:
+        return str(st.secrets.get("app", {}).get("CLAIM_MODE", "")).lower() == "discord"
+    except Exception:
+        return False
+
+
+def claim_code_check(driver, code):
+    """(ok, message, sheet row, discord id) for a code typed by someone claiming `driver`. Read fresh every time."""
+    try:
+        rows = book("PLLSTATS_ID").worksheet("Claim Codes").get_values("A1:F2000")
+    except Exception:
+        return False, "Claim codes are not set up yet. Ask an admin.", 0, ""
+    return PCL.check(rows, driver, code)
+
+
+def claim_code_use(row):
+    try:
+        book("PLLSTATS_ID").worksheet("Claim Codes").update_acell(f"F{row}", dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"))
+    except Exception:
+        pass
+
+
 def claim_flow(p, user=None):
     """Claim a driver profile: handle, team password and a consent tick, then a login. Turns on at once only if the handle matches the one on file; otherwise an admin approves it.
     user is set when an already logged-in personal account links another game account."""
@@ -601,8 +626,13 @@ def claim_flow(p, user=None):
         pre = ros.get(canon, {}).get("handle", "") if canon else ""
         handle = st.text_input("Your in-game username (the part after /racers/ in your profile link)", value=pre, key=f"{key}_hd_{canon}",
                                help="Filled in for you if your team already added it.")
-        tpw = st.text_input("Your team password (the one your team uses to log in)", type="password", key=f"{key}_tpw",
-                            help="Shows you are on that team. Ask your team lead if you do not have it.")
+        by_code = claim_by_code()
+        if by_code:
+            tpw = st.text_input("Claim code from Discord", key=f"{key}_tpw", max_chars=12,
+                                help="In the league Discord server, type /link. The bot privately sends you a one-time code. It proves the Discord account is yours.")
+        else:
+            tpw = st.text_input("Your team password (the one your team uses to log in)", type="password", key=f"{key}_tpw",
+                                help="Shows you are on that team. Ask your team lead if you do not have it.")
         ok = st.checkbox("This game account is mine, and I allow PLL Assistant to read its public profile page to fill in my race results.", key=f"{key}_ok")
         if st.button("Next", key=f"{key}_next", type="primary", disabled=not ok):
             h = handle.strip().lstrip("@")
@@ -615,7 +645,13 @@ def claim_flow(p, user=None):
                 st.error("No driver with that Discord name. Use it exactly as it appears in the league tables.")
             elif not SC.HANDLE_OK.match(h):
                 st.error("The handle can only use letters, numbers, dots, dashes and underscores.")
-            elif not check_password(ros[canon]["team"], tpw):
+            elif by_code and THR().wait("code:" + canon.lower()):
+                st.error(PT.wait_text(THR().wait("code:" + canon.lower())))
+            elif by_code and not (cc := claim_code_check(canon, tpw))[0]:
+                st.session_state["fails"] = fails + 1
+                THR().fail("code:" + canon.lower())
+                st.error(cc[1])
+            elif not by_code and not check_password(ros[canon]["team"], tpw):
                 st.session_state["fails"] = fails + 1
                 THR().fail(tkey)
                 st.error("That is not the team password for this driver's team.")
@@ -625,13 +661,16 @@ def claim_flow(p, user=None):
                 st.error("That handle is already linked to another driver.")
             else:
                 S.update({"step": "creds", "discord": drv.strip(), "driver": canon, "team": ros[canon]["team"], "handle": h, "auto": ros[canon]["handle"].lower() == h.lower()})
+                if by_code:
+                    S["discord_id"] = cc[3]
+                    claim_code_use(cc[2])
                 st.rerun()
     elif S["step"] == "creds":
         status = "Active" if S.get("auto") else "Pending"
         if status == "Pending":
             st.info("Your team has no handle on file for this driver yet, so an admin will check @" + S["handle"] + " before the link turns on.")
         else:
-            st.success(f"Team password accepted and @{S['handle']} matches the one on file for {S['driver']}.")
+            st.success(("Discord code accepted" if S.get("discord_id") else "Team password accepted") + f" and @{S['handle']} matches the one on file for {S['driver']}.")
         username = pw = pw2 = ""
         if not user:
             rows = accounts_rows()
@@ -651,6 +690,8 @@ def claim_flow(p, user=None):
                     cred = AC.hash_password(pw) if not user else AC.user_links(accounts_rows(), user)[0]["Credential"]
                     ws.append_row([user or username.strip(), cred, S["driver"], S["team"], S["handle"], status, f"{dt.date.today()}", "", "", S.get("discord", S["driver"])], value_input_option="RAW")
                     accounts_rows.clear()
+                    if S.get("discord_id") and dcfg("bot_token") and dcfg("guild_id"):  # give the Driver and team roles in Discord
+                        PD.grant_roles(dcfg("bot_token"), dcfg("guild_id"), S["discord_id"], ["Driver", S["team"]])
                     if status == "Active" and not roster().get(S["driver"], {}).get("handle"):
                         set_handle_in_settings(S["driver"], S["handle"])
                     st.session_state.pop(key, None)
