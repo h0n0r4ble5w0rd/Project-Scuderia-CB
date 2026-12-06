@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.19"
+BETA_VERSION = "1.0-alpha.20"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.20", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Gold and silver, pick your colors",
+         added=[
+             "**Pick your colors:** admins, and players with drivers on more than one team, get a Colors picker in the side menu. It only changes the look, never what you can open.",
+             "**Auto fill roles:** on Admin, Accounts, Access check, one button fills the Role column (driver) for every account and fixes teams from the roster, so every account's role is tracked. New claims get their role automatically.",
+         ],
+         better=[
+             "**Admin look:** the admin panel is now gold and silver.",
+         ]),
     dict(v="1.0-alpha.19", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Sync all, tighter roles",
          added=[
              "**Sync all connected accounts:** one button syncs every connected game account in turn and shows a result for each. One failing account never stops the rest.",

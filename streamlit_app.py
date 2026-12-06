@@ -69,7 +69,7 @@ def lbl(emoji, text):
 def hico(name, text, level=3):
     """A heading with a team-coloured icon in the beta; the old emoji heading elsewhere."""
     if beta_on():
-        acc = THEMES.get(st.session_state.get("role"), THEMES["admin"])["accent"] if "THEMES" in globals() else "currentColor"
+        acc = THEMES.get(tk(st.session_state.get("role")), THEMES["admin"])["accent"] if "THEMES" in globals() else "currentColor"
         st.markdown(f'<h{level} style="margin:.6rem 0 .2rem">{ART.inline_icon(name, 20 if level < 4 else 17, acc)}{html_mod.escape(text)}</h{level}>', unsafe_allow_html=True)
     else:
         st.markdown("#" * level + f" {EMOJI_FOR.get(name, '')} {text}")
@@ -118,10 +118,8 @@ THEMES = {
     "Ferrari": dict(bg="#B00000", text="#FFFFFF", hero_bg="#FFD200", hero_text="#1A1A1A", card="#C41A1A", border="#E04040", accent="#FFD200"),
     "Snow": dict(bg="#000000", text="#F2F4F8", hero_bg="#87CEEB", hero_text="#0A0A0A", card="#0B0F12", border="#2A5A73", accent="#87CEEB"),
     "Carbon": dict(bg="#0A0A0A", text="#F2F4F8", hero_bg="#D00000", hero_text="#FFFFFF", card="#171717", border="#2E2E2E", accent="#D00000"),
-    "admin": dict(bg="#0E1117", text="#F2F4F8", hero_bg="linear-gradient(90deg,#E10600 0%,#7A0300 100%)", hero_text="#FFFFFF", card="#161B26", border="#2A3142", accent="#E10600"),
+    "admin": dict(bg="#101114", text="#F4F1E8", hero_bg="linear-gradient(90deg,#D4AF37 0%,#C0C0C0 100%)", hero_text="#14110A", card="#1A1B20", border="#8A8D93", accent="#D4AF37"),
 }
-if beta_on():  # the live admin theme is red on black, which reads as Carbon. In the beta, admin gets its own violet.
-    THEMES["admin"] = dict(bg="#140F2B", text="#F2F4F8", hero_bg="linear-gradient(90deg,#7C3AED 0%,#2E1F7A 100%)", hero_text="#FFFFFF", card="#1D1741", border="#3B2F7D", accent="#8B5CF6")
 SITE = "https://racing.mdesigns.dk/leaderboard"
 
 
@@ -132,13 +130,32 @@ def _on(hex_color):
     return "#14161c" if (0.299 * r + 0.587 * g + 0.114 * b) > 150 else "#ffffff"
 
 
+def palette_options():
+    """Colour palettes this login may pick: an admin any team's or the gold and silver admin one, a personal login with drivers on several teams those teams."""
+    if st.session_state.get("_real"):
+        return []
+    role = st.session_state.get("role")
+    if role == "admin":
+        return ["admin"] + TEAMS
+    t = [x for x in st.session_state.get("teams_ok") or [] if x in TEAMS]
+    return t if len(t) > 1 else []
+
+
+def tk(role):
+    """The theme key to draw with: the palette the person picked if it is allowed, else the role's own. Only applies to the logged-in role."""
+    p = st.session_state.get("palette")
+    if role == st.session_state.get("role") and p in palette_options():
+        return p
+    return role
+
+
 def css(role):
     return _css(role, beta_on())
 
 
 @functools.lru_cache(maxsize=16)
 def _css(role, _beta):
-    t = THEMES.get(role, THEMES["admin"])
+    t = THEMES.get(tk(role), THEMES["admin"])
     on = _on(t["accent"])
     art_css = ""
     if beta_on():  # racing art behind the header, plus a faint, oversized copy of the team logo
@@ -375,7 +392,7 @@ def _find(key, prefer):
 def fallback_logo(role):
     import base64
 
-    t = THEMES.get(role, THEMES["admin"])
+    t = THEMES.get(tk(role), THEMES["admin"])
     fill = t["accent"]
     txt = "PL" if role == "admin" else role[:2].upper()
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="30" fill="{fill}" stroke="#fff" stroke-width="3"/>'
@@ -384,6 +401,7 @@ def fallback_logo(role):
 
 
 def team_logo(role):
+    role = tk(role)
     if role == "admin":
         return fallback_logo(role)
     return local_asset("logos", role) or _find(role, "logo") or fallback_logo(role)
@@ -495,7 +513,7 @@ def _apply_links(links, stamp=True):
     acc = _access_for(links)
     if not acc["role"]:
         return "Your claim is waiting for admin approval."
-    st.session_state.update({"role": acc["role"], "user": links[0]["Username"], "own": acc["own"]})
+    st.session_state.update({"role": acc["role"], "user": links[0]["Username"], "own": acc["own"], "teams_ok": acc["teams"]})
     if stamp:
         try:
             ws = accounts_ws()
@@ -515,11 +533,12 @@ def revalidate_session():
         links = AC.user_links(accounts_rows(), user)
     except Exception:
         return
-    acc = _access_for(links) if links else {"role": None, "own": {}}
+    acc = _access_for(links) if links else {"role": None, "own": {}, "teams": []}
     if not acc["role"]:
         forget()
         st.session_state["_revoked"] = True
         st.rerun()
+    st.session_state["teams_ok"] = acc["teams"]
     if acc["role"] != st.session_state.get("role") or acc["own"] != st.session_state.get("own"):
         st.session_state.update({"role": acc["role"], "own": acc["own"]})
         st.rerun()
@@ -738,7 +757,7 @@ def claim_flow(p, user=None):
                 try:
                     ws = accounts_ws(create=True)
                     cred = AC.hash_password(pw) if not user else AC.user_links(accounts_rows(), user)[0]["Credential"]
-                    ws.append_row([user or username.strip(), cred, S["driver"], S["team"], S["handle"], status, f"{dt.date.today()}", "", "", S.get("discord", S["driver"])], value_input_option="RAW")
+                    ws.append_row([user or username.strip(), cred, S["driver"], S["team"], S["handle"], status, f"{dt.date.today()}", "", "driver", S.get("discord", S["driver"])], value_input_option="RAW")
                     accounts_rows.clear()
                     if S.get("discord_id") and dcfg("bot_token") and dcfg("guild_id"):  # give the Driver and team roles in Discord
                         PD.grant_roles(dcfg("bot_token"), dcfg("guild_id"), S["discord_id"], ["Driver", S["team"]])
@@ -2360,17 +2379,17 @@ def access_check(rows):
         ro = {}
     rep = AC.audit(rows, TEAMS, ro)
     admins = [x["Username"] for x in rep if x["Access"] == "admin"]
-    with st.expander(lbl("🛡️", "Access check") + f" · {len(admins)} admin account(s)" + (f" · {sum(1 for x in rep if x['Flags'])} to look at" if any(x["Flags"] for x in rep) else ""), expanded=any(x["Flags"] for x in rep)):
+    with st.expander(lbl("🛡️", "Access check") + f" · {len(admins)} admin account(s)" + (f" · {sum(1 for x in rep if x['Flags'])} to look at" if any(x["Flags"] for x in rep) else ""), expanded=True):
         st.caption("This is what each login gets when the person signs in. Admin only comes from an Active row whose Role column says admin (only people who can edit the sheet can set that). "
                    "Everyone else gets the team their driver is on in the roster. Open sessions re-check this about every 20 seconds.")
         st.markdown("**Admin accounts:** " + (", ".join(admins) if admins else "none personal (the shared admin login still works)"))
         st.dataframe(pd.DataFrame(rep), hide_index=True, width="stretch")
         todo = AC.fixes(rows, TEAMS, ro)
         if todo:
-            st.markdown("**Safe fixes available**")
+            st.markdown("**Auto fill: Role is set to driver where blank (admin is never filled in), and Team follows the roster**")
             for t in todo:
                 st.caption("• " + t[3])
-            if st.button(f"Apply {len(todo)} fix(es)", key="acc_fix"):
+            if st.button(f"Fill roles and fix teams ({len(todo)})", key="acc_fix"):
                 try:
                     accounts_ws().batch_update([{"range": f"{c}{r}", "values": [[v]]} for r, c, v, _ in todo], value_input_option="RAW")
                     accounts_rows.clear()
@@ -2679,7 +2698,7 @@ PLAIN_TO_ICON = {"My profile": "Profile", "Account settings": "Account", "Change
 
 def nav_icons(key, names):
     """Draw the icon set in front of a radio's items (matched by the widget key). Collected and written once per run by nav_menu."""
-    acc = THEMES.get(st.session_state.get("role"), THEMES["admin"])["accent"]
+    acc = THEMES.get(tk(st.session_state.get("role")), THEMES["admin"])["accent"]
     st.session_state.setdefault("_ico_rules", []).append(ART.icon_css(f'.st-key-{key}', names, color=acc))
 
 
@@ -3207,7 +3226,7 @@ def rounds_banner(role):
     now = int(time.time() * 1000)
     hm = _daily_time()
     sched, why = _rounds_feed(linked)
-    components.html(PR.banner_html(sched, PR.next_daily_ms(now, hm) if hm else None, now, THEMES.get(role, THEMES["admin"])["accent"], why), height=118)
+    components.html(PR.banner_html(sched, PR.next_daily_ms(now, hm) if hm else None, now, THEMES.get(tk(role), THEMES["admin"])["accent"], why), height=118)
 
 
 def wallet_card():
@@ -3720,7 +3739,7 @@ def tab_trends(d, section=None):
 
 def empty_state(kind, text):
     role = st.session_state.get("role") or "admin"
-    acc = THEMES.get(role, THEMES["admin"])["accent"]
+    acc = THEMES.get(tk(role), THEMES["admin"])["accent"]
     if not beta_on():
         st.info(text)
         return
@@ -4043,9 +4062,9 @@ def tab_combos(d, role, mine_drivers):
     if not combos:
         st.info("No car combos found in the sheet yet.")
     else:
-        t = THEMES.get(role, THEMES["admin"])
+        t = THEMES.get(tk(role), THEMES["admin"])
         car_all = [{"n": p, "c": L.PART_CAT.get(p, "P"), "top": 20 if L.part_group(p) == "Main" else 10} for p in car] if beta_on() else None
-        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all, team=role if role in THEMES else "admin"), height=(370 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
+        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all, team=tk(role) if tk(role) in THEMES else "admin"), height=(370 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
         st.caption("Pin ring = the area a part improves. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
                    "Which category a combo improves comes from the Settings tab.")
     comp = {r["Driver"]: float(r["Composite"]) for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}
@@ -4410,6 +4429,12 @@ def _main(pov=None):
             st.markdown(_wc, unsafe_allow_html=True)
         if beta_on() and (pov or st.session_state.get("role") == "admin"):
             st.selectbox(lbl("👁", "View as"), ["Admin"] + TEAMS, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
+        _po = palette_options()
+        if _po:
+            st.session_state.setdefault("palette", role)
+            if st.session_state["palette"] not in _po:
+                st.session_state["palette"] = role if role in _po else _po[0]
+            st.selectbox(lbl("🎨", "Colors"), _po, key="palette", format_func=lambda k: "Gold and silver (admin)" if k == "admin" else k, help="Pick the color palette you want the app drawn in. It does not change what you can open.")
         if menu_layout:
             main_pages = ["Home", "Build", "Knowledge", "Ranked", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
             admin_pages = ["Announce", "Synergy", "Accounts"] + (["Assistant"] if ai_on() else []) if admin else []

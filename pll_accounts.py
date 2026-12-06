@@ -91,11 +91,15 @@ def resolve_access(links, teams, roster=None):
 
     ok = [x for x in active if team_of(x)]
     if not ok:
-        return {"role": None, "own": {}, "why": "no active claim"}
+        return {"role": None, "own": {}, "teams": [], "why": "no active claim"}
     own = {x["Driver"]: x["Handle"] for x in ok}
+    teams_ok = []
+    for x in ok:
+        if team_of(x) not in teams_ok:
+            teams_ok.append(team_of(x))
     if any(str(x.get("Role", "")).strip().lower() == "admin" for x in active):
-        return {"role": "admin", "own": own, "why": "Role column says admin"}
-    return {"role": team_of(ok[0]), "own": own, "why": "team of " + ok[0]["Driver"]}
+        return {"role": "admin", "own": own, "teams": teams_ok, "why": "Role column says admin"}
+    return {"role": team_of(ok[0]), "own": own, "teams": teams_ok, "why": "team of " + ok[0]["Driver"]}
 
 
 def audit(rows, teams, roster=None):
@@ -112,7 +116,7 @@ def audit(rows, teams, roster=None):
         flags = []
         for x in links:
             role = x["Role"].strip()
-            if role and role.lower() != "admin":
+            if role and role.lower() not in ("admin", "driver"):
                 flags.append(f"Role '{role}' is not admin, ignored (row {x['_row']})")
             elif role and x["Status"].strip().lower() != "active":
                 flags.append(f"Role admin on a {x['Status'] or 'blank'} row, ignored (row {x['_row']})")
@@ -128,7 +132,7 @@ def audit(rows, teams, roster=None):
 
 def fixes(rows, teams, roster):
     """Safe clean-ups for the Accounts tab: [(1-based row, column letter, new value, reason)].
-    Team follows the roster; a Role other than admin is blanked; 'Admin' is written as 'admin'. Never makes anyone an admin."""
+    Team follows the roster; a blank or stray Role becomes driver; 'Admin' is written as 'admin'. Never makes anyone an admin."""
     out = []
     for i, r in enumerate(rows):
         if not (i and r and str(r[0]).strip()):
@@ -139,9 +143,11 @@ def fixes(rows, teams, roster):
         if rt and rt != x["Team"]:
             out.append((i + 1, "D", rt, f"{x['Username']}: team {x['Team'] or 'blank'} to {rt}"))
         role = x["Role"]
-        if role and role != "admin":
-            if role.lower() == "admin":
-                out.append((i + 1, "I", "admin", f"{x['Username']}: 'Admin' written as 'admin'"))
+        if not role:
+            out.append((i + 1, "I", "driver", f"{x['Username']} ({x['Driver']}): Role filled in as driver"))
+        elif role not in ("admin", "driver"):
+            if role.lower() in ("admin", "driver"):
+                out.append((i + 1, "I", role.lower(), f"{x['Username']}: '{role}' written as '{role.lower()}'"))
             else:
-                out.append((i + 1, "I", "", f"{x['Username']}: stray Role '{role}' cleared"))
+                out.append((i + 1, "I", "driver", f"{x['Username']}: stray Role '{role}' replaced with driver"))
     return out

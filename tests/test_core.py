@@ -130,5 +130,8 @@ def test_access_roles():
     rep = {x["Username"]: x for x in AC.audit(rows, T, ro)}
     assert rep["boss"]["Access"] == "admin" and "ignored" in rep["pend"]["Flags"] and "Moderator" in rep["odd"]["Flags"] and "roster says BMW" in rep["moved"]["Flags"]
     fx = {(r, c): v for r, c, v, _ in AC.fixes(rows, T, ro)}
-    assert fx[(3, "I")] == "admin" and fx[(5, "I")] == "" and fx[(6, "D")] == "BMW"
+    assert fx[(3, "I")] == "admin" and fx[(5, "I")] == "driver" and fx[(2, "I")] == "driver" and fx[(6, "D")] == "BMW"
+    assert AC.resolve_access(AC.user_links(rows, "ann"), T, {"Ann": {"team": "BMW"}})["teams"] == ["BMW"]
+    two = [AC._row(row("t", "Ann", "BMW", "Active")) | {"_row": 2}, AC._row(row("t", "Cy", "Snow", "Active")) | {"_row": 3}]
+    assert AC.resolve_access(two, T, ro)["teams"] == ["BMW", "Snow"]
     assert all(v != "admin" or r == 3 for (r, c), v in fx.items())          # fixes never make a new admin
