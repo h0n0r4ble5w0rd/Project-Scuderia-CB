@@ -6,7 +6,7 @@ CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = r
 BETA_PATCHES = [
     dict(v="1.0-alpha.17", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="More pages open to every team",
          added=[
-             "**Synergy and Trends for everyone:** every team login now has the Synergy page (its own pairs) and the Vej and Ladder trends. Before, they were admin only.",
+             "**Trends for everyone:** every team login now has the Vej and Ladder trends. Before, they were admin only.",
              "**Ladder, Vej and Tier in every driver profile.**",
          ],
          better=[

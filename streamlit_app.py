@@ -3495,7 +3495,7 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
         tab_knowledge(d, role, mine_drivers, section=sub)
     elif page == "Ranked":
         tab_ranked(d, section=sub)
-    elif page == "Synergy":
+    elif page == "Synergy" and admin:
         tab_synergy(d, admin, role)
     elif page == "Accounts" and admin:
         tab_accounts_admin(d)
@@ -4277,8 +4277,8 @@ def _main(pov=None):
         if beta_on() and (pov or st.session_state.get("role") == "admin"):
             st.selectbox(lbl("👁", "View as"), ["Admin"] + TEAMS, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
         if menu_layout:
-            main_pages = ["Home", "Build", "Knowledge", "Ranked", "Synergy", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
-            admin_pages = ["Announce", "Accounts"] + (["Assistant"] if ai_on() else []) if admin else []
+            main_pages = ["Home", "Build", "Knowledge", "Ranked", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
+            admin_pages = ["Announce", "Synergy", "Accounts"] + (["Assistant"] if ai_on() else []) if admin else []
             page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
             st.divider()
         else:
@@ -4329,9 +4329,9 @@ def _main(pov=None):
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
               "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
-    names += ["Teams", "Synergy", "Trends"]
+    names += ["Teams", "Trends"]
     if admin:
-        names += ["Accounts"] + (["Assistant"] if ai_on() else [])
+        names += ["Synergy", "Accounts"] + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
     names += ["Notes"]
@@ -4349,11 +4349,11 @@ def _main(pov=None):
         tab_standings(d, pairs, admin, role)
     with tabs["Teams"]:
         show_table(team_ranking(d["teams"]))
-    with tabs["Synergy"]:
-        tab_synergy(d, admin, role)
     with tabs["Trends"]:
         tab_trends(d)
     if admin:
+        with tabs["Synergy"]:
+            tab_synergy(d, admin, role)
         with tabs["Accounts"]:
             tab_accounts_admin(d)
         if ai_on():
