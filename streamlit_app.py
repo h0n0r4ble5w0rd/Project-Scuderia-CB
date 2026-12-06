@@ -1115,13 +1115,35 @@ def change_password_panel():
 
 
 def patch_notes_panel():
-    """Sidebar expander with short patch notes, newest first."""
-    from patch_notes import PATCHES, VERSION
-    with st.expander(f"📝 Patch notes · v{VERSION}"):
-        for ver, tag, date, items in PATCHES:
-            st.markdown(f'<div class="pn-ver"><b>v{ver}</b>' + (f'<span class="pn-tag">{tag}</span>' if tag else "")
-                        + f'<span class="pn-date">{date}</span></div>', unsafe_allow_html=True)
-            st.markdown("\n".join(f"- {i}" for i in items))
+    """Sidebar line pointing at the Patch notes tab."""
+    from patch_notes import VERSION
+    st.caption(f"📝 v{VERSION} · what's new is in the Patch notes tab")
+
+
+def patch_notes_page():
+    """The Patch notes tab: one card per patch, the same shape every time, grouped by series."""
+    from patch_notes import PATCHES, VERSION, SECTIONS, series_of
+    _render_patches(PATCHES, f"v{VERSION}", series_of)
+
+
+def _render_patches(patches, current, series_of):
+    from patch_notes import SECTIONS
+    st.subheader("Patch notes")
+    st.caption(f"You are on {current}. Newest first.")
+    groups = {}
+    for pt in patches:
+        groups.setdefault(pt.get("series") or series_of(pt["v"]), []).append(pt)
+    opts = list(groups) + ["All"]
+    pick = st.radio("Show", opts, horizontal=True, key="pn_series", label_visibility="collapsed")
+    for pt in (patches if pick == "All" else groups[pick]):
+        with st.container(border=True):
+            st.markdown(f'<div class="pn-ver"><b>v{pt["v"]}</b>' + (f'<span class="pn-tag">{pt["tag"]}</span>' if pt.get("tag") else "")
+                        + f'<span class="pn-date">{pt["date"]}</span></div>', unsafe_allow_html=True)
+            st.markdown(f'**{pt["title"]}**')
+            for key, label in SECTIONS:
+                items = pt.get(key) or []
+                if items:
+                    st.markdown(f"_{label}_\n" + "\n".join(f"- {i}" for i in items))
 
 
 def ribbon(d, role, admin, mine_drivers):
@@ -2512,13 +2534,14 @@ def main():
                 '<div class="flagbar"></div>', unsafe_allow_html=True)
     ribbon(d, role, admin, mine_drivers)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
-              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant"}
+              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
     drivers_assistant = ai_on() and str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
     if admin:
         names += ["Teams", "Synergy", "Accounts"] + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
+    names += ["Notes"]
     tabs = dict(zip(names, st.tabs([labels[n] for n in names])))
 
     with tabs["Profile"]:
@@ -2527,6 +2550,8 @@ def main():
         tab_knowledge(d, role, mine_drivers)
     with tabs["Ranked"]:
         tab_ranked(d)
+    with tabs["Notes"]:
+        patch_notes_page()
     with tabs["Standings"]:
         tab_standings(d, pairs, admin, role)
     if admin:
