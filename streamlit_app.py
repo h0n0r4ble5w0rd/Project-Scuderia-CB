@@ -2908,7 +2908,7 @@ def _rounds_feed(linked):
             cookies = link_load(link_owner())
         except Exception:
             cookies = None
-    return PR.fetch_ranked(cookies)
+    return PR.fetch_ranked(cookies)  # (schedule or None, reason)
 
 
 @st.cache_data(ttl=6 * 3600, show_spinner=False)
@@ -2924,7 +2924,8 @@ def rounds_banner(role):
     linked = bool(beta_on() and is_admin() and len(link_key()) >= 24)
     now = int(time.time() * 1000)
     hm = _daily_time()
-    components.html(PR.banner_html(_rounds_feed(linked), PR.next_daily_ms(now, hm) if hm else None, now, THEMES.get(role, THEMES["admin"])["accent"]), height=118)
+    sched, why = _rounds_feed(linked)
+    components.html(PR.banner_html(sched, PR.next_daily_ms(now, hm) if hm else None, now, THEMES.get(role, THEMES["admin"])["accent"], why), height=118)
 
 
 def wallet_chip():

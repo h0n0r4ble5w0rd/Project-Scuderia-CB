@@ -6,15 +6,20 @@ Where it comes from (the same sources the game's own pages use):
 - Daily race: the home page carries dailyTime ("HH:MM", UTC).
 Nothing from the game is trusted: text is length-capped and numbers are range-checked. Only the fixed PLL host is contacted.
 """
-import asyncio
+import base64
 import html
 import json
+import os
 import re
+import socket
+import ssl
 import time
+import urllib.parse
 import urllib.request
 
 BASE = "https://racing.mdesigns.dk"
 UA = "PLLAssistant/2.1 (round timers)"
+MAX_MSG = 2_000_000
 DAILY_RE = re.compile(r'dailyTime\\*"\s*:\s*\\*"(\d{1,2}):(\d{2})')
 
 
@@ -54,44 +59,121 @@ def _num(x):
         return 0
 
 
-async def _listen(url, cookie, wait):
-    from tornado.httpclient import HTTPRequest
-    from tornado.websocket import websocket_connect
+# ---- a small WebSocket client (RFC 6455) on the standard library, so nothing extra has to be installed
+def _recv_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("closed")
+        buf += chunk
+    return buf
 
-    headers = {"Origin": BASE, "User-Agent": UA}
-    if cookie:
-        headers["Cookie"] = cookie
-    conn = await websocket_connect(HTTPRequest(url, headers=headers, connect_timeout=wait, request_timeout=wait), connect_timeout=wait)
+
+def _send_frame(sock, opcode, payload=b""):
+    mask = os.urandom(4)
+    n = len(payload)
+    head = bytes([0x80 | opcode]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + n.to_bytes(2, "big") if n < 65536 else bytes([0x80 | 127]) + n.to_bytes(8, "big"))
+    sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+
+def _read_message(sock):
+    """The next whole text message as a string (pings answered, fragments joined), or None when the server closes."""
+    parts = []
+    while True:
+        b1, b2 = _recv_exact(sock, 2)
+        opcode, n = b1 & 0x0F, b2 & 0x7F
+        if n == 126:
+            n = int.from_bytes(_recv_exact(sock, 2), "big")
+        elif n == 127:
+            n = int.from_bytes(_recv_exact(sock, 8), "big")
+        if n > MAX_MSG:
+            raise ValueError("message too large")
+        data = _recv_exact(sock, n) if n else b""  # a server never masks its frames
+        if opcode == 8:
+            return None
+        if opcode == 9:
+            _send_frame(sock, 10, data)
+            continue
+        if opcode in (1, 0, 2):
+            parts.append(data)
+            if b1 & 0x80:
+                return b"".join(parts).decode("utf-8", "replace")
+
+
+def _listen(base, cookie, wait):
+    """Opens the socket, asks for the room list and returns the first ranked schedule that arrives. Raises with a short reason otherwise."""
+    u = urllib.parse.urlparse(base)
+    tls = u.scheme in ("https", "wss")
+    host, port = u.hostname, u.port or (443 if tls else 80)
+    sock = socket.create_connection((host, port), timeout=wait)
     try:
-        await conn.write_message(json.dumps({"type": "list"}))
+        if tls:
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+        sock.settimeout(wait)
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = (f"GET /rt HTTP/1.1\r\nHost: {u.netloc}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+               f"Sec-WebSocket-Version: 13\r\nOrigin: {base}\r\nUser-Agent: {UA}\r\n" + (f"Cookie: {cookie}\r\n" if cookie else "") + "\r\n")
+        sock.sendall(req.encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = sock.recv(4096)
+            if not chunk or len(head) > 16384:
+                raise ConnectionError("no handshake")
+            head += chunk
+        head, _, rest = head.partition(b"\r\n\r\n")
+        status = head.split(b"\r\n", 1)[0].decode("latin-1")
+        if " 101 " not in status + " ":
+            raise ConnectionError("the game refused the socket: " + status[:40])
+        if rest:  # frames that arrived with the handshake
+            sock = _Prefixed(sock, rest)
+        _send_frame(sock, 1, json.dumps({"type": "list"}).encode())
         end = time.time() + wait
         while time.time() < end:
-            raw = await asyncio.wait_for(conn.read_message(), timeout=max(0.5, end - time.time()))
+            raw = _read_message(sock)
             if raw is None:
-                return None
+                raise ConnectionError("closed before a schedule arrived")
             try:
                 got = parse_ranked(json.loads(raw))
             except Exception:
                 got = None
             if got:
                 return got
+        raise TimeoutError("no schedule in time")
     finally:
-        conn.close()
-    return None
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
+class _Prefixed:
+    """A socket that first hands back bytes already read."""
+
+    def __init__(self, sock, first):
+        self.sock, self.buf = sock, first
+
+    def recv(self, n):
+        if self.buf:
+            out, self.buf = self.buf[:n], self.buf[n:]
+            return out
+        return self.sock.recv(n)
+
+    def __getattr__(self, name):
+        return getattr(self.sock, name)
 
 
 def fetch_ranked(cookies=None, wait=6, base=None):
-    """The current ranked schedule, or None. Tries without a sign-in first, then with the given session cookies."""
-    url = (base or BASE).replace("https://", "wss://").replace("http://", "ws://") + "/rt"
+    """(schedule or None, reason). Tries without a sign-in first (the game answers that), then with the given session cookies."""
+    base = base or BASE
     jar = "; ".join(f"{k}={v}" for k, v in (cookies or {}).items())
+    why = ""
     for cookie in ([""] + ([jar] if jar else [])):
         try:
-            got = asyncio.run(_listen(url, cookie, wait))
-        except Exception:
-            got = None
-        if got:
-            return got
-    return None
+            return _listen(base, cookie, wait), ""
+        except Exception as e:
+            why = f"{type(e).__name__}: {str(e)[:80]}"
+    return None, why
 
 
 def fetch_daily_time(base=None, timeout=8):
@@ -129,7 +211,7 @@ def schedule(r, now_ms):
     return rounds
 
 
-def banner_html(r, daily_ms, now_ms, accent="#E10600"):
+def banner_html(r, daily_ms, now_ms, accent="#E10600", why=""):
     """The banner as one self-contained HTML block. A small script ticks every timer each second from the timestamps in it."""
     esc = lambda s: html.escape(str(s))
     cells = []
@@ -150,7 +232,7 @@ def banner_html(r, daily_ms, now_ms, accent="#E10600"):
             sub.append("pit stops")
         cells.append(f'<div class="c"><div class="k">{title}</div><div class="m">{esc(rd["mode"])}</div><div class="s">{" · ".join(sub)}</div>{when}</div>')
     if not cells:
-        cells.append('<div class="c"><div class="k">Ranked</div><div class="m">Schedule unavailable</div><div class="s">The game did not answer. Timers return on the next refresh.</div></div>')
+        cells.append('<div class="c"><div class="k">Ranked</div><div class="m">Schedule unavailable</div><div class="s">The game did not answer' + (f" ({esc(why)})" if why else "") + '. Timers return on the next refresh.</div></div>')
     daily = (f'<div class="c d"><div class="k">Daily race</div><div class="m">Daily round</div><div class="s">{time.strftime("%H:%M", time.gmtime(daily_ms / 1000))} UTC</div><span class="t" data-at="{daily_ms}" data-hms="1">--:--:--</span></div>'
              if daily_ms else '<div class="c d"><div class="k">Daily race</div><div class="m">Time unavailable</div></div>')
     css = ("body{margin:0;font-family:system-ui,sans-serif;color:#e8ecf4}.bar{display:flex;gap:10px;flex-wrap:wrap}"

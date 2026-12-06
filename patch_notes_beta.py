@@ -1,8 +1,13 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "2.1-beta.4"
+BETA_VERSION = "2.1-beta.5"
 
 BETA_PATCHES = [
+    dict(v="2.1-beta.5", tag="BETA", date="Dec 5", series="Beta", title="Dev levels and the round banner",
+         fixed=[
+             "**Levels above 10 sync correctly:** Engine, Handling, Aero and Reliability were adding the dev points spent on top of the level the game already shows (15 read as 17, 12 as 15). They now match the game.",
+             "**Round banner connects:** it uses its own socket client instead of an extra package. If the game can't be reached it now says why.",
+         ]),
     dict(v="2.1-beta.4", tag="BETA", date="Dec 5", series="Beta", title="Round timers banner",
          new=[
              "**Ranked round banner** under the header on every page: the map and type of the round in front of you with a live countdown, then the next two round types.",
