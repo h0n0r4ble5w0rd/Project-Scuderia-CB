@@ -17,6 +17,7 @@ import pll_logic as L
 import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
+import pll_throttle as PT
 import pll_trends as TR
 import pll_art as ART
 import pll_ranked as RK
@@ -377,6 +378,16 @@ def level_cfg(top):
     return {"Level": st.column_config.ProgressColumn("Level", min_value=0, max_value=top, format="%d")}
 
 
+def why(e, n=160):
+    """An error for the screen: full detail for admins, just the kind of error for everyone else (the detail can name sheets and accounts)."""
+    try:
+        if is_admin():
+            return f"{type(e).__name__}: {str(e)[:n]}"
+    except Exception:
+        pass
+    return "a Google Sheets or network problem; try again in a minute"
+
+
 def ai_on() -> bool:
     """AI features (assistant tab, card screenshot scan, auto builds) are paused. Set AI_FEATURES = "true" under [app] to bring them back."""
     try:
@@ -492,7 +503,7 @@ def remember(kind, ident, fp):
     tok = SS.make_token(_secret(), kind, ident, fp)
     st.session_state["_cookie_op"] = ("set", tok)
     try:  # for browsers that refuse the cookie: the page address carries the same signed token, so a reload or a bookmark signs you back in
-        st.query_params[LINK_PARAM] = tok
+        st.query_params[LINK_PARAM] = SS.make_token(_secret(), kind, ident, fp, max_age=SS.URL_MAX_AGE)
     except Exception:
         pass
 
@@ -558,7 +569,7 @@ def restore_session():
                     else:
                         note = f"{src} found but the account or password changed since"
     except Exception as e:
-        note = f"restore failed: {type(e).__name__}: {str(e)[:120]}"
+        note = f"restore failed: {why(e, 120)}"
     st.session_state["_restore_note"] = note
 
 
@@ -596,14 +607,16 @@ def claim_flow(p, user=None):
             h = handle.strip().lstrip("@")
             rows = accounts_rows()
             fails = st.session_state.get("fails", 0)
-            if fails >= 5:
-                st.error("Too many attempts. Reload the page in a few minutes.")
+            tkey = "team:" + str((ros.get(canon) or {}).get("team", "?"))
+            if fails >= 5 or THR().wait(tkey):
+                st.error(PT.wait_text(THR().wait(tkey) or 900))
             elif not canon:
                 st.error("No driver with that Discord name. Use it exactly as it appears in the league tables.")
             elif not SC.HANDLE_OK.match(h):
                 st.error("The handle can only use letters, numbers, dots, dashes and underscores.")
             elif not check_password(ros[canon]["team"], tpw):
                 st.session_state["fails"] = fails + 1
+                THR().fail(tkey)
                 st.error("That is not the team password for this driver's team.")
             elif AC.claimed_by(rows, driver=canon):
                 st.error("That driver is already claimed. Ask your team lead if it needs to be released.")
@@ -651,6 +664,12 @@ def claim_flow(p, user=None):
                     save_error(e)
 
 
+@st.cache_resource
+def THR():
+    """The one sign-in throttle for this server process, shared by every browser session."""
+    return PT.Throttle()
+
+
 def login():
     restore_session()
     apply_cookie_op()
@@ -674,11 +693,13 @@ def login():
             claim_flow("login")
     if go:
         fails = st.session_state.get("fails", 0)
-        if fails >= 5:
-            st.error("Too many attempts. Reload the page in a few minutes.")
+        ukey = user.strip().lower()
+        if fails >= 5 or THR().wait(ukey):
+            st.error(PT.wait_text(THR().wait(ukey) or 900))
         elif (role := next((r for r in TEAMS + ["admin"] if r.lower() == user.strip().lower()), None)) and check_password(role, pw):
             st.session_state["role"] = role
             st.session_state["fails"] = 0
+            THR().ok(ukey)
             if keep:
                 remember("t", role, SS.fingerprint(st.secrets["passwords"].get(role)))
             st.rerun()
@@ -689,11 +710,14 @@ def login():
                 msg = "Could not check that login right now. Try again in a minute."
             if not msg:
                 st.session_state["fails"] = 0
+                THR().ok(ukey)
                 st.rerun()
             st.session_state["fails"] = fails + 1
+            THR().fail(ukey)
             st.error(msg)
         else:
             st.session_state["fails"] = fails + 1
+            THR().fail(ukey)
             st.error("Wrong username or password.")
     return False
 
@@ -2797,14 +2821,14 @@ def apply_sync(d, drv, g, inv, cards, eq_cards, left):
     try:
         out.append(f"{write_driver_page(d, drv, g, inv, cards, eq_cards, left)}'s page in PLLDrivers updated.")
     except Exception as e:
-        out.append(f"Driver page not written: {type(e).__name__}: {str(e)[:160]}")
+        out.append(f"Driver page not written: {why(e, 160)}")
     try:
         _, write = PSY.car_diff(car_levels(d, drv) or {}, g.get("parts", {}), car_parts(d))
         if write:
             write_car(drv, write)
         out.append(f"Car: {len(write)} part level(s) written." if write else "Car already matched the game.")
     except Exception as e:
-        out.append(f"Car not written: {type(e).__name__}: {str(e)[:160]}")
+        out.append(f"Car not written: {why(e, 160)}")
     try:
         gd = g.get("driver") or {}
         sst, slv = driver_stats(d, drv)
@@ -2813,7 +2837,7 @@ def apply_sync(d, drv, g, inv, cards, eq_cards, left):
             write_driver(drv, stats, lv)
         out.append("Driver stats and level written." if changed else "Driver stats already matched the game.")
     except Exception as e:
-        out.append(f"Driver stats not written: {type(e).__name__}: {str(e)[:160]}")
+        out.append(f"Driver stats not written: {why(e, 160)}")
     try:
         held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, drv)}
         entries, _ = PSY.stash_plan(held, cards)
@@ -2821,7 +2845,7 @@ def apply_sync(d, drv, g, inv, cards, eq_cards, left):
             save_stash(team_of(d, drv), drv, entries)
         out.append(f"Stash: {len(entries)} change(s) written." if entries else "Stash already matched the game.")
     except Exception as e:
-        out.append(f"Stash not written: {type(e).__name__}: {str(e)[:160]}")
+        out.append(f"Stash not written: {why(e, 160)}")
     try:
         sk = next((e for e in eq_cards if e["Type"] == "Skill"), None)
         sp = next((e for e in eq_cards if e["Type"] == "Sponsor"), None)
@@ -2838,7 +2862,7 @@ def apply_sync(d, drv, g, inv, cards, eq_cards, left):
         else:
             out.append("Nothing is equipped in the game, so no loadout was logged.")
     except Exception as e:
-        out.append(f"Loadout not written: {type(e).__name__}: {str(e)[:160]}")
+        out.append(f"Loadout not written: {why(e, 160)}")
     load.clear()
     return out
 
@@ -2871,7 +2895,7 @@ def _pll_results(g, inv, d, rounds=None):
             st.session_state["plk_page"] = apply_sync(d, drv, g, inv, cards, eq_cards, left)
             st.rerun()
         except Exception as e:
-            st.error(f"The driver page was not written: {type(e).__name__}: {str(e)[:300]}")
+            st.error(f"The driver page was not written: {why(e, 300)}")
     if left:
         st.warning("Not on the Skills or Sponsors tab, so not copied: " + ", ".join(left))
     t_car, t_drv, t_cards, t_res = st.tabs(["Car", "Driver", "Cards", "Results"])
@@ -2932,7 +2956,7 @@ def _pll_results(g, inv, d, rounds=None):
                             save_stash(team_of(d, drv), drv, entries)
                             st.success(f"Stash updated ({len(entries)} row(s)).")
                         except Exception as e:
-                            st.error(f"The stash update failed: {type(e).__name__}: {str(e)[:300]}")
+                            st.error(f"The stash update failed: {why(e, 300)}")
                 else:
                     st.success("The stash already matches the game.")
             eq = eq_cards
@@ -3082,7 +3106,7 @@ def _link_one(d, owner):
                         inv_log(owner, g, inv)
                         link_mark(owner, "connected")
                     except Exception as e:
-                        notes.append(f"Sync log not written: {type(e).__name__}: {str(e)[:160]}")
+                        notes.append(f"Sync log not written: {why(e, 160)}")
                     _wallets_from_sheet.clear()
                     if d:
                         dv, cds, lft, eqc = sync_context(d, g, inv)
@@ -4032,6 +4056,8 @@ def _main(pov=None):
     st.markdown(f'<div class="hero"><img src="{team_logo(role)}" alt=""><div><div class="htag">Pit Lane Legends</div><h1>PLL Assistant</h1>'
                 f'<p>{"All teams, all drivers" if admin else role + " team hub"}</p><div class="hchips">{chips}</div></div></div>'
                 '<div class="flagbar"></div>', unsafe_allow_html=True)
+    if admin and not str(st.secrets.get("app", {}).get("SESSION_SECRET", "") or ""):
+        st.warning("Admin note: SESSION_SECRET is not set under [app] in Secrets. Sign-in tokens are being signed with a key derived from the password hashes. Set it to a long random text.")
     if pov:
         st.warning(f"👁 You are looking at the app as the {pov} team login. Anything you save is saved for real.")
     if beta_on():

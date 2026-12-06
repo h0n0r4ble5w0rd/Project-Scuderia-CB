@@ -1,8 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "2.1-beta.12"
+BETA_VERSION = "2.1-beta.13"
 
 BETA_PATCHES = [
+    dict(v="2.1-beta.13", tag="BETA", date="Dec 6", series="Beta", title="Sign-in hardening",
+         fixed=[
+             "**Wrong-password lockout that a reload cannot reset:** after 6 wrong tries for a username in 15 minutes (or 80 across the whole app in 10), sign-in and profile claiming wait. The count now lives on the server, not in your browser tab.",
+             "**Sign-in addresses expire sooner:** the signed token that can ride in the page address now lasts 3 days instead of 30 (the cookie still lasts 30).",
+             "**Error messages:** players see a short, generic message when a Google write fails; admins still see the full detail.",
+             "**Admin warning** appears if SESSION_SECRET is not set in Secrets.",
+         ]),
     dict(v="2.1-beta.12", tag="BETA", date="Dec 6", series="Beta", title="Team-coloured car",
          added=[
              "**The Combos car takes your team's colours:** green for Edge, blue for BMW, red for Ferrari, ice blue for Snow, black and red for Carbon, violet for admin. The drawing also got a gloss highlight, side stripes and a rear light.",
