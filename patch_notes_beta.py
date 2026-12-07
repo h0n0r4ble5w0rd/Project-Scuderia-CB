@@ -1,9 +1,13 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.24"
+BETA_VERSION = "1.0-alpha.25"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.25", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Fix: two connected game accounts",
+         fixed=[
+             "**Account page error with two connected game accounts:** syncing a second game account crashed the page. Each connected account now has its own controls.",
+         ]),
     dict(v="1.0-alpha.24", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Fix: connect your game account",
          fixed=[
              "**Connect my PLL accounts is back for everyone:** it only showed for admins, so players could not link their game account. It now shows on every personal login's Account page, with Sync now, coins and ladder, and your car, stash and loadout copied to your own driver page.",

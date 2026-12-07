@@ -3275,7 +3275,7 @@ def apply_sync(d, drv, g, inv, cards, eq_cards, left):
     return out
 
 
-def _pll_results(g, inv, d, rounds=None):
+def _pll_results(g, inv, d, rounds=None, sx=""):
     """What the last sync found, with buttons that copy it onto the sheet. Nothing is written until a button is pressed."""
     car, lad, ss = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}
     m = st.columns(4)
@@ -3288,21 +3288,21 @@ def _pll_results(g, inv, d, rounds=None):
         names = [n for n in names if n in (st.session_state.get("own") or {})]
     pick = None
     if names:
-        ch = st.selectbox("Write to driver", ["Match by handle"] + names, key="plk_target", help="Normally the driver whose handle matches this game account (Settings tab, or the Accounts tab).")
+        ch = st.selectbox("Write to driver", ["Match by handle"] + names, key="plk_target"+sx, help="Normally the driver whose handle matches this game account (Settings tab, or the Accounts tab).")
         pick = None if ch == "Match by handle" else ch
     drv, cards, left, eq_cards = sync_context(d, g, inv, pick) if d else (None, (inv or {}).get("cards", []), [], (inv or {}).get("equipped", []))
     if not drv:
         st.info(f"No driver matches the handle {g.get('handle') or '(unknown)'}. Pick one above, or save the handle under Build, Race data.")
     else:
         st.caption(f"Writing to driver **{drv}**" + (" (picked by hand)." if pick else f" (handle {g.get('handle')})."))
-    for line in st.session_state.get("plk_page") or []:
+    for line in st.session_state.get("plk_page"+sx) or []:
         if "not written" in line:
             st.error(line)
         else:
             st.caption("📄 " + line)
-    if drv and d and st.button(f"Copy this to {drv}'s page, stash and loadout", key="plk_page_btn"):
+    if drv and d and st.button(f"Copy this to {drv}'s page, stash and loadout", key="plk_page_btn"+sx):
         try:
-            st.session_state["plk_page"] = apply_sync(d, drv, g, inv, cards, eq_cards, left)
+            st.session_state["plk_page"+sx] = apply_sync(d, drv, g, inv, cards, eq_cards, left)
             st.rerun()
         except Exception as e:
             st.error(f"The driver page was not written: {why(e, 300)}")
@@ -3314,7 +3314,7 @@ def _pll_results(g, inv, d, rounds=None):
         if drv:
             rows, write = PSY.car_diff(car_levels(d, drv) or {}, g.get("parts", {}), car_parts(d))
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-            if write and st.button(f"Update {len(write)} part level(s) for {drv}", key="plk_ap_car"):
+            if write and st.button(f"Update {len(write)} part level(s) for {drv}", key="plk_ap_car"+sx):
                 try:
                     write_car(drv, write)
                     st.success("Car tab updated.")
@@ -3343,7 +3343,7 @@ def _pll_results(g, inv, d, rounds=None):
             sst, slv = driver_stats(d, drv)
             rows, stats, lv, changed = PSY.driver_diff(sst, slv, gd)
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-            if changed and st.button(f"Update {drv}'s stats and level", key="plk_ap_drv"):
+            if changed and st.button(f"Update {drv}'s stats and level", key="plk_ap_drv"+sx):
                 try:
                     write_driver(drv, stats, lv)
                     st.success("Driver tab updated.")
@@ -3361,7 +3361,7 @@ def _pll_results(g, inv, d, rounds=None):
                 entries, rows = PSY.stash_plan(held, cards)
                 if rows:
                     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-                    if st.button(f"Update {drv}'s stash ({len(entries)} change(s))", key="plk_ap_cards"):
+                    if st.button(f"Update {drv}'s stash ({len(entries)} change(s))", key="plk_ap_cards"+sx):
                         try:
                             save_stash(team_of(d, drv), drv, entries)
                             st.success(f"Stash updated ({len(entries)} row(s)).")
@@ -3385,7 +3385,7 @@ def _pll_results(g, inv, d, rounds=None):
                         ((sk or {}).get("Name", ""), (sk or {}).get("Rarity", ""), (sp or {}).get("Name", ""), (sp or {}).get("Rarity", ""))
                     if same:
                         st.success("Your latest logged loadout already matches.")
-                    elif st.button("Log this as my loadout", key="plk_ap_lo"):
+                    elif st.button("Log this as my loadout", key="plk_ap_lo"+sx):
                         try:
                             need_edit(drv)
                             append_row("PLLSTATS_ID", "Loadout Log", [str(dt.date.today()), team_of(d, drv), drv, "Game", (sk or {}).get("Name", ""), (sk or {}).get("Rarity", ""),
@@ -3406,7 +3406,7 @@ def _pll_results(g, inv, d, rounds=None):
         st.markdown("**Daily and Vej**")
         races = g.get("races", [])
         st.dataframe(pd.DataFrame([{"Race": r["race"], "Date": str(r["date"]), "Finish": r["finish"]} for r in races]), hide_index=True, width="stretch")
-        if drv and st.button("Fill Daily, Vej and Ladder from this", key="plk_ap_res"):
+        if drv and st.button("Fill Daily, Vej and Ladder from this", key="plk_ap_res"+sx):
             try:
                 res = scan_profiles(d, [drv], write=True, profs={drv: PLG.to_profile(g, rounds)})
                 st.success(f"{res[0]['Filled']} cell(s) written. " + (" ".join(res[0]["Notes"][:3]) if res[0]["Notes"] else ""))
@@ -3571,7 +3571,7 @@ def _link_one(d, owner):
                     st.warning("The game answered, but the garage page did not look the way I expect. It may have changed.")
                 else:
                     st.session_state["plk_last"+sx] = {"g": res["g"], "inv": res["inv"], "owner": owner, "rounds": res["rounds"]}
-                    st.session_state["plk_page"] = res["notes"]
+                    st.session_state["plk_page"+sx] = res["notes"]
                     st.rerun()  # redraws the page so the chip at the top shows the new coins
             if c2.button("Disconnect and delete", key="plk_off"+sx):
                 link_delete(owner)
@@ -3579,7 +3579,7 @@ def _link_one(d, owner):
                 st.rerun()
             last = st.session_state.get("plk_last"+sx)
             if last and last.get("owner") == owner:
-                _pll_results(last["g"], last["inv"], d, last.get("rounds"))
+                _pll_results(last["g"], last["inv"], d, last.get("rounds"), sx)
             return
         st.caption("The game emails you a 6-digit code. The app swaps it for a session and keeps that sealed. The email and the code are not stored. "
                    "Only connect an account that is yours.")
