@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      2.2
+// @version      2.3
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens; it never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -27,6 +27,7 @@
   if (!NativeWS || page.__pllRec || page.__pllAdvisoryInstalled) return;
   page.__pllAdvisoryInstalled = true;
   var rec = null, button = null, panel = null, latest = {}, lastMessage = 0, sending = false, done = false, lastSentId = "";
+  var warnCache = [], warnAt = 0, retries = 0;
   var syncStatus = "", appStatus = "App upload: not configured", appSending = false, guide = null, guideStatus = "";
   var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit"];
   var tyreNames = { 0: "Soft", 1: "Medium", 2: "Hard", 3: "Intermediate", 4: "Wet" };
@@ -42,7 +43,7 @@
     rec = { v: 1, app: "pll-recorder", recordedAt: new Date().toISOString(), url: location.href, hello: hello, snapshots: [], events: [], phases: [], finish: null, n: 0 };
     page.__pllRec = rec;
     latest = {};
-    done = false;
+    done = false; retries = 0; warnCache = []; warnAt = 0;
     lastMessage = Date.now();
     resetAppStatus();
     loadGuidance(hello);
@@ -116,7 +117,7 @@
           if (r && r.ok) { lastSentId = id; appStatus = (r.duplicate ? "App upload: already in the app" : "App upload saved (" + Math.round(bytes.length / 1024) + " KB)") + (r.shortId ? " as race " + r.shortId : "") + ". Open Telemetry in the app."; }
           else if (r && r.error) appStatus = "App upload rejected: " + r.error + (r.error === "bad key" ? " (check the key)" : "");
           else appStatus = "App upload failed (HTTP " + resp.status + "). Check the web app URL and access (Anyone).";
-        }, function (why) { appSending = false; appStatus = "App upload failed (" + why + ")."; }, 120000);
+        }, function (why) { appSending = false; appStatus = "App upload failed (" + why + ")."; if (!force && retries++ < 2) setTimeout(function () { if (rec === race) sendToApp(race, true); }, 30000); }, 120000);
       }).catch(function () { appSending = false; appStatus = "App compression failed."; });
     }
     if (!force) { upload(); return; }
@@ -203,7 +204,7 @@
   function save() {
     if (!rec) return;
     var name = "pll-race-" + rec.recordedAt.replace(/[:.]/g, "-") + ".json";
-    var data = JSON.stringify(rec);
+    var data = compact(rec);
     function download(blob, filename) {
       var a = document.createElement("a");
       a.href = URL.createObjectURL(blob); a.download = filename;
@@ -273,11 +274,12 @@
     if (pitWall) warnings.push("Game pit wall: " + pitWall[1] + ". Check conditions before acting.");
     return warnings;
   }
-  function statusLines() { return (syncStatus ? syncStatus + "\n" : "") + appStatus; }
   function updatePanel() {
     if (!mount()) return;
     // Inspect page warnings before rebuilding the panel; no race text is treated as HTML.
-    var warnings = rec && !done ? gameWarnings() : [];
+    if (document.hidden) return;   // nothing to draw in a background tab
+    if (rec && !done && Date.now() - warnAt > 3000) { warnCache = gameWarnings(); warnAt = Date.now(); }
+    var warnings = rec && !done ? warnCache.slice() : [];
     panel.replaceChildren();
     function element(parent, tag, text, style) {
       var e = document.createElement(tag); e.textContent = text == null ? "" : String(text);
