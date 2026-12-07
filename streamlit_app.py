@@ -47,6 +47,7 @@ import pll_build as PB
 import pll_uploads as UP
 import pll_merge as PM
 import pll_social as SOC
+import pll_identity as PID
 import pll_claim as PCL
 import pll_trends as TR
 import pll_art as ART
@@ -3163,7 +3164,7 @@ def _open_profile(sub="Overview"):
 
 # ---------------------------------------------------------------- direct link to the game account (beta, admins)
 LINK_HEADER = ["Owner", "Sealed session", "Linked", "Last sync", "Status"]
-INV_HEADER = ["Time", "Owner", "Coins", "Pit Bucks", "Level", "Ladder rank", "League tier", "Season rank", "Ballast %", "Engine", "Handling", "Aero", "Reliability", "Nitro", "Cards"]
+INV_HEADER = ["Time", "Owner", "Coins", "Pit Bucks", "Level", "Ladder rank", "League tier", "Season rank", "Ballast %", "Engine", "Handling", "Aero", "Reliability", "Nitro", "Cards", "Game handle", "Game team", "Tracked as"]
 CARD_HEADER = ["Owner", "Type", "Name", "Rarity", "Copies", "Uses left", "Uses total", "Equipped", "Updated"]
 
 
@@ -3262,13 +3263,14 @@ def _tab(name, header, rows=2000):
     return ws
 
 
-def inv_log(owner, g, inv):
+def inv_log(owner, g, inv, ident=None, tracked=""):
     """One row per sync on the PLL Inventory tab, and the latest card list per owner on the PLL Cards tab."""
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
     car, lad, ss, bal = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}, g.get("ballast") or {}
     _tab("PLL Inventory", INV_HEADER).append_row([now, owner, g.get("coins"), g.get("pit_bucks"), (g.get("driver") or {}).get("level"), lad.get("rank"), lad.get("tier"), ss.get("rank"),
                                                   bal.get("pct"), car.get("engine"), car.get("handling"), car.get("aero"), car.get("reliability"), car.get("nitro"),
-                                                  sum(c["Copies"] for c in (inv or {}).get("cards", []))], value_input_option="RAW")
+                                                  sum(c["Copies"] for c in (inv or {}).get("cards", [])),
+                                                  (ident or {}).get("handle", ""), (f"{ident['team']} [{ident['tag']}]" if (ident or {}).get("team") and ident.get("tag") else (ident or {}).get("team", "")), tracked], value_input_option="RAW")
     if inv:
         ws = _tab("PLL Cards", CARD_HEADER, rows=3000)
         keep = [r for r in ws.get_values("A2:I3000") if r and r[0] != owner]
@@ -3310,7 +3312,7 @@ def sync_context(d, g, inv, pick=None):
     return drv, cards, left, PSY.map_equipped((inv or {}).get("equipped"), sk, sp)
 
 
-def write_driver_page(d, drv, g, inv, cards, equipped, left):
+def write_driver_page(d, drv, g, inv, cards, equipped, left, team=None, handle=None):
     """Rewrites this driver's tab in the PLLDrivers sheet and adds one line to its history. Needs the sheet shared with the app's service account."""
     import gspread
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -3320,8 +3322,8 @@ def write_driver_page(d, drv, g, inv, cards, equipped, left):
         ws = sh.worksheet(name)
     except gspread.exceptions.WorksheetNotFound:
         ws = sh.add_worksheet(name, rows=700, cols=14)
-    team = team_of(d, drv) if d else ""
-    handle = (d["handles"].get(drv, {}).get("handle") if d else "") or g.get("handle", "")
+    team = team if team is not None else (team_of(d, drv) if d else "")
+    handle = handle or (d["handles"].get(drv, {}).get("handle") if d else "") or g.get("handle", "")
     rows, heads = DP.build_snapshot(drv, team, handle, g, inv, cards, equipped, left, now)
     old = _with_retry(lambda: ws.get_values(f"{DP.HIST_COL}1:M{DP.HIST_MAX + 5}"))
     hist = DP.merge_history(old, DP.history_row(g, inv, now))
@@ -3617,9 +3619,36 @@ def wallet_card():
             '<small style="opacity:.7">Coins &nbsp;·&nbsp; Pit Bucks</small>' + rows + '</div>')
 
 
-def link_sync(d, owner, saved):
+def team_text(ident):
+    """The game's own words for a player's team ('Name [TAG]'), or 'No team'. Only text; no team is ever created from it."""
+    ident = ident or {}
+    if ident.get("team"):
+        return f"{ident['team']} [{ident['tag']}]" if ident.get("tag") else ident["team"]
+    return "No team" if ident.get("handle") else ""
+
+
+def track_player(d, g, inv, cards, equipped, left):
+    """A player who is not one of the roster drivers: read their name and team from the game and start tracking their stats.
+    Their page in PLLDrivers (car, driver stats, cards, wallet, a line of history) is written under their game handle, with their game team as plain text.
+    Nothing is created for the team, and the stats sheet's own driver, car, stash and loadout tabs are left alone. -> (tracked name or "", notes)."""
+    ident = g.get("identity") or {}
+    handle = ident.get("handle") or g.get("handle") or ""
+    if not PID.HANDLE.match(handle):
+        return "", ["The game did not show this player's name, so nothing was written. Try again after opening the garage in the game."]
+    page = PID.tracked_page(handle, set(d["drivers"]["Driver"]) if d else set())
+    try:
+        write_driver_page(d, page, g, inv, cards, equipped, left, team=team_text(ident), handle=handle)
+    except Exception as e:
+        return page, [f"Player page not written: {why(e, 160)}"]
+    where = f"{team_text(ident)}" + (f", {ident['role']}" if ident.get("role") else "")
+    return page, [f"@{handle} ({where}) is now tracked. Their page '{page}' in PLLDrivers was written; no team was created."]
+
+
+def link_sync(d, owner, saved, only_unmatched=False):
     """Sync one connected game account: read the game, log it, and copy it onto the sheets. One place for the Sync now button and Sync all.
-    -> {"state": "ok" | "expired" | "layout", "g", "inv", "rounds", "notes", "driver"}"""
+    A player who is not a roster driver is read (name and game team) and tracked on their own page, see track_player.
+    only_unmatched=True re-checks an earlier sync: roster drivers are left alone and only players that were not tracked yet are written.
+    -> {"state": "ok" | "matched" | "expired" | "layout", "g", "inv", "rounds", "notes", "driver", "ident", "outside"}"""
     code, hud = PLK.get_hud(saved)
     if code == 401:
         link_mark(owner, "expired")
@@ -3627,45 +3656,61 @@ def link_sync(d, owner, saved):
     g, inv = PLK.get_garage(saved), PLK.get_inventory(saved)
     if not g:
         return {"state": "layout", "notes": [], "driver": None}
+    dv, cds, lft, eqc = sync_context(d, g, inv) if d else (None, (inv or {}).get("cards", []), [], (inv or {}).get("equipped", []))
+    ident = g.get("identity") or {}
+    if only_unmatched and dv:   # re-checking an earlier sync: a player already on the roster is left exactly as it was
+        return {"state": "matched", "g": g, "inv": inv, "rounds": [], "notes": [], "driver": dv, "ident": ident}
+    st.session_state["plk_wallets"] = {**(st.session_state.get("plk_wallets") or {}), owner: (g["coins"], g["pit_bucks"], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))}
     rounds = []
     try:
         rounds = PLK.get_league_rounds(saved, (g.get("ladder") or {}).get("href", ""))
     except Exception:
         pass
-    st.session_state["plk_wallets"] = {**(st.session_state.get("plk_wallets") or {}), owner: (g["coins"], g["pit_bucks"], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"))}
-    notes, dv = [], None
+    notes, tracked = [], dv
+    roster_hit = PSY.driver_for_handle({k: v for k, v in d["handles"].items() if (v or {}).get("handle")}, ident.get("handle") or g.get("handle")) if d else None
+    if d and not dv and roster_hit:   # a roster driver this login has not claimed: never written to from here
+        notes.append("This game account matches a roster driver that is not claimed by your login, so nothing was copied to the sheets.")
+    elif d and not dv:   # not on our roster (another team, or not set up here): read who they are and begin tracking them
+        tracked, pn = track_player(d, g, inv, cds, eqc, lft)
+        notes += pn
     try:
-        inv_log(owner, g, inv)
+        inv_log(owner, g, inv, ident, tracked or "")
         link_mark(owner, "connected")
     except Exception as e:
         notes.append(f"Sync log not written: {why(e, 160)}")
     _wallets_from_sheet.clear()
-    if d:
-        dv, cds, lft, eqc = sync_context(d, g, inv)
-        notes += apply_sync(d, dv, g, inv, cds, eqc, lft) if dv else \
-            ["No driver matches this game account, so nothing was copied to the sheets. Pick one under Write to driver, or save the handle on Settings."]
-    return {"state": "ok", "g": g, "inv": inv, "rounds": rounds, "notes": notes, "driver": dv}
+    if d and dv:
+        notes += apply_sync(d, dv, g, inv, cds, eqc, lft)
+    return {"state": "ok", "g": g, "inv": inv, "rounds": rounds, "notes": notes, "driver": tracked, "ident": ident, "outside": bool(d and not dv and tracked)}
 
 
-def sync_all(d):
+def sync_all(d, owners=None, only_unmatched=False):
     """Sync every connected game account on the PLL Links tab, one after the other. A failure on one never stops the rest.
     Pauses between accounts so Google's write limit is not hit, and waits once and retries when it is. Results are kept in the session."""
     rows = _link_rows() or []
-    owners = [r[0] for i, r in enumerate(rows) if i and r and r[0] and len(r) > 4 and r[4] == "connected"]
+    if owners is None:
+        owners = [r[0] for i, r in enumerate(rows) if i and r and r[0] and len(r) > 4 and r[4] == "connected"]
     out = []
     bar = st.progress(0.0, text=f"Syncing {len(owners)} game account(s)")
     for n, owner in enumerate(owners):
         bar.progress(n / max(len(owners), 1), text=f"Syncing {owner} ({n + 1} of {len(owners)})")
-        row = {"Game account": owner, "Driver": "-", "Result": "", "Detail": ""}
+        row = {"Game account": owner, "Player": "-", "Game team": "-", "Driver": "-", "Result": "", "Detail": ""}
         for attempt in (1, 2):
             try:
                 saved = link_load(owner)
                 if not saved:
                     row.update(Result="Skipped", Detail="No saved session (connect it again).")
                     break
-                res = link_sync(d, owner, saved)
+                res = link_sync(d, owner, saved, only_unmatched=only_unmatched)
+                if res.get("ident"):
+                    row.update(Player="@" + res["ident"].get("handle", "?"), **{"Game team": team_text(res["ident"]) or "-"})
                 if res["state"] == "expired":
                     row.update(Result="Needs reconnecting", Detail="The game ended that session.")
+                elif res["state"] == "matched":
+                    row.update(Driver=res["driver"], Result="Already on the roster", Detail="Left as it was.")
+                elif res.get("outside"):
+                    bad = [x for x in res["notes"] if "not written" in x]
+                    row.update(Driver=res["driver"], Result="Now tracked" if not bad else "Partly", Detail=" | ".join(bad) if bad else "Player page written in PLLDrivers; no team created.")
                 elif res["state"] == "layout":
                     row.update(Result="Not read", Detail="The garage page did not look the way I expect.")
                 else:
@@ -3772,6 +3817,24 @@ def _link_one(d, owner):
                 st.rerun()
 
 
+def last_full_sync_owners(res=None):
+    """The game accounts of the last full sync: the results kept in this session when there are some, otherwise every connected account whose
+    last sync falls in the newest batch (within 90 minutes of the most recent one) on the PLL Links tab."""
+    if res:
+        return [r["Game account"] for r in res if r.get("Game account")]
+    rows = [r + [""] * (5 - len(r)) for i, r in enumerate(_link_rows() or []) if i and r and r[0] and len(r) > 4 and r[4] == "connected"]
+    stamps = []
+    for r in rows:
+        try:
+            stamps.append((dt.datetime.strptime(r[3], "%Y-%m-%d %H:%M"), r[0]))
+        except Exception:
+            pass
+    if not stamps:
+        return []
+    newest = max(t for t, _ in stamps)
+    return [o for t, o in sorted(stamps) if (newest - t).total_seconds() <= 90 * 60]
+
+
 def link_used(owner):
     """The slot ids this profile already has saved: its own name, then name#2, name#3 ..."""
     ws = link_ws()
@@ -3811,9 +3874,18 @@ def pll_link_panel(d=None):
             if st.button(f"Sync all connected accounts ({len(allc)})", key="plk_all", type="primary", help="Every connected game account on the PLL Links tab, one after the other. Each one updates its driver's page, stash, car and loadout."):
                 st.session_state["plk_all_res"] = sync_all(d)
                 st.rerun()
+        if allc:
+            if st.button("Track players outside our teams from the last full sync", key="plk_track_last",
+                         help="Re-reads the accounts of the last full sync. Players on the roster are left alone. Any other player's name and game team are read and their stats start being written to their own page in PLLDrivers. No team is created."):
+                owners = last_full_sync_owners(st.session_state.get("plk_all_res"))
+                if owners:
+                    st.session_state["plk_all_res"] = sync_all(d, owners=owners, only_unmatched=True)
+                    st.rerun()
+                else:
+                    st.info("No earlier full sync found.")
         if st.session_state.get("plk_all_res"):
             res = st.session_state["plk_all_res"]
-            okn = sum(1 for r in res if r["Result"] == "Synced")
+            okn = sum(1 for r in res if r["Result"] in ("Synced", "Now tracked", "Already on the roster"))
             (st.success if okn == len(res) else st.warning)(f"{okn} of {len(res)} synced.")
             st.dataframe(pd.DataFrame(res), hide_index=True, width="stretch")
         for i, sid in enumerate(slots, start=1):

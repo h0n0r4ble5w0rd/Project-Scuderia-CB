@@ -1,9 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.34"
+BETA_VERSION = "1.0-alpha.35"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.35", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Track players outside our five teams",
+         added=[
+             "**Player and team reader:** a sync now reads who the game account is: the player's handle and the team they are in, whichever team that is, from the game's own pages. The game team is kept only as text; no team is ever created.",
+             "**Tracking starts on its own:** a player who is not on the roster no longer ends with 'nothing was copied'. Their stats (car, driver stats, cards, wallet, history) are written to their own page in the PLLDrivers sheet under their game handle, and the inventory log records their handle, game team and the page. The stats sheet's own driver, car, stash and loadout tabs are not touched.",
+             "**Apply it to the last full sync (admins):** a new button re-reads the accounts of the last full sync, leaves roster drivers exactly as they were, and starts tracking everyone else.",
+         ]),
     dict(v="1.0-alpha.34", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Connect your PLL account with Instagram",
          added=[
              "**Instagram sign-in for the account link:** under Connect my PLL accounts, choose **Instagram code**. Comment login on the game's latest Instagram post, then paste the code or link the game sends you. It works the same as the email code, for players who only have their Instagram login. Nothing from the message is stored; only the sealed session, as with email.",

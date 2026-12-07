@@ -210,8 +210,17 @@ def get_page(path, cookies, base=None):
 def get_garage(cookies, base=None):
     """The player's own garage, parsed (see pll_garage), or None when the session has ended or the page changed."""
     import pll_garage
+    import pll_identity
     st, html = get_page("/garage", cookies, base)
-    return pll_garage.parse_garage(html) if st == 200 else None
+    g = pll_garage.parse_garage(html) if st == 200 else None
+    if g is not None:   # who this is: the handle and the game team (any team, ours or not), read from the same page plus the team page it links to
+        try:
+            slug = pll_identity.parse_header(html)["slug"]
+            t_html = get_page("/teams/" + slug, cookies, base)[1] if slug else ""
+            g["identity"] = pll_identity.read(html, t_html, g.get("handle", ""))
+        except Exception:
+            g["identity"] = {}
+    return g
 
 
 def get_inventory(cookies, base=None):

@@ -249,3 +249,16 @@ def test_race_numbers_and_instagram_claim():
         except ValueError:
             pass
     assert K.claim_login("")[0] is False
+
+
+def test_player_identity():
+    import pll_identity as I
+    head = '<nav class="nav"><a href="/shop">Shop</a><a href="/teams/some-other-team">Teams</a></nav><div class="topbar-right"><span class="hud-handle hide-sm">@<!-- -->new.player_1</span>'
+    assert I.parse_header(head) == {"handle": "new.player_1", "slug": "some-other-team"}
+    assert I.parse_header('<nav class="nav"><a href="/teams">Teams</a></nav><span class="hud-handle">@<!-- -->solo</span>') == {"handle": "solo", "slug": ""}
+    team = '<h1 class="pagetitle tm-name">Other Racing Club [ORC]</h1><ul><li class="tm-member"><a href="/racers/new.player_1">x</a> Engineer Driver level 12</li></ul>'
+    r = I.read(head, team)
+    assert (r["handle"], r["name"], r["team"], r["tag"], r["role"], r["league_team"]) == ("new.player_1", "new.player_1", "Other Racing Club", "ORC", "Engineer", "")
+    assert I.read(head.replace("some-other-team", "smazash-mbw-racing"), team.replace("[ORC]", "[BMW]"))["league_team"] == "BMW"
+    assert I.read('<span class="hud-handle">@<!-- -->solo</span>')["team"] == "" and I.read("<html></html>")["handle"] == ""
+    assert I.tracked_page("Max", ["max", "H0n0r"]) == "Max (game)" and I.tracked_page("zed", ["max"]) == "zed" and I.tracked_page("a/b[c]", []) == "abc"
