@@ -3165,6 +3165,8 @@ def sync_context(d, g, inv, pick=None):
     if d:
         handles.update({k: v for k, v in d["handles"].items() if (v or {}).get("handle")})
     drv = pick or PSY.driver_for_handle(handles, g.get("handle"))
+    if drv and not is_admin() and drv not in (st.session_state.get("own") or {}):
+        drv = None  # a player's sync never writes to a driver they have not claimed
     cat = lambda k: sorted(d[k]["Name"].dropna().unique()) if d and k in d and not d[k].empty else []
     sk, sp = cat("skills"), cat("sponsors")
     if not sk and not sp:  # no card list to match against: keep the game's own names
@@ -3282,6 +3284,8 @@ def _pll_results(g, inv, d, rounds=None):
     m[2].metric("Ladder", f"P{lad['rank']} of {lad['of']}" if lad.get("rank") else "-", f"tier {lad['tier']}" if lad.get("tier") is not None else None, delta_color="off")
     m[3].metric("Daily season", f"P{ss['rank']} of {ss['of']}" if ss.get("rank") else "-", delta_color="off")
     names = sorted(d["drivers"]["Driver"].tolist()) if d else []
+    if not is_admin():
+        names = [n for n in names if n in (st.session_state.get("own") or {})]
     pick = None
     if names:
         ch = st.selectbox("Write to driver", ["Match by handle"] + names, key="plk_target", help="Normally the driver whose handle matches this game account (Settings tab, or the Accounts tab).")
@@ -3454,7 +3458,7 @@ def rounds_banner(role):
 
 def wallet_card():
     """Coins and Pit Bucks for the side menu (beta, linked admins): one row per linked game account, fresh from the last sync, else from the last logged one."""
-    if not (beta_on() and is_admin() and len(link_key()) >= 24):
+    if not ((is_admin() or st.session_state.get("user")) and len(link_key()) >= 24):
         return ""
     owner = link_owner()
     try:
@@ -3647,7 +3651,7 @@ def pll_link_panel(d=None):
         n = link_next(owner, used)
         slots = list(used) + ([owner if n == 1 else f"{owner}#{n}"] if len(used) < LINK_MAX else [])
         st.caption(f"{len(used)} game account(s) connected. You can connect up to {LINK_MAX}, one per account you play.")
-        allc = [r for i, r in enumerate(_link_rows() or []) if i and r and r[0] and len(r) > 4 and r[4] == "connected"]
+        allc = [r for i, r in enumerate(_link_rows() or []) if i and r and r[0] and len(r) > 4 and r[4] == "connected"] if is_admin() else []
         if allc:
             if st.button(f"Sync all connected accounts ({len(allc)})", key="plk_all", type="primary", help="Every connected game account on the PLL Links tab, one after the other. Each one updates its driver's page, stash, car and loadout."):
                 st.session_state["plk_all_res"] = sync_all(d)
@@ -3665,8 +3669,9 @@ def pll_link_panel(d=None):
 
 def account_panel(d=None):
     """Account settings for personal logins: password and extra game accounts. Team and admin logins are shared, so nothing to change here."""
-    if beta_on() and is_admin():
+    if is_admin() or st.session_state.get("user"):
         pll_link_panel(d)
+    if is_admin():
         with st.expander(lbl("🔒", "Stay signed in: check")):
             try:
                 has = bool(st.context.cookies.get(COOKIE))
@@ -3686,6 +3691,7 @@ def account_panel(d=None):
     st.subheader(f"⚙️ {user}")
     change_password_panel()
     with st.expander(lbl("🔗", "Link another game account")):
+        st.caption("This claims one more driver profile for your login (it needs that driver's Discord /link code). To sync a game account's coins, garage and ladder, use Connect my PLL accounts above.")
         claim_flow("in", user=user)
 
 
