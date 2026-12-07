@@ -1,7 +1,7 @@
 """Run with: python -m pytest tests  (or: python tests/test_core.py). Pure-module checks, no Streamlit and no network."""
 import os, sys, re
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import pll_match as PM, pll_session as SS, pll_throttle as PT, pll_accounts as AC, pll_car, combo_visual, pll_discord as D, pll_claim as CL
+import pll_match as PM, pll_telemetry as PTL, pll_session as SS, pll_throttle as PT, pll_accounts as AC, pll_car, combo_visual, pll_discord as D, pll_claim as CL
 
 
 def test_session_tokens():
@@ -149,3 +149,17 @@ def test_match_tracker():
     assert (row["rank_d"], row["coins_d"], row["peak"]) == (2, 40, 7) and "up 2 to P8" in PM.summary(row)
     assert len(PM.to_row("a", row, 0)) == len(PM.HEADER)
     assert T.update(PM.snapshot(5, None)) == []          # a failed read changes nothing
+
+
+def test_telemetry():
+    L, rate, sp = 1000, 30, [100, 125]
+    snaps = [{"tick": 100 + k, "s": [min(v * max(0, k / rate - 1), 3 * L) for v in sp], "v": sp} for k in range(40 * rate)]
+    rec = {"hello": {"myIdx": 0, "tickRate": rate, "laps": 3, "track": {"length": L}, "racers": [{"handle": "me", "engine": 5, "banner": "x"}, {"handle": "rv"}]}, "snapshots": snaps, "events": [], "finish": None}
+    la = PTL.laps(rec)
+    assert abs(la["times"][1][0] - 10) < 0.05 and abs(la["times"][1][1] - 8) < 0.05
+    assert abs(PTL.gains(la, 0, 1)[1]["Lap gain"] + 2) < 0.06 and PTL.positions(la, ["me", "rv"])[2]["rv"] == 1
+    assert "banner" not in PTL.racers(rec)[0]
+    try:
+        PTL.load(b"junk"); assert False
+    except ValueError:
+        pass

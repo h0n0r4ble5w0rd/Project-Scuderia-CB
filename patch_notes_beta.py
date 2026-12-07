@@ -1,9 +1,14 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.21"
+BETA_VERSION = "1.0-alpha.22"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.22", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Race telemetry",
+         added=[
+             "**Telemetry (admins):** record a ranked race in your own browser with the small recorder script, upload the file, and see lap times, lap gains against any rival, running order by lap, top and average speeds, events and every racer's build.",
+             "**Saved races:** one row per racer goes to a new PLL Telemetry tab, so builds and results can be compared across races.",
+         ]),
     dict(v="1.0-alpha.21", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Match tracker",
          added=[
              "**Match tracker (admins):** switch it on before a ranked round and it follows the game's live feed every 10 seconds: when the round starts and ends, the track, how many are racing, and, with a game account connected, what the round did to your coins, Pit Bucks and ladder rank.",

@@ -20,6 +20,7 @@ import pll_session as SS
 import pll_throttle as PT
 import pll_discord as PD
 import pll_match as PM
+import pll_telemetry as PTL
 import pll_claim as PCL
 import pll_trends as TR
 import pll_art as ART
@@ -2859,6 +2860,106 @@ def match_live(slot):
                      hide_index=True, width="stretch")
 
 
+def tab_telemetry(d):
+    st.subheader("Telemetry")
+    st.caption("Lap times, lap gains, running order, speeds, events and every racer's build, from a race your own browser recorded. "
+               "The game streams the race to your browser about 30 times a second; the recorder only copies what your browser already receives and never sends anything back.")
+    with st.expander("How to record a race", expanded=not st.session_state.get("tel_raw")):
+        st.markdown("1. Install the **Tampermonkey** extension in Chrome (or any browser that supports user scripts).  \n"
+                    "2. Download the recorder below and open it with Tampermonkey to install it.  \n"
+                    "3. Race as normal on the game's Ranked page. A small **PLL telemetry** button appears in the corner and shows when the race is being recorded.  \n"
+                    "4. When the race ends, click the button. It saves a file (`pll-race-….json.gz`).  \n"
+                    "5. Upload that file here.")
+        try:
+            st.download_button("Download the recorder (pll_recorder.user.js)", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "pll_recorder.user.js"), "rb").read(),
+                               file_name="pll_recorder.user.js", mime="text/javascript", key="tel_dl")
+        except Exception:
+            st.caption("The recorder file is in the app's tools folder (tools/pll_recorder.user.js).")
+    up = st.file_uploader("Race file", type=["json", "gz"], key="tel_up", help="The file the recorder saved when the race ended.")
+    if up is not None:
+        try:
+            st.session_state["tel_raw"] = PTL.load(up.getvalue())
+            st.session_state["tel_name"] = up.name
+        except ValueError as e:
+            st.session_state.pop("tel_raw", None)
+            st.error(str(e))
+    rec = st.session_state.get("tel_raw")
+    if not rec:
+        return
+    rs = PTL.racers(rec)
+    names = [r["name"] for r in rs]
+    h = rec.get("hello") or {}
+    L = PTL.laps(rec)
+    me = h.get("myIdx") if isinstance(h.get("myIdx"), int) and 0 <= h.get("myIdx") < len(names) else 0
+    c = st.columns(4)
+    c[0].metric("Track", str((h.get("track") or {}).get("name") or (h.get("track") or {}).get("id") or "-"))
+    c[1].metric("Laps", h.get("laps") or (L or {}).get("laps") or "-")
+    c[2].metric("Racers", len(names))
+    c[3].metric("Snapshots", f"{len(rec['snapshots']):,}")
+    if not names:
+        st.warning("The recording has no racer list, so only the raw structure below can be shown.")
+    rows = PTL.results(rec, names)
+    if rows:
+        st.markdown("**Result**")
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+    t_laps, t_gain, t_pos, t_spd, t_build, t_ev, t_raw = st.tabs(["Laps", "Lap gains", "Positions", "Speed", "Builds", "Events", "Raw"])
+    with t_laps:
+        if L:
+            lt = pd.DataFrame(PTL.lap_table(L, names))
+            st.dataframe(lt, hide_index=True, width="stretch")
+            st.caption(f"Lap 1 includes the standing start. Track length {L['length']:g}, {L['rate']:g} readings a second. Best laps: " +
+                       ", ".join(f"{n} {min(x for x in lt[n].dropna()):.3f}s" for n in names if not lt[n].dropna().empty))
+        else:
+            st.info("No lap data could be worked out (the recording has no track length or distance readings). See the Raw tab.")
+    with t_gain:
+        if L and len(names) > 1:
+            a, b = st.columns(2)
+            m = a.selectbox("You", names, index=me, key="tel_me")
+            r = b.selectbox("Compare with", [n for n in names if n != m], key="tel_rv")
+            g = pd.DataFrame(PTL.gains(L, names.index(m), names.index(r)))
+            st.dataframe(g, hide_index=True, width="stretch")
+            st.caption("Lap gain: seconds faster (+) or slower (-) than the other racer on that lap. Gap after lap: positive means you are ahead.")
+            st.line_chart(g.set_index("Lap")[["Gap after lap"]])
+        else:
+            st.info("Needs lap data and at least two racers.")
+    with t_pos:
+        if L:
+            st.dataframe(pd.DataFrame(PTL.positions(L, names)), hide_index=True, width="stretch")
+            st.caption("Running order at the end of each lap.")
+    with t_spd:
+        sp = PTL.speeds(rec, names)
+        if sp:
+            st.dataframe(pd.DataFrame(sp), hide_index=True, width="stretch")
+            pick = st.multiselect("Speed trace", names, default=[names[me]] if names else [], key="tel_tr")
+            tr = PTL.speed_trace(rec, [names.index(n) for n in pick])
+            if tr:
+                st.line_chart(pd.DataFrame(tr).set_index("Time"))
+            st.caption("Speed is in the game's own unit.")
+    with t_build:
+        st.dataframe(pd.DataFrame([{k: v for k, v in r.items() if k != "idx"} for r in rs]), hide_index=True, width="stretch")
+        st.caption("Everything the game sent about each racer at the start of the race. Only plain values are shown.")
+    with t_ev:
+        ev = PTL.events(rec, names)
+        st.dataframe(pd.DataFrame(ev), hide_index=True, width="stretch") if ev else st.caption("No events recorded.")
+    with t_raw:
+        st.json(PTL.structure(rec))
+        st.caption("The field names the game sent. If something above looks wrong or empty, this is what to check.")
+    if rs and st.button("Save this race to the PLL Telemetry tab", key="tel_save"):
+        try:
+            _tab("PLL Telemetry", PTL.SHEET_HEADER, rows=5000).append_rows(PTL.sheet_rows(rec, link_owner(), dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")), value_input_option="RAW")
+            st.success("Saved, one row per racer.")
+        except Exception as e:
+            save_error(e)
+    with st.expander("Races saved so far (your own rows)"):
+        if st.button("Load", key="tel_load"):
+            try:
+                got = _tab("PLL Telemetry", PTL.SHEET_HEADER, rows=5000).get_values("A1:O5000")
+                mine = [r for r in got[1:] if len(r) > 7 and r[7] == "me"][-40:]
+                st.dataframe(pd.DataFrame([r + [""] * (15 - len(r)) for r in mine], columns=PTL.SHEET_HEADER).drop(columns=["Owner", "Me", "Racer"]), hide_index=True, width="stretch") if mine else st.caption("Nothing saved yet.")
+            except Exception as e:
+                st.caption(f"Could not read the tab: {why(e, 120)}")
+
+
 def tab_match(d):
     st.subheader("Match tracker")
     st.caption("Watches ranked rounds from the game's live feed and records what each one changed. It checks every 10 seconds while this page is open and switched on, so it is near-live, "
@@ -3750,6 +3851,8 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
         tab_synergy(d, admin, role)
     elif page == "Match" and admin:
         tab_match(d)
+    elif page == "Telemetry" and admin:
+        tab_telemetry(d)
     elif page == "Accounts" and admin:
         tab_accounts_admin(d)
     elif page == "Trends":
@@ -4538,7 +4641,7 @@ def _main(pov=None):
             st.selectbox(lbl("🎨", "Colors"), _po, key="palette", format_func=lambda k: "Gold and silver (admin)" if k == "admin" else k, help="Pick the color palette you want the app drawn in. It does not change what you can open.")
         if menu_layout:
             main_pages = ["Home", "Build", "Knowledge", "Ranked", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
-            admin_pages = ["Announce", "Synergy", "Match", "Accounts"] + (["Assistant"] if ai_on() else []) if admin else []
+            admin_pages = ["Announce", "Synergy", "Match", "Telemetry", "Accounts"] + (["Assistant"] if ai_on() else []) if admin else []
             page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
             st.divider()
         else:
@@ -4587,11 +4690,11 @@ def _main(pov=None):
         return
     ribbon(d, role, admin, mine_drivers)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
-              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Match": "⏱ Match", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
+              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Match": "⏱ Match", "Telemetry": "📡 Telemetry", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
     names += ["Teams", "Trends"]
     if admin:
-        names += ["Synergy", "Match", "Accounts"] + (["Assistant"] if ai_on() else [])
+        names += ["Synergy", "Match", "Telemetry", "Accounts"] + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
     names += ["Notes"]
@@ -4616,6 +4719,8 @@ def _main(pov=None):
             tab_synergy(d, admin, role)
         with tabs["Match"]:
             tab_match(d)
+        with tabs["Telemetry"]:
+            tab_telemetry(d)
         with tabs["Accounts"]:
             tab_accounts_admin(d)
         if ai_on():
