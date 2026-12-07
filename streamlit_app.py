@@ -2968,7 +2968,7 @@ def combine_uploads(grp):
     parts = UP.split(UP.encode(merged))
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
     label = "combined: " + ", ".join(dict.fromkeys(e["label"] or "unnamed" for e in used))[:30]
-    short = min((e["short"] for e in used if e.get("short")), default="")   # the combined race keeps the lowest race number of the ones it replaces
+    short = min((e.get("short") for e in used if e.get("short")), default="")   # the combined race keeps the lowest race number of the ones it replaces
     ws.append_rows([[new_id, i + 1, len(parts), stamp, label, p, short] for i, p in enumerate(parts)], value_input_option="RAW")
     fresh = {e["id"]: e for e in read_upload_index(ws)}
     gone = sorted((fresh[e["id"]] for e in used if e["id"] in fresh and fresh[e["id"]]["complete"] and e["id"] != new_id), key=lambda e: -e["first"])
@@ -3006,11 +3006,11 @@ def tab_telemetry(d):
         elif not idx:
             st.caption("No races uploaded yet.")
         else:
-            lab = lambda e: f"{e['short'] or e['id'][:13]} · {e['uploaded']} UTC · {e['label'] or 'unnamed'}" + (" (partial)" if e["id"].endswith("-partial") else "") + ("" if e["complete"] else " (incomplete)")
+            lab = lambda e: f"{e.get('short') or e['id'][:13]} · {e['uploaded']} UTC · {e['label'] or 'unnamed'}" + (" (partial)" if e["id"].endswith("-partial") else "") + ("" if e["complete"] else " (incomplete)")
             pick_e = st.selectbox("Race", [e for e in idx if e["complete"]], format_func=lab, key="tel_up_pick") if any(e["complete"] for e in idx) else None
             want = st.text_input("Or type a race number", key="tel_up_num", placeholder="R0012").strip().upper()
             if want:
-                hit = next((e for e in idx if e["complete"] and e["short"].upper() == want), None)
+                hit = next((e for e in idx if e["complete"] and (e.get("short") or "").upper() == want), None)
                 if hit:
                     pick_e = hit
                 else:
@@ -3027,7 +3027,7 @@ def tab_telemetry(d):
             with st.expander(f"Overlapping races from different drivers ({len(groups)} found)"):
                 st.caption("These uploads look like the same race recorded by more than one driver. Combining keeps one copy with every driver's own setup and removes the extras, so the sheet holds less.")
                 for gi, grp in enumerate(groups):
-                    st.write(f"{len(grp)} recordings · {grp[0]['uploaded']} UTC · " + ", ".join(f"{e['short'] or e['id'][:8]} ({e['label'] or 'unnamed'})" for e in grp))
+                    st.write(f"{len(grp)} recordings · {grp[0]['uploaded']} UTC · " + ", ".join(f"{e.get('short') or e['id'][:8]} ({e['label'] or 'unnamed'})" for e in grp))
                     if st.button(f"Combine these {len(grp)}", key=f"tel_comb_{gi}"):
                         try:
                             n_in, n_out = combine_uploads(grp)
