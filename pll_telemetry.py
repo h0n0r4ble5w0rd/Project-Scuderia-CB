@@ -216,7 +216,7 @@ def structure(rec):
             "event types": sorted({str(e.get("type")) for e in rec.get("events") or [] if isinstance(e, dict)}), "snapshots": len(rec["snapshots"])}
 
 
-def sheet_rows(rec, owner, stamp):
+def sheet_rows(rec, owner, stamp, race_id=""):
     """One row per racer for the PLL Telemetry tab: race, result, lap times and the build as JSON."""
     import pll_merge as PM
     rs = racers(rec)
@@ -236,8 +236,8 @@ def sheet_rows(rec, owner, stamp):
                     r["name"], "me" if n in {p["idx"] for p in PM.perspectives(rec)} or h.get("myIdx") == n else "", rr.get("Pos", ""), rr.get("Best lap", best if best is not None else ""), rr.get("Gap to winner", ""), rr.get("Stops", ""),
                     sp.get(r["name"], {}).get("Top speed", ""), " | ".join("" if x is None else f"{x:.3f}" for x in lt),
                     json.dumps({k: v for k, v in r.items() if k not in ("idx", "name")}, ensure_ascii=False)[:2000],
-                    *[PB.line(bl.get(r["name"], {}), g) for g in ("Engine", "Handling", "Aero", "Reliability", "Pit", "Driver")], ", ".join((bl.get(r["name"]) or {}).get("Cards", []))])
+                    *[PB.line(bl.get(r["name"], {}), g) for g in ("Engine", "Handling", "Aero", "Reliability", "Pit", "Driver")], ", ".join((bl.get(r["name"]) or {}).get("Cards", [])), race_id])
     return out
 
 
-SHEET_HEADER = ["Logged", "Owner", "Recorded", "Track", "Laps", "Ranked", "Racer", "Me", "Finish", "Best lap", "Gap to winner", "Stops", "Top speed", "Lap times (s)", "Build", "Engine build", "Handling build", "Aero build", "Reliability build", "Pit build", "Driver attributes", "Cards"]
+SHEET_HEADER = ["Logged", "Owner", "Recorded", "Track", "Laps", "Ranked", "Racer", "Me", "Finish", "Best lap", "Gap to winner", "Stops", "Top speed", "Lap times (s)", "Build", "Engine build", "Handling build", "Aero build", "Reliability build", "Pit build", "Driver attributes", "Cards", "Race ID"]

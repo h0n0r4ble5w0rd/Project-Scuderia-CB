@@ -47,6 +47,7 @@ import pll_build as PB
 import pll_uploads as UP
 import pll_merge as PM
 import pll_social as SOC
+import pll_linkcode as PLC
 import pll_claim as PCL
 import pll_trends as TR
 import pll_art as ART
@@ -2171,6 +2172,88 @@ def save_handles(d, changes):
     load.clear()
 
 
+LINKCODE_TAB = "PLL Link Codes"
+
+
+def code_key():
+    return link_key() or "pll-link-codes"
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def _code_rows():
+    """The link codes tab (without its header), shared for a minute. [] when the tab does not exist yet."""
+    try:
+        return book("PLLSTATS_ID").worksheet(LINKCODE_TAB).get_values("A2:H2000")
+    except Exception:
+        return []
+
+
+def verified_links(driver):
+    """{"Instagram": handle, "Email": masked} for what this driver has verified with a code."""
+    return PLC.verified(_code_rows()).get(driver, {})
+
+
+def issue_link_code(driver, channel, contact):
+    """Admin: make a one-time code for one driver and one channel. Returns the code (shown once; only its hash is stored)."""
+    if not is_admin():
+        raise PermissionError("Only an admin can make link codes.")
+    contact = SOC.clean(contact) if channel == "Instagram" else contact
+    code, row = PLC.issue_row(driver, channel, contact, code_key())
+    _tab(LINKCODE_TAB, PLC.HEADER, rows=1000).append_row(row, value_input_option="RAW")
+    _code_rows.clear()
+    return code
+
+
+def redeem_link_code(d, driver, text):
+    """The driver (or an admin for them) pastes a code. A valid, open code made for this driver verifies its channel; an Instagram code also sets the handle. -> (channel, contact)."""
+    need_edit(driver)
+    tries = st.session_state.get("code_tries", 0)
+    if tries >= 8:
+        raise ValueError("Too many wrong codes. Wait a while and try again.")
+    ws = book("PLLSTATS_ID").worksheet(LINKCODE_TAB)
+    rows = ws.get_values("A2:H2000")
+    try:
+        i, r = PLC.match(rows, text, driver, code_key())
+    except ValueError:
+        st.session_state["code_tries"] = tries + 1
+        raise
+    now = dt.datetime.now(dt.timezone.utc)
+    ws.batch_update([{"range": f"G{i + 2}:H{i + 2}", "values": [["used", PLC.stamp(now)]]}], value_input_option="RAW")
+    if r[2] == "Instagram":
+        save_instagram(d, driver, r[3])
+    st.session_state["code_tries"] = 0
+    _code_rows.clear()
+    return r[2], r[3]
+
+
+def link_codes_panel(d):
+    """Admin: make a code for a driver, to send them by Instagram message or email, and see recent codes."""
+    with st.expander("Link codes (Instagram and email)"):
+        st.caption("Make a one-time code for a driver, then send it to them yourself: by Instagram message for an Instagram code, by email for an email code. "
+                   f"They paste it under their profile's Instagram link. It works once, for that driver only, for {PLC.DAYS} days. The app does not send messages itself. "
+                   "The code is shown once; the sheet keeps only a hash, and an email address is kept only in masked form.")
+        c = st.columns([2, 1, 2])
+        drv = c[0].selectbox("Driver", sorted(d["handles"]) if d.get("handles") else [], key="lc_drv")
+        ch = c[1].radio("Channel", PLC.CHANNELS, key="lc_ch")
+        who = c[2].text_input("Instagram handle" if ch == "Instagram" else "Email address (not stored in full)", key="lc_who")
+        if st.button("Make code", key="lc_make", disabled=not (drv and who.strip())):
+            try:
+                st.session_state["lc_new"] = (drv, ch, issue_link_code(drv, ch, who))
+            except Exception as e:
+                st.error(str(e) if isinstance(e, ValueError) else f"Could not make the code: {why(e, 160)}")
+        if st.session_state.get("lc_new"):
+            nd, nc, code = st.session_state["lc_new"]
+            st.success(f"Code for {nd} ({nc}). Copy it now; it is not shown again.")
+            st.code(code)
+            st.code(f"Your PLL Assistant code: {code}\nPaste it in the app under Profile > Instagram link within {PLC.DAYS} days.", language=None)
+            if st.button("Done, hide it", key="lc_hide"):
+                st.session_state.pop("lc_new")
+                st.rerun()
+        rows = _code_rows()
+        if rows:
+            st.dataframe(pd.DataFrame([r + [""] * (8 - len(r)) for r in rows[-30:][::-1]], columns=PLC.HEADER).drop(columns=["Code hash"]), hide_index=True, width="stretch")
+
+
 def save_instagram(d, driver, text):
     """Set or clear one driver's Instagram handle (Settings column N). Only the driver's owner or an admin can; only a clean handle is stored."""
     need_edit(driver)
@@ -2189,13 +2272,27 @@ def instagram_box(d, name):
     """Profile: the driver's Instagram link, and a box for the owner or an admin to set it. Opt-in: nothing shows until someone fills it in."""
     cur = (d["handles"].get(name, {}) or {}).get("insta", "")
     u = SOC.url(cur)
+    ver = verified_links(name)
     if u:
-        st.markdown(f"📷 [@{cur} on Instagram]({u})")
+        st.markdown(f"📷 [@{cur} on Instagram]({u})" + (" ✓ verified" if ver.get("Instagram", "").lower() == cur.lower() else ""))
     can = is_admin() or name in (st.session_state.get("own") or {})
     if not can:
         return
     with st.expander("Instagram link" + (" (set)" if cur else "")):
         st.caption("Optional. Add your Instagram if you want other drivers in the league to find you. Anyone signed in to this app can see it. Leave it empty or clear it to hide it.")
+        if ver.get("Email"):
+            st.caption(f"Email verified ✓ ({ver['Email']}). Only you and admins see this.")
+        cd = st.text_input("Have a code? Paste your Instagram or email code", key=f"ig_code_{name}", placeholder="ABCD-EFGH",
+                           help="An admin sends you a one-time code by Instagram message or email. Pasting it verifies that channel. An Instagram code also fills in your handle.")
+        if cd.strip() and st.button("Link with code", key=f"ig_code_go_{name}", type="primary"):
+            try:
+                chn, who = redeem_link_code(d, name, cd)
+                st.success(("Instagram linked and verified: @" + who) if chn == "Instagram" else f"Email verified ({who}).")
+                st.rerun()
+            except ValueError as e:
+                st.error(str(e))
+            except Exception as e:
+                save_error(e)
         v = st.text_input("Instagram handle or link", value=cur, key=f"ig_{name}", placeholder="@yourname or instagram.com/yourname")
         if v.strip().lstrip("@") != cur and st.button("Save", key=f"ig_save_{name}"):
             try:
@@ -2314,6 +2411,7 @@ def sync_handles_panel(d):
 def tab_scan(d, drivers, default):
     if is_admin():
         sync_handles_panel(d)
+        link_codes_panel(d)
     if st.session_state.get("shp_done"):
         st.success(st.session_state.pop("shp_done"))
     st.subheader("Update race results from the site")
@@ -2907,6 +3005,27 @@ def tab_teams(d, admin, role):
     show_table(teams)
 
 
+def read_upload_index(ws):
+    """The uploads list from the PLL Race Uploads tab: ids, race numbers, times and labels, without the data column."""
+    got = ws.batch_get(["A1:E3000", "G1:G3000"])
+    return UP.index([list(r) for r in got[0]], [list(r) for r in got[1]] if len(got) > 1 else None)
+
+
+def open_upload(ws, idx, pick_e):
+    """Read one upload and any overlapping recordings of the same race by other drivers, and open them together."""
+    read_e = lambda e: PTL.load(UP.decode([c[0] if c else "" for c in ws.get(f"F{e['first']}:F{e['last']}")]))
+    rec0 = read_e(pick_e)
+    mates = next((c for c in PM.clusters(idx) if any(e["id"] == pick_e["id"] for e in c)), [])
+    for e in [e for e in mates if e["id"] != pick_e["id"]][:5]:   # the same race recorded by another driver: read both together
+        try:
+            rec0 = PM.merge(rec0, read_e(e))
+        except Exception:
+            pass
+    st.session_state["tel_raw"] = rec0
+    st.session_state["tel_name"] = pick_e["id"]
+    st.session_state["tel_short"] = pick_e.get("short") or ""
+
+
 def PM_saved_rows(got, rec):
     """Row numbers in the PLL Telemetry tab already holding this race (same track, laps and racers, started within 20 minutes), to replace instead of storing twice."""
     h = rec.get("hello") or {}
@@ -2947,8 +3066,9 @@ def combine_uploads(grp):
     parts = UP.split(UP.encode(merged))
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
     label = "combined: " + ", ".join(dict.fromkeys(e["label"] or "unnamed" for e in used))[:30]
-    ws.append_rows([[new_id, i + 1, len(parts), stamp, label, p] for i, p in enumerate(parts)], value_input_option="RAW")
-    fresh = {e["id"]: e for e in UP.index(ws.get_values("A1:E3000"))}
+    short = min((e["short"] for e in used if e.get("short")), default="")   # the combined race keeps the lowest race number of the ones it replaces
+    ws.append_rows([[new_id, i + 1, len(parts), stamp, label, p, short] for i, p in enumerate(parts)], value_input_option="RAW")
+    fresh = {e["id"]: e for e in read_upload_index(ws)}
     gone = sorted((fresh[e["id"]] for e in used if e["id"] in fresh and fresh[e["id"]]["complete"] and e["id"] != new_id), key=lambda e: -e["first"])
     for e in gone:   # bottom first, so the row numbers above do not move
         ws.delete_rows(e["first"], e["last"])
@@ -2975,7 +3095,7 @@ def tab_telemetry(d):
         if st.button("Refresh list", key="tel_up_refresh") or "tel_up_idx" not in st.session_state:
             try:
                 ws = book("PLLSTATS_ID").worksheet("PLL Race Uploads")
-                st.session_state["tel_up_idx"] = UP.index(ws.get_values("A1:E3000"))
+                st.session_state["tel_up_idx"] = read_upload_index(ws)
             except Exception:
                 st.session_state["tel_up_idx"] = None
         idx = st.session_state.get("tel_up_idx")
@@ -2984,25 +3104,18 @@ def tab_telemetry(d):
         elif not idx:
             st.caption("No races uploaded yet.")
         else:
-            lab = lambda e: f"{e['uploaded']} UTC · {e['label'] or 'unnamed'} · {e['id'][:13]}" + ("" if e["complete"] else " (incomplete)")
+            lab = lambda e: f"{e['short'] or e['id'][:13]} · {e['uploaded']} UTC · {e['label'] or 'unnamed'}" + (" (partial)" if e["id"].endswith("-partial") else "") + ("" if e["complete"] else " (incomplete)")
             pick_e = st.selectbox("Race", [e for e in idx if e["complete"]], format_func=lab, key="tel_up_pick") if any(e["complete"] for e in idx) else None
+            want = st.text_input("Or type a race number", key="tel_up_num", placeholder="R0012").strip().upper()
+            if want:
+                hit = next((e for e in idx if e["complete"] and e["short"].upper() == want), None)
+                if hit:
+                    pick_e = hit
+                else:
+                    st.caption("No complete race with that number.")
             if pick_e and st.button("Open this race", key="tel_up_open", type="primary"):
                 try:
-                    ws_u = book("PLLSTATS_ID").worksheet("PLL Race Uploads")
-                    read_e = lambda e: PTL.load(UP.decode([c[0] if c else "" for c in ws_u.get(f"F{e['first']}:F{e['last']}")]))
-                    rec0 = read_e(pick_e)
-                    mates = next((c for c in PM.clusters(idx) if any(e["id"] == pick_e["id"] for e in c)), [])
-                    others = [e for e in mates if e["id"] != pick_e["id"]][:5]
-                    joined = 0
-                    for e in others:   # the same race recorded by another driver: read both together
-                        try:
-                            rec0 = PM.merge(rec0, read_e(e))
-                            joined += 1
-                        except Exception:
-                            pass
-                    st.session_state["tel_raw"] = rec0
-                    st.session_state["tel_name"] = f"{pick_e['id']}"
-                    st.session_state["tel_joined"] = joined
+                    open_upload(book("PLLSTATS_ID").worksheet("PLL Race Uploads"), idx, pick_e)
                     st.rerun()
                 except Exception as e:
                     st.error(f"Could not open that race: {why(e, 160)}" if is_admin() else "Could not open that race.")
@@ -3012,7 +3125,7 @@ def tab_telemetry(d):
             with st.expander(f"Overlapping races from different drivers ({len(groups)} found)"):
                 st.caption("These uploads look like the same race recorded by more than one driver. Combining keeps one copy with every driver's own setup and removes the extras, so the sheet holds less.")
                 for gi, grp in enumerate(groups):
-                    st.write(f"{len(grp)} recordings · {grp[0]['uploaded']} UTC · " + ", ".join(e["label"] or "unnamed" for e in grp))
+                    st.write(f"{len(grp)} recordings · {grp[0]['uploaded']} UTC · " + ", ".join(f"{e['short'] or e['id'][:8]} ({e['label'] or 'unnamed'})" for e in grp))
                     if st.button(f"Combine these {len(grp)}", key=f"tel_comb_{gi}"):
                         try:
                             n_in, n_out = combine_uploads(grp)
@@ -3025,6 +3138,7 @@ def tab_telemetry(d):
         try:
             st.session_state["tel_raw"] = PTL.load(up.getvalue())
             st.session_state["tel_name"] = up.name
+            st.session_state["tel_short"] = ""
         except ValueError as e:
             st.session_state.pop("tel_raw", None)
             st.error(str(e))
@@ -3036,6 +3150,8 @@ def tab_telemetry(d):
     h = rec.get("hello") or {}
     L = PTL.laps(rec)
     me = h.get("myIdx") if isinstance(h.get("myIdx"), int) and 0 <= h.get("myIdx") < len(names) else 0
+    if st.session_state.get("tel_short"):
+        st.caption(f"Race {st.session_state['tel_short']}")
     c = st.columns(4)
     c[0].metric("Track", str((h.get("track") or {}).get("name") or (h.get("track") or {}).get("id") or "-"))
     c[1].metric("Laps", h.get("laps") or (L or {}).get("laps") or "-")
@@ -3107,14 +3223,14 @@ def tab_telemetry(d):
             gone = PM_saved_rows(wt.get_values("A1:G5000"), rec)
             for r_ in sorted(gone, reverse=True):   # bottom first, so the row numbers above do not move
                 wt.delete_rows(r_)
-            wt.append_rows(PTL.sheet_rows(rec, link_owner(), dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")), value_input_option="RAW")
+            wt.append_rows(PTL.sheet_rows(rec, link_owner(), dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), st.session_state.get("tel_short") or ""), value_input_option="RAW")
             st.success("Saved, one row per racer." + (f" Replaced {len(gone)} earlier row(s) of this same race." if gone else ""))
         except Exception as e:
             save_error(e)
     with st.expander("Races saved so far (your own rows)"):
         if st.button("Load", key="tel_load"):
             try:
-                got = _tab("PLL Telemetry", PTL.SHEET_HEADER, rows=5000).get_values("A1:V5000")
+                got = _tab("PLL Telemetry", PTL.SHEET_HEADER, rows=5000).get_values("A1:W5000")
                 mine = [r for r in got[1:] if len(r) > 7 and r[7] == "me"][-40:]
                 if mine:
                     sv = pd.DataFrame([r + [""] * (len(PTL.SHEET_HEADER) - len(r)) for r in mine], columns=PTL.SHEET_HEADER)

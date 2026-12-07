@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      2.0
+// @version      2.1
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations. It only listens; it never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -112,7 +112,7 @@
         for (var i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
         post(url, { key: key, id: id, label: label, data: btoa(binary) }, function (r, resp) {
           appSending = false;
-          if (r && r.ok) { lastSentId = id; appStatus = r.duplicate ? "App upload: already in the app" : "App upload saved (" + Math.round(bytes.length / 1024) + " KB). Open Telemetry in the app."; }
+          if (r && r.ok) { lastSentId = id; appStatus = (r.duplicate ? "App upload: already in the app" : "App upload saved (" + Math.round(bytes.length / 1024) + " KB)") + (r.shortId ? " as race " + r.shortId : "") + ". Open Telemetry in the app."; }
           else if (r && r.error) appStatus = "App upload rejected: " + r.error + (r.error === "bad key" ? " (check the key)" : "");
           else appStatus = "App upload failed (HTTP " + resp.status + "). Check the web app URL and access (Anyone).";
         }, function (why) { appSending = false; appStatus = "App upload failed (" + why + ")."; }, 120000);
@@ -122,7 +122,7 @@
     // A manual re-send first asks whether the race is already there, so nothing is uploaded twice.
     appStatus = "App upload: checking";
     post(url, { key: key, id: id, check: true }, function (r) {
-      if (r && r.ok && r.duplicate) { appSending = false; lastSentId = id; appStatus = "App upload: already in the app"; }
+      if (r && r.ok && r.duplicate) { appSending = false; lastSentId = id; appStatus = "App upload: already in the app" + (r.shortId ? " as race " + r.shortId : ""); }
       else upload();
     }, function () { upload(); }, 30000);
   }

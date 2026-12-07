@@ -5,7 +5,7 @@ import base64
 import gzip
 
 CHUNK = 45000          # a cell holds 50,000 characters
-HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data"]
+HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data", "Short ID"]
 MAX_BYTES = 40_000_000  # refuse to unpack more than this
 
 
@@ -13,15 +13,18 @@ def split(b64, size=CHUNK):
     return [b64[i:i + size] for i in range(0, len(b64), size)] or [""]
 
 
-def index(rows):
+def index(rows, shorts=None):
     """From the rows without their Data column (header first) -> newest first list of
-    {id, uploaded, label, parts, first, last, complete}; first/last are sheet row numbers (1-based, header is row 1)."""
+    {id, short, uploaded, label, parts, first, last, complete}; first/last are sheet row numbers (1-based, header is row 1).
+    shorts = the Short ID column (G) in the same row order, header first; short is "" for races uploaded before numbers existed."""
     out = {}
     for n, r in enumerate(rows[1:], start=2):
         if not r or not str(r[0]).strip():
             continue
         r = list(r) + [""] * (5 - len(r))
-        e = out.setdefault(r[0], {"id": r[0], "uploaded": r[3], "label": r[4], "parts": int(str(r[2]) or 0) if str(r[2]).isdigit() else 0, "first": n, "last": n, "seen": 0})
+        sh = str((shorts[n - 1][0] if shorts and n - 1 < len(shorts) and shorts[n - 1] else "") or "").strip()
+        e = out.setdefault(r[0], {"id": r[0], "short": sh, "uploaded": r[3], "label": r[4], "parts": int(str(r[2]) or 0) if str(r[2]).isdigit() else 0, "first": n, "last": n, "seen": 0})
+        e["short"] = e["short"] or sh
         e["last"] = max(e["last"], n)
         e["first"] = min(e["first"], n)
         e["seen"] += 1

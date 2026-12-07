@@ -8,7 +8,7 @@
  * The script only ever appends rows to one tab, and only when the key matches.
  */
 var TAB = "PLL Race Uploads";
-var HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data"];
+var HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data", "Short ID"];   // Short ID (R0001, R0002, ...) is the number people use; Race ID stays as the internal key
 var CHUNK = 45000;
 var MAX_ROWS = 2900;   // keep the tab small: the oldest whole races are removed past this (the app reads the first 3000 rows)
 
@@ -22,7 +22,8 @@ function doPost(e) {
     if (!id) return out_({ ok: false, error: "no id" });
     if (body.check) {   // quick "is this race already here?" without sending the data
       var sh0 = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TAB);
-      return out_({ ok: true, duplicate: !!(sh0 && sh0.getLastRow() > 1 && sh0.getRange(1, 1, sh0.getLastRow(), 1).createTextFinder(id).matchEntireCell(true).findNext()) });
+      var f0 = sh0 && sh0.getLastRow() > 1 ? sh0.getRange(1, 1, sh0.getLastRow(), 1).createTextFinder(id).matchEntireCell(true).findNext() : null;
+      return out_({ ok: true, duplicate: !!f0, shortId: f0 ? String(sh0.getRange(f0.getRow(), 7).getValue() || "") : "" });
     }
     var data = String(body.data || "");
     if (!/^[A-Za-z0-9+\/=]+$/.test(data) || data.length > 6000000) return out_({ ok: false, error: "bad data" });
@@ -33,18 +34,48 @@ function doPost(e) {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sh = ss.getSheetByName(TAB) || ss.insertSheet(TAB);
     if (sh.getLastRow() === 0) sh.appendRow(HEADER);
-    if (sh.getLastRow() > 1 && sh.getRange(1, 1, sh.getLastRow(), 1).createTextFinder(id).matchEntireCell(true).findNext()) return out_({ ok: true, duplicate: true });
+    else if (!sh.getRange(1, 7).getValue()) sh.getRange(1, 7).setValue("Short ID");
+    var hit = sh.getLastRow() > 1 ? sh.getRange(1, 1, sh.getLastRow(), 1).createTextFinder(id).matchEntireCell(true).findNext() : null;
+    if (hit) return out_({ ok: true, duplicate: true, shortId: String(sh.getRange(hit.getRow(), 7).getValue() || "") });
     var now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm");
-    var rows = parts.map(function (p, n) { return [id, n + 1, parts.length, now, label, p]; });
+    var shortId = nextShort_(sh);
+    var rows = parts.map(function (p, n) { return [id, n + 1, parts.length, now, label, p, shortId]; });
     var start = sh.getLastRow() + 1;
-    sh.getRange(start, 1, rows.length, 6).setNumberFormat("@").setValues(rows);   // text, so nothing is read as a formula or number
+    sh.getRange(start, 1, rows.length, 7).setNumberFormat("@").setValues(rows);   // text, so nothing is read as a formula or number
     prune_(sh);
-    return out_({ ok: true, parts: parts.length });
+    return out_({ ok: true, parts: parts.length, shortId: shortId });
   } catch (err) {
     return out_({ ok: false, error: String(err) });
   } finally {
     try { lock.releaseLock(); } catch (x) {}
   }
+}
+
+// The next race number: R0001, R0002, ... kept in a script property, so a number is never reused after old races are removed.
+function nextShort_(sh) {
+  var props = PropertiesService.getScriptProperties();
+  var n = Number(props.getProperty("RACE_COUNTER") || 0);
+  if (!n && sh.getLastRow() > 1) {   // first use on a tab that already has races: carry on after the highest number there
+    sh.getRange(2, 7, sh.getLastRow() - 1, 1).getValues().forEach(function (r) { var m = /^R(\d+)$/.exec(String(r[0])); if (m) n = Math.max(n, Number(m[1])); });
+  }
+  n += 1;
+  props.setProperty("RACE_COUNTER", String(n));
+  return "R" + ("0000" + n).slice(-4);
+}
+
+// Run this once from the Apps Script editor to number races uploaded before numbers existed (oldest first).
+function numberOldRaces() {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TAB);
+  if (!sh || sh.getLastRow() < 2) return;
+  sh.getRange(1, 7).setValue("Short ID");
+  var ids = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues(), have = sh.getRange(2, 7, sh.getLastRow() - 1, 1).getValues(), seen = {};
+  for (var i = 0; i < ids.length; i++) {
+    var id = String(ids[i][0]);
+    if (!id) continue;
+    if (!seen[id]) seen[id] = String(have[i][0]) || nextShort_(sh);
+    have[i][0] = seen[id];
+  }
+  sh.getRange(2, 7, have.length, 1).setNumberFormat("@").setValues(have);
 }
 
 // Remove the oldest whole races once the tab passes MAX_ROWS.

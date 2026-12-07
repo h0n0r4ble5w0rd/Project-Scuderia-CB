@@ -1,9 +1,14 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.31"
+BETA_VERSION = "1.0-alpha.32"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.32", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Race numbers and Instagram/email link codes",
+         added=[
+             "**Race numbers:** every uploaded race gets a short number (R0001, R0002, ...) instead of a long string. The recorder shows it after an upload, the Telemetry list uses it, you can open a race by typing its number, and saved rows carry it in a Race ID column.",
+             "**Link codes (admins):** make a one-time code for a driver, for Instagram or email, and send it to them yourself. The driver pastes it under their profile's Instagram link: it verifies that channel (an Instagram code also fills in the handle, shown with a verified tick). Codes work once, for that driver only, for 7 days; only a hash is stored and an email is kept masked.",
+         ]),
     dict(v="1.0-alpha.31", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Combined races and one performance table",
          added=[
              "**Overlapping races combine:** when two drivers record the same race, opening one reads both together. The combined race keeps every driver's own exact setup, fills gaps either recording missed, and shows more of the field's builds.",
