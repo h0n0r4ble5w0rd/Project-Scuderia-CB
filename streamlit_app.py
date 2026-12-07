@@ -19,6 +19,7 @@ import pll_accounts as AC
 import pll_session as SS
 import pll_throttle as PT
 import pll_discord as PD
+import pll_match as PM
 import pll_claim as PCL
 import pll_trends as TR
 import pll_art as ART
@@ -2787,6 +2788,104 @@ def tab_teams(d, admin, role):
     show_table(teams)
 
 
+def _match_save(owner, row):
+    """Write a finished round to the PLL Matches tab and, if asked, tell Discord. Each part on its own."""
+    notes = []
+    try:
+        _tab("PLL Matches", PM.HEADER, rows=3000).append_row(PM.to_row(owner, row, int(time.time() * 1000)), value_input_option="RAW")
+        notes.append("saved to the PLL Matches tab")
+    except Exception as e:
+        notes.append(f"not saved: {why(e, 100)}")
+    if st.session_state.get("mt_discord"):
+        ok, m = discord_send("updates", [PD.embed("Ranked round finished", PM.summary(row), "info", footer=f"Match tracker · {owner}")])
+        notes.append("posted to Discord" if ok else f"Discord: {m or 'no webhook set'}")
+    return notes
+
+
+@st.fragment(run_every="10s")
+def match_live(slot):
+    """Polls every 10 seconds while the Match tracker is switched on: the game's live ranked message, coins every 30 s, the ladder when a round
+    ends. Everything stays in this session; finished rounds are written to the PLL Matches tab."""
+    ss = st.session_state
+    owner = link_owner()
+    T = ss.setdefault("_mt", PM.Tracker(owner))
+    now = int(time.time() * 1000)
+    ranked, why_r = PR.fetch_ranked(wait=4)
+    saved = None
+    try:
+        saved = link_load(slot) if slot else None
+    except Exception:
+        pass
+    hud = g = None
+    if saved:
+        try:
+            if now - ss.get("_mt_hud_t", 0) > 30000:
+                _, ss["_mt_hud"] = PLK.get_hud(saved)
+                ss["_mt_hud_t"] = now
+            hud = ss.get("_mt_hud")
+            idle_old = not (ranked or {}).get("active") and now - ss.get("_mt_g_t", 0) > 300000
+            if idle_old or ("rank" not in T.base and now - ss.get("_mt_g_t", 0) > 60000) or (T.pending and now >= ss.get("_mt_fin", 0)):
+                g = PLK.get_garage(saved)
+                ss["_mt_g_t"] = now
+        except Exception as e:
+            ss["_mt_err"] = why(e, 120)
+    snap = PM.snapshot(now, ranked, hud, g)
+    for kind, info in T.update(snap):
+        if kind == "ended":
+            ss["_mt_fin"] = now + 25000  # the ladder takes a moment to move after a round
+    if T.pending and now >= ss.get("_mt_fin", 0) and (g is not None or not saved):
+        row = T.finish(snap)
+        if row:
+            ss["_mt_notes"] = _match_save(owner, row)
+    # ---- what to show
+    st.caption(f"Last check {dt.datetime.now():%H:%M:%S}" + ("" if ranked else f" · the game did not answer ({why_r})") + (f" · {ss['_mt_err']}" if ss.get("_mt_err") else ""))
+    c = st.columns(4)
+    state = "Round running" if snap["active"] else ("Waiting" if ranked else "No answer")
+    c[0].metric("State", state, f"{snap['racing']} racing, {snap['queued']} queued" if ranked else None, delta_color="off")
+    c[1].metric("Track", snap["track"] or "-", f"{snap['mode']} · {snap['laps']} laps" if snap["mode"] else None, delta_color="off")
+    b = T.base
+    c[2].metric("Coins", f"{b['coins']:,}" if b.get("coins") is not None else "-")
+    c[3].metric("Ladder", f"P{b['rank']} of {b.get('of')}" if b.get("rank") is not None else "-", f"tier {b['tier']}" if b.get("tier") is not None else None, delta_color="off")
+    if T.cur:
+        st.info(f"Round in progress since {(now - T.cur['start']) // 1000}s ago · peak {T.cur['peak']} racing. The result appears here a few seconds after it ends.")
+    elif T.pending:
+        st.info("Round finished. Reading the ladder, one moment.")
+    if ss.get("_mt_notes"):
+        st.caption("📄 Last round: " + ", ".join(ss["_mt_notes"]))
+    if T.done:
+        st.markdown("**Rounds tracked this session**")
+        st.dataframe(pd.DataFrame([{"Round": r.get("track") or "-", "Mode": r.get("mode"), "Minutes": round((r["end"] - r["start"]) / 60000, 1), "Peak racing": r.get("peak"),
+                                    "Coins": r["coins_d"], "Pit Bucks": r["pit_d"], "Ladder": r["rank_d"], "Now": f"P{r['after']['rank']}" if r["after"].get("rank") else "-"} for r in T.done]),
+                     hide_index=True, width="stretch")
+
+
+def tab_match(d):
+    st.subheader("Match tracker")
+    st.caption("Watches ranked rounds from the game's live feed and records what each one changed. It checks every 10 seconds while this page is open and switched on, so it is near-live, "
+               "not lap-by-lap. With a game account connected it also tracks coins and ladder position. Finished rounds go to the PLL Matches tab.")
+    slots = []
+    try:
+        if link_key() and len(link_key()) >= 24:
+            slots = [x for x in link_used(link_owner()) if link_load(x)]
+    except Exception:
+        pass
+    slot = st.selectbox("Game account to follow", slots, key="mt_slot") if slots else None
+    if not slot:
+        st.info("No connected game account, so only the round itself is tracked (no coins or ladder). Connect one under Profile, Account.")
+    c1, c2 = st.columns(2)
+    on = c1.toggle("Track ranked rounds now", key="mt_on")
+    c2.checkbox("Post each result to Discord", key="mt_discord", disabled=not (dcfg("updates_webhook") or dcfg("announce_webhook")),
+                help="Uses the updates webhook (or the announce one) under [discord] in Secrets.")
+    if on:
+        st.session_state.pop("_mt", None) if st.session_state.get("_mt") and st.session_state["_mt"].owner != link_owner() else None
+        match_live(slot)
+    else:
+        st.caption("Switched off. Turn it on before the round and leave this page open; it stops when you leave the page or close the tab.")
+        if st.session_state.get("_mt") and st.session_state["_mt"].done:
+            st.markdown("**Rounds tracked this session**")
+            st.dataframe(pd.DataFrame([{"Round": r.get("track") or "-", "Coins": r["coins_d"], "Pit Bucks": r["pit_d"], "Ladder": r["rank_d"]} for r in st.session_state["_mt"].done]), hide_index=True, width="stretch")
+
+
 def tab_synergy(d, admin, role):
     """Pair synergy. Admins see every team; a team login sees its own pairs."""
     syn = d["syn"]
@@ -3649,6 +3748,8 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
         tab_ranked(d, section=sub)
     elif page == "Synergy" and admin:
         tab_synergy(d, admin, role)
+    elif page == "Match" and admin:
+        tab_match(d)
     elif page == "Accounts" and admin:
         tab_accounts_admin(d)
     elif page == "Trends":
@@ -4437,7 +4538,7 @@ def _main(pov=None):
             st.selectbox(lbl("🎨", "Colors"), _po, key="palette", format_func=lambda k: "Gold and silver (admin)" if k == "admin" else k, help="Pick the color palette you want the app drawn in. It does not change what you can open.")
         if menu_layout:
             main_pages = ["Home", "Build", "Knowledge", "Ranked", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
-            admin_pages = ["Announce", "Synergy", "Accounts"] + (["Assistant"] if ai_on() else []) if admin else []
+            admin_pages = ["Announce", "Synergy", "Match", "Accounts"] + (["Assistant"] if ai_on() else []) if admin else []
             page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
             st.divider()
         else:
@@ -4486,11 +4587,11 @@ def _main(pov=None):
         return
     ribbon(d, role, admin, mine_drivers)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
-              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
+              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Match": "⏱ Match", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
     names += ["Teams", "Trends"]
     if admin:
-        names += ["Synergy", "Accounts"] + (["Assistant"] if ai_on() else [])
+        names += ["Synergy", "Match", "Accounts"] + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
     names += ["Notes"]
@@ -4513,6 +4614,8 @@ def _main(pov=None):
     if admin:
         with tabs["Synergy"]:
             tab_synergy(d, admin, role)
+        with tabs["Match"]:
+            tab_match(d)
         with tabs["Accounts"]:
             tab_accounts_admin(d)
         if ai_on():

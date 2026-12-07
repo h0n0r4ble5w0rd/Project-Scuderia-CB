@@ -1,9 +1,14 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.20"
+BETA_VERSION = "1.0-alpha.21"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.21", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Match tracker",
+         added=[
+             "**Match tracker (admins):** switch it on before a ranked round and it follows the game's live feed every 10 seconds: when the round starts and ends, the track, how many are racing, and, with a game account connected, what the round did to your coins, Pit Bucks and ladder rank.",
+             "**Rounds are saved** to a new PLL Matches tab, and can be posted to Discord when a round finishes.",
+         ]),
     dict(v="1.0-alpha.20", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Gold and silver, pick your colors",
          added=[
              "**Pick your colors:** admins, and players with drivers on more than one team, get a Colors picker in the side menu. It only changes the look, never what you can open.",
