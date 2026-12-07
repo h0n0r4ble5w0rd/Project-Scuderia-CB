@@ -1,9 +1,20 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.26"
+BETA_VERSION = "1.0-alpha.27"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.27", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Deeper build reading; Match removed",
+         added=[
+             "**Builds are read, not shown as text (Telemetry, Builds):** each racer's build is split into Engine, Handling, Aero and Reliability part levels with totals, a Pit view (Tyre, Fuel, Mechanic, Composure and the tyre plan), a Driver view (Pace, Focus, Control, Craft, Intel, Nerve) and their cards. Anything not recognised is listed under Unread.",
+             "**Saved races carry the split too:** the PLL Telemetry tab gets columns for each area, pit, driver attributes and cards.",
+         ],
+         better=[
+             "**Use counts on the Skills and Sponsors tabs filled and corrected** from the game, and Bulkhead and Roll Cage added.",
+         ],
+         fixed=[
+             "**Match tracker removed:** the Match page, its code and its tab are gone. Telemetry is unchanged.",
+         ]),
     dict(v="1.0-alpha.26", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Sync handles from PLL",
          added=[
              "**Sync handles from PLL (admins):** on Race data, one button reads every team page on the game site (Edge, BMW, Carbon, Ferrari, Snow), matches members to your roster by name and fills blank handles on Settings. Saved handles are never changed; single leftovers show as guesses you tick.",
@@ -32,11 +43,6 @@ BETA_PATCHES = [
          added=[
              "**Telemetry (admins):** record a ranked race in your own browser with the small recorder script, upload the file, and see lap times, lap gains against any rival, running order by lap, top and average speeds, events and every racer's build.",
              "**Saved races:** one row per racer goes to a new PLL Telemetry tab, so builds and results can be compared across races.",
-         ]),
-    dict(v="1.0-alpha.21", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Match tracker",
-         added=[
-             "**Match tracker (admins):** switch it on before a ranked round and it follows the game's live feed every 10 seconds: when the round starts and ends, the track, how many are racing, and, with a game account connected, what the round did to your coins, Pit Bucks and ladder rank.",
-             "**Rounds are saved** to a new PLL Matches tab, and can be posted to Discord when a round finishes.",
          ]),
     dict(v="1.0-alpha.20", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Gold and silver, pick your colors",
          added=[

@@ -6,6 +6,8 @@ import gzip
 import json
 import math
 
+import pll_build as PB
+
 BUILD_SKIP = {"banner", "country", "avatar", "icon", "color", "colour", "flag"}
 
 
@@ -181,6 +183,17 @@ def events(rec, names):
     return out
 
 
+def builds(rec):
+    """[(racer name, parsed build)] for every racer: car parts by group, pit and driver attributes, cards (see pll_build)."""
+    out = []
+    for i, r in enumerate((rec.get("hello") or {}).get("racers") or []):
+        raw = r if isinstance(r, dict) else {}
+        f = _flat(raw)
+        name = next((str(raw[k]) for k in ("handle", "name", "driver", "displayName", "username") if raw.get(k)), f"Racer {i + 1}")
+        out.append((name, PB.parse(raw)))
+    return out
+
+
 def structure(rec):
     """Field names the recording holds, for checking what the game sends."""
     h = rec.get("hello") or {}
@@ -198,6 +211,7 @@ def sheet_rows(rec, owner, stamp):
     sp = {r["Racer"]: r for r in speeds(rec, names)}
     h = rec.get("hello") or {}
     out = []
+    bl = dict(builds(rec))
     for r in rs:
         n = r["idx"]
         lt = [row[n] for row in L["times"]] if L else []
@@ -206,8 +220,9 @@ def sheet_rows(rec, owner, stamp):
         out.append([stamp, owner, rec.get("recordedAt", ""), str((h.get("track") or {}).get("name") or (h.get("track") or {}).get("id") or ""), h.get("laps", ""), "yes" if h.get("ranked") else "",
                     r["name"], "me" if h.get("myIdx") == n else "", rr.get("Pos", ""), rr.get("Best lap", best if best is not None else ""), rr.get("Gap to winner", ""), rr.get("Stops", ""),
                     sp.get(r["name"], {}).get("Top speed", ""), " | ".join("" if x is None else f"{x:.3f}" for x in lt),
-                    json.dumps({k: v for k, v in r.items() if k not in ("idx", "name")}, ensure_ascii=False)[:2000]])
+                    json.dumps({k: v for k, v in r.items() if k not in ("idx", "name")}, ensure_ascii=False)[:2000],
+                    *[PB.line(bl.get(r["name"], {}), g) for g in ("Engine", "Handling", "Aero", "Reliability", "Pit", "Driver")], ", ".join((bl.get(r["name"]) or {}).get("Cards", []))])
     return out
 
 
-SHEET_HEADER = ["Logged", "Owner", "Recorded", "Track", "Laps", "Ranked", "Racer", "Me", "Finish", "Best lap", "Gap to winner", "Stops", "Top speed", "Lap times (s)", "Build"]
+SHEET_HEADER = ["Logged", "Owner", "Recorded", "Track", "Laps", "Ranked", "Racer", "Me", "Finish", "Best lap", "Gap to winner", "Stops", "Top speed", "Lap times (s)", "Build", "Engine build", "Handling build", "Aero build", "Reliability build", "Pit build", "Driver attributes", "Cards"]

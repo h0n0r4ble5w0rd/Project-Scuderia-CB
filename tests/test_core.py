@@ -1,7 +1,7 @@
 """Run with: python -m pytest tests  (or: python tests/test_core.py). Pure-module checks, no Streamlit and no network."""
 import os, sys, re
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import pll_match as PM, pll_telemetry as PTL, pll_session as SS, pll_throttle as PT, pll_accounts as AC, pll_car, combo_visual, pll_discord as D, pll_claim as CL
+import pll_build as PB, pll_telemetry as PTL, pll_session as SS, pll_throttle as PT, pll_accounts as AC, pll_car, combo_visual, pll_discord as D, pll_claim as CL
 
 
 def test_session_tokens():
@@ -137,20 +137,6 @@ def test_access_roles():
     assert all(v != "admin" or r == 3 for (r, c), v in fx.items())          # fixes never make a new admin
 
 
-def test_match_tracker():
-    T = PM.Tracker("a")
-    rk = lambda act, n=0: {"active": act, "track": "Monza" if act else "", "mode": "Sprint", "laps": 5, "pit": False, "racing": n, "queued": 0, "at": 0}
-    gg = lambda rank, c: {"coins": c, "pit_bucks": 1, "ladder": {"rank": rank, "of": 9, "tier": 2}}
-    T.update(PM.snapshot(1000, rk(False), None, gg(10, 50)))
-    assert T.update(PM.snapshot(2000, rk(True, 3)))[0][0] == "start"
-    T.update(PM.snapshot(3000, rk(True, 7)))
-    assert T.update(PM.snapshot(62000, rk(False)))[0][0] == "ended"
-    row = T.finish(PM.snapshot(90000, rk(False), None, gg(8, 90)))
-    assert (row["rank_d"], row["coins_d"], row["peak"]) == (2, 40, 7) and "up 2 to P8" in PM.summary(row)
-    assert len(PM.to_row("a", row, 0)) == len(PM.HEADER)
-    assert T.update(PM.snapshot(5, None)) == []          # a failed read changes nothing
-
-
 def test_telemetry():
     L, rate, sp = 1000, 30, [100, 125]
     snaps = [{"tick": 100 + k, "s": [min(v * max(0, k / rate - 1), 3 * L) for v in sp], "v": sp} for k in range(40 * rate)]
@@ -174,3 +160,17 @@ def test_team_handles():
     st = {r["driver"] or r["handle"]: r["status"] for r in S.plan_handles(ro, {"Edge": mem})}
     assert st == {"H0n0r": "Known", "Ime": "Fill", "Gone": "No match", "newguy": "Not in roster"}
     assert S.find_team_slug("SF26", get=lambda p: '{"teams":[{"slug":"scuderia-ferrari-hp","tag":"SF26"}]}') == "scuderia-ferrari-hp"
+
+
+def test_build_reader():
+    a = {"handle": "x", "car": {"engine": {"Engine": 8, "compressor": 7, "launch_map": 6}, "handling": {"antiRoll": 3, "brakeDiscs": 2}}, "pit": {"tyre": 5, "fuel": 4},
+         "stats": {"pace": 70, "racecraft": 50, "intellect": 45}, "cards": [{"name": "Turbocharger", "rank": "gold"}], "tyres": "Soft-Hard"}
+    p = PB.parse(a)
+    assert p["Engine"] == {"Engine": 8, "Compressor": 7, "Launch Map": 6} and p["Handling"] == {"Anti-Roll": 3, "Brake Discs": 2}
+    assert p["Pit"] == {"Tyre": 5, "Fuel": 4} and p["Driver"] == {"Pace": 70, "Craft": 50, "Intel": 45} and p["Cards"] == ["Turbocharger"] and p["Tyre plan"] == ["Soft-Hard"]
+    assert PB.total(p, "Engine") == 21 and PB.line(p, "Engine").startswith("Engine 8 · Compressor 7")
+    q = PB.parse({"setup": [{"part": "Aerodynamics", "level": 7}, {"part": "ECU", "value": "4"}], "driver": {"Nerve": 38}})
+    assert q["Aero"] == {"Aerodynamics": 7} and q["Reliability"] == {"ECU": 4} and q["Driver"] == {"Nerve": 38}
+    rec = {"snapshots": [{}], "hello": {"racers": [{"handle": "me", **a}]}}
+    row = PTL.sheet_rows(rec, "o", "t")[0]
+    assert len(row) == len(PTL.SHEET_HEADER) and row[15].startswith("Engine 8")
