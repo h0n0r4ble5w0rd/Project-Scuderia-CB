@@ -13,6 +13,29 @@ import streamlit as st
 
 import html as html_mod
 import importlib
+import glob
+import sys
+
+
+def _refresh_local_modules():
+    """Streamlit keeps imported modules between updates, so after a redeploy a running app can hold an older copy of one of our own files
+    and fail with a missing-function error. Reload each of our modules once per process, and again whenever its file changes."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in glob.glob(os.path.join(here, "*.py")):
+        name = os.path.basename(path)[:-3]
+        mod = sys.modules.get(name)
+        if mod is None or name == "streamlit_app" or name.startswith("test"):
+            continue
+        try:
+            mt = os.path.getmtime(path)
+            if getattr(mod, "_loaded_mtime", None) != mt:
+                importlib.reload(mod)
+                mod._loaded_mtime = mt
+        except Exception:
+            pass
+
+
+_refresh_local_modules()
 import pll_logic as L
 import pll_scan as SC
 import pll_accounts as AC
@@ -533,9 +556,9 @@ def revalidate_session():
         return
     try:
         links = AC.user_links(accounts_rows(), user)
+        acc = _access_for(links) if links else {"role": None, "own": {}, "teams": []}
     except Exception:
         return
-    acc = _access_for(links) if links else {"role": None, "own": {}, "teams": []}
     if not acc["role"]:
         forget()
         st.session_state["_revoked"] = True

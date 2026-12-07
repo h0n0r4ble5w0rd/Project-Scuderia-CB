@@ -1,9 +1,13 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.22"
+BETA_VERSION = "1.0-alpha.23"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.23", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Fix: linking and sign-in after an update",
+         fixed=[
+             "**Linking and sign-in after an update:** after a new version went live, the running app could keep an older copy of part of itself and fail when a player claimed a driver or signed in. The app now refreshes its own files itself.",
+         ]),
     dict(v="1.0-alpha.22", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Race telemetry",
          added=[
              "**Telemetry (admins):** record a ranked race in your own browser with the small recorder script, upload the file, and see lap times, lap gains against any rival, running order by lap, top and average speeds, events and every racer's build.",
