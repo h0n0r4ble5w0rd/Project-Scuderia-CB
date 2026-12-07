@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      1.9
+// @version      2.0
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations. It only listens; it never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -87,8 +87,15 @@
     queueRace(rec);
     sendToApp(rec, false);
   }
+  // Smaller upload: round long decimals (3 places is far finer than the telemetry needs).
+  function compact(race) { return JSON.stringify(race, function (k, v) { return typeof v === "number" && !Number.isInteger(v) ? Math.round(v * 1000) / 1000 : v; }); }
+  function post(url, obj, ok, fail, timeout) {
+    GM_xmlhttpRequest({ method: "POST", url: url, timeout: timeout, headers: { "Content-Type": "text/plain" }, data: JSON.stringify(obj),
+      onload: function (r) { var j = null; try { j = JSON.parse(r.responseText); } catch (_) {} ok(j, r); },
+      onerror: function () { fail("no connection"); }, ontimeout: function () { fail("timed out"); } });
+  }
   function raceId(race) {
-    return race.recordedAt.replace(/[^0-9A-Za-z]/g, "").slice(0, 17) + "-" + String((race.hello || {}).room || "race").replace(/[^0-9A-Za-z]/g, "").slice(0, 20) + "-" + String((race.hello || {}).myIdx ?? "unknown");
+    return race.recordedAt.replace(/[^0-9A-Za-z]/g, "").slice(0, 17) + "-" + String((race.hello || {}).room || "race").replace(/[^0-9A-Za-z]/g, "").slice(0, 20) + "-" + String((race.hello || {}).myIdx ?? "unknown") + (race.finish || race.endedBy ? "" : "-partial");   // a mid-race send never blocks the finished one
   }
   function sendToApp(race, force) {
     var c = cfg(), url = c.url, key = c.key, label = c.label;
@@ -98,24 +105,26 @@
     if (!force && id === lastSentId) return;
     if (!window.CompressionStream) { appStatus = "App upload unavailable: compression not supported"; return; }
     appSending = true;
-    appStatus = "App upload: sending";
-    new Response(new Blob([JSON.stringify(race)]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer().then(function (buf) {
-      var bytes = new Uint8Array(buf), binary = "";
-      for (var i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-      GM_xmlhttpRequest({ method: "POST", url: url, timeout: 120000,
-        headers: { "Content-Type": "text/plain" }, data: JSON.stringify({ key: key, id: id, label: label, data: btoa(binary) }),
-        onload: function (response) {
+    function upload() {
+      appStatus = "App upload: sending";
+      new Response(new Blob([compact(race)]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer().then(function (buf) {
+        var bytes = new Uint8Array(buf), binary = "";
+        for (var i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+        post(url, { key: key, id: id, label: label, data: btoa(binary) }, function (r, resp) {
           appSending = false;
-          var r = null;
-          try { r = JSON.parse(response.responseText); } catch (_) {}
-          if (r && r.ok) { lastSentId = id; appStatus = r.duplicate ? "App upload: already in the app" : "App upload saved. Open Telemetry in the app."; }
+          if (r && r.ok) { lastSentId = id; appStatus = r.duplicate ? "App upload: already in the app" : "App upload saved (" + Math.round(bytes.length / 1024) + " KB). Open Telemetry in the app."; }
           else if (r && r.error) appStatus = "App upload rejected: " + r.error + (r.error === "bad key" ? " (check the key)" : "");
-          else appStatus = "App upload failed (HTTP " + response.status + "). Check the web app URL and access (Anyone).";
-        },
-        onerror: function () { appSending = false; appStatus = "App upload failed (no connection)."; },
-        ontimeout: function () { appSending = false; appStatus = "App upload timed out. Check the app before retrying."; }
-      });
-    }).catch(function () { appSending = false; appStatus = "App compression failed."; });
+          else appStatus = "App upload failed (HTTP " + resp.status + "). Check the web app URL and access (Anyone).";
+        }, function (why) { appSending = false; appStatus = "App upload failed (" + why + ")."; }, 120000);
+      }).catch(function () { appSending = false; appStatus = "App compression failed."; });
+    }
+    if (!force) { upload(); return; }
+    // A manual re-send first asks whether the race is already there, so nothing is uploaded twice.
+    appStatus = "App upload: checking";
+    post(url, { key: key, id: id, check: true }, function (r) {
+      if (r && r.ok && r.duplicate) { appSending = false; lastSentId = id; appStatus = "App upload: already in the app"; }
+      else upload();
+    }, function () { upload(); }, 30000);
   }
   GM_registerMenuCommand("Configure PLL app upload", function () {
     var url = prompt("Paste your Google Apps Script web app URL:", GM_getValue("pll_app_url", ""));

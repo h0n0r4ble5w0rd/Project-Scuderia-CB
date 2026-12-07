@@ -1,9 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.29"
+BETA_VERSION = "1.0-alpha.30"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.30", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Lighter, safer race uploads",
+         better=[
+             "**Smaller uploads:** the recorder rounds long decimals before compressing, and the panel shows the size sent.",
+             "**No double uploads:** a manual re-send first asks the sheet whether the race is already there. A mid-race send is kept apart from the finished race, so it can no longer block it.",
+             "**Faster, tidier sheet:** the Apps Script finds duplicates without reading the whole tab and removes the oldest whole races past 2,900 rows, so the tab stays within what the app reads.",
+         ]),
     dict(v="1.0-alpha.29", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Recorder with advisory panel",
          added=[
              "**Recorder 1.8:** the recorder now also shows a read-only panel during a race (fuel, tyre, wear, nitro, pit, weather, your starting setup). It only listens and never sends anything to the game.",
