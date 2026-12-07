@@ -18,6 +18,7 @@ function doPost(e) {
     var body = JSON.parse(e.postData.contents);
     var key = PropertiesService.getScriptProperties().getProperty("UPLOAD_KEY");
     if (!key || body.key !== key) return out_({ ok: false, error: "bad key" });
+    if (body.action === "guidance") return out_(guidance_(body));   // read-only: summaries for the recorder's panel
     var id = String(body.id || "").replace(/[^A-Za-z0-9:_.\-]/g, "").slice(0, 60);
     if (!id) return out_({ ok: false, error: "no id" });
     if (body.check) {   // quick "is this race already here?" without sending the data
@@ -49,6 +50,37 @@ function doPost(e) {
   } finally {
     try { lock.releaseLock(); } catch (x) {}
   }
+}
+
+// League history for the recorder's panel, read from the "PLL Telemetry" tab (one row per racer per saved race). Only summaries leave the sheet: counts, lap times and averages, plus the asking racer's own record.
+function guidance_(b) {
+  var sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("PLL Telemetry");
+  if (!sh || sh.getLastRow() < 2) return { ok: true, races: 0 };
+  var rows = sh.getRange(2, 1, Math.min(sh.getLastRow() - 1, 5000), 13).getValues();   // A:M = Logged .. Top speed
+  var low = function (x) { return String(x == null ? "" : x).trim().toLowerCase(); };
+  var tn = low(b.track), ti = low(b.trackId), laps = Number(b.laps) || 0, me = low(b.racer);
+  var onTrack = rows.filter(function (r) { var t = low(r[3]); return t && (t === tn || t === ti); });
+  var sameLaps = onTrack.filter(function (r) { return laps && Number(r[4]) === laps; });
+  var use = sameLaps.length >= 3 ? sameLaps : onTrack;
+  var num = function (x) { var n = Number(x); return isFinite(n) && x !== "" ? n : null; };
+  var avg = function (a) { return a.length ? Math.round(a.reduce(function (s, x) { return s + x; }, 0) / a.length * 1000) / 1000 : null; };
+  var races = {}, record = null, winBest = [], podStops = [], top = null, mine = { races: 0, best: null, fin: [] };
+  use.forEach(function (r) {
+    races[String(r[2])] = 1;
+    var lap = num(r[9]), fin = num(r[8]), stops = num(r[11]), sp = num(r[12]);
+    if (lap && (!record || lap < record.lap)) record = { lap: lap, racer: String(r[6]) };
+    if (fin === 1 && lap) winBest.push(lap);
+    if (fin && fin <= 3 && stops != null) podStops.push(stops);
+    if (sp && (top == null || sp > top)) top = sp;
+    if (me && low(r[6]) === me) {
+      mine.races += 1;
+      if (lap && (mine.best == null || lap < mine.best)) mine.best = lap;
+      if (fin) mine.fin.push(fin);
+    }
+  });
+  var n = Object.keys(races).length;
+  return { ok: true, races: n, laps: use.length && use === sameLaps ? laps : 0, record: record, winnerBest: avg(winBest), podiumStops: avg(podStops),
+           topSpeed: top, mine: { races: mine.races, best: mine.best, avgFinish: avg(mine.fin) } };
 }
 
 // The next race number: R0001, R0002, ... kept in a script property, so a number is never reused after old races are removed.

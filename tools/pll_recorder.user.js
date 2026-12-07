@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      2.1
-// @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations. It only listens; it never sends anything to the game.
+// @version      2.2
+// @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens; it never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
@@ -17,8 +17,8 @@
 (function () {
   "use strict";
   // ===== SET THESE TWO LINES (keep the quotes) =====
-  var UPLOAD_URL = "";   // your Apps Script web app URL, ends in /exec
-  var UPLOAD_KEY = "";   // the same value as UPLOAD_KEY in Apps Script
+  var UPLOAD_URL = ""; // your Apps Script web app URL, ends in /exec
+  var UPLOAD_KEY = ""; // the same value as UPLOAD_KEY in Apps Script
   var UPLOAD_LABEL = ""; // optional: your driver name
   // =================================================
   // Grants run in Tampermonkey's isolated world; intercept the page's socket.
@@ -27,9 +27,9 @@
   if (!NativeWS || page.__pllRec || page.__pllAdvisoryInstalled) return;
   page.__pllAdvisoryInstalled = true;
   var rec = null, button = null, panel = null, latest = {}, lastMessage = 0, sending = false, done = false, lastSentId = "";
-  var syncStatus = "", appStatus = "App upload: not configured", appSending = false;
+  var syncStatus = "", appStatus = "App upload: not configured", appSending = false, guide = null, guideStatus = "";
   var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit"];
-  var tyreNames = { 0: "Soft", 2: "Hard", 3: "Intermediate", 4: "Wet" };
+  var tyreNames = { 0: "Soft", 1: "Medium", 2: "Hard", 3: "Intermediate", 4: "Wet" };
 
   function cfg() {
     return { url: UPLOAD_URL || GM_getValue("pll_app_url", ""), key: UPLOAD_KEY || GM_getValue("pll_app_key", ""), label: UPLOAD_LABEL || GM_getValue("pll_app_label", "") };
@@ -45,6 +45,7 @@
     done = false;
     lastMessage = Date.now();
     resetAppStatus();
+    loadGuidance(hello);
     showButton("Recording a race… (click to send what is recorded)", false);
   }
   function onMsg(ev) {
@@ -79,7 +80,7 @@
       endRace();
     }
   }
-  // The race is over (the game said so, or its data stopped coming): send it once.
+  // Only a finish message automatically ends and uploads a race.
   function endRace() {
     if (done || !rec) return;
     done = true;
@@ -125,6 +126,24 @@
       if (r && r.ok && r.duplicate) { appSending = false; lastSentId = id; appStatus = "App upload: already in the app" + (r.shortId ? " as race " + r.shortId : ""); }
       else upload();
     }, function () { upload(); }, 30000);
+  }
+  // League history: asks the Apps Script to read the PLL Telemetry tab of your sheet for this track (past results, lap record, how many stops podium finishers made, your own record).
+  function loadGuidance(h) {
+    guide = null;
+    var c = cfg();
+    if (!c.url || !c.key) { guideStatus = "Set the app upload to see league history"; return; }
+    var t = h.track || {}, tn = t.name || h.trackSlug || "", ti = t.id || h.trackSlug || "";
+    var meR = (h.racers || [])[h.myIdx] || {}, racer = meR.handle || meR.name || meR.driver || meR.displayName || meR.username || "";
+    var ck = "pll_guide|" + (ti || tn) + "|" + (h.laps || "") + "|" + racer;
+    var cached = GM_getValue(ck, null);
+    if (cached && cached.g && Date.now() - cached.at < 6 * 3600 * 1000) { guide = cached.g; guideStatus = ""; return; }
+    guideStatus = "Reading your sheet…";
+    post(c.url, { key: c.key, action: "guidance", track: String(tn), trackId: String(ti), laps: h.laps || 0, racer: String(racer) }, function (r, resp) {
+      if (r && r.ok) { guide = r; guideStatus = ""; try { GM_setValue(ck, { at: Date.now(), g: r }); } catch (_) {} }
+      else if (r && r.error === "bad key") guideStatus = "History: bad key";
+      else if (r && r.error) guideStatus = "History needs the updated Apps Script";
+      else guideStatus = "History unavailable (HTTP " + resp.status + ")";
+    }, function (why) { guideStatus = "History unavailable (" + why + ")"; }, 30000);
   }
   GM_registerMenuCommand("Configure PLL app upload", function () {
     var url = prompt("Paste your Google Apps Script web app URL:", GM_getValue("pll_app_url", ""));
@@ -212,7 +231,7 @@
     if (!button.isConnected) document.body.appendChild(button);
     if (!panel) {
       panel = document.createElement("div");
-      panel.style.cssText = "position:fixed;right:12px;bottom:55px;z-index:2147483646;padding:12px;background:#15171d;color:#fff;border:1px solid #888;border-radius:10px;width:250px;font:12px/1.5 system-ui;white-space:pre-line;pointer-events:none";
+      panel.style.cssText = "position:fixed;right:12px;bottom:55px;z-index:2147483646;padding:18px;background:#12151b;color:#f4f5f8;border:1px solid #30343d;border-radius:16px;width:340px;max-width:calc(100vw - 60px);max-height:70vh;overflow:auto;box-sizing:border-box;font:12px/1.45 system-ui;box-shadow:0 12px 40px #0008";
     }
     if (!panel.isConnected) document.body.appendChild(panel);
     return true;
@@ -249,45 +268,84 @@
     var warnings = [];
     if (/\blow fuel\b|\brunning out of fuel\b/i.test(hud)) warnings.push("Game reports low fuel: review fuel and pit options.");
     if (/\bswitch to safe\b/i.test(hud)) warnings.push("Game suggests Safe: review your strategy.");
+    // Pit-wall advice is game-provided text, not our own prediction.
+    var pitWall = hud.match(/\bpit wall\b[\s:–—-]*(box for (?:inter|wet|soft|med(?:ium)?|hard)|stay out)\b/i);
+    if (pitWall) warnings.push("Game pit wall: " + pitWall[1] + ". Check conditions before acting.");
     return warnings;
   }
   function statusLines() { return (syncStatus ? syncStatus + "\n" : "") + appStatus; }
   function updatePanel() {
     if (!mount()) return;
-    if (!rec) { panel.textContent = "PLL ADVISORY\nWaiting for race\n" + appStatus; return; }
-    if (done) { panel.textContent = "PLL ADVISORY\nRace finished.\n" + statusLines(); return; }
-    if (!lastMessage || Date.now() - lastMessage > 5000) { panel.textContent = "PLL ADVISORY\nTelemetry paused or stale\n" + appStatus; return; }
-    var tyre = value("tyre", true), pit = value("pit", true), wx = value("wx", false);
-    var weather = "Unknown";
-    if (wx && typeof wx === "object") {
-      var out = wx.out || {};
-      weather = "Air: " + show(out.now == null ? null : out.now);
-      if (out.next != null) weather += " → " + out.next + (out.inS != null ? " in " + out.inS + "s" : "");
-      weather += "\nTrack values (raw): line " + show(wx.line == null ? null : wx.line) + ", off " + show(wx.off == null ? null : wx.off);
-      weather += "\nRain intensity (raw): " + show(wx.rain == null ? null : wx.rain);
-      if (out.now === "dry") weather += "\nDry air does not mean dry track.";
-    } else if (rec.hello && rec.hello.v7 && rec.hello.v7.weather === false) weather = "Weather disabled";
-    var stats = (rec.hello && rec.hello.youStats) || {};
-    var advice = gameWarnings();
-    if (wx && wx.out && typeof wx.out.next === "string" && wx.out.next) {
-      var countdown = wx.out.inS;
-      advice.push("Forecast: " + wx.out.next + (typeof countdown === "number" && isFinite(countdown) && countdown >= 0 ? " in about " + countdown + "s" : " expected") + ". Check track conditions.");
+    // Inspect page warnings before rebuilding the panel; no race text is treated as HTML.
+    var warnings = rec && !done ? gameWarnings() : [];
+    panel.replaceChildren();
+    function element(parent, tag, text, style) {
+      var e = document.createElement(tag); e.textContent = text == null ? "" : String(text);
+      if (style) e.style.cssText = style; parent.appendChild(e); return e;
     }
-    panel.textContent = "PLL ADVISORY · READ ONLY\n" + statusLines() + "\n" +
-      "ADVICE\n" + (advice.length ? advice.map(function (a) { return "• " + a; }).join("\n") : "No recognized alerts; keep monitoring.") + "\n\n" +
-      "Fuel: " + show(value("fuel", true), " laps (observed)") + "\n" +
-      "Tire: " + (tyre === null ? "Unknown" : (tyreNames[tyre] || "Code " + tyre)) + "\n" +
-      "Wear: " + show(value("wear", true), " (raw)") + "\n" +
-      "Pressure: " + show(value("press", true), "% (observed)") + "\n" +
-      "Nitro: " + show(value("nitro", true)) + "\n" +
-      "Pit: " + (pit === null ? "Unknown" : pit === 4 ? "Pit exit (code 4)" : "Code " + pit) + "\n" +
-      "Weather: " + weather + "\n" +
-      "STARTING SETUP\n" +
-      "Car  " + setupLine(stats.stats, [["Eng", "engine"], ["Hdl", "handling"], ["Aero", "aero"], ["Rel", "reliability"]]) + "\n" +
-      "Driver  " + setupLine(stats.driver, [["Pace", "pace"], ["Focus", "focus"], ["Ctrl", "control"], ["Race", "racecraft"], ["Int", "intellect"], ["Nerve", "nerve"]]) + "\n" +
-      "Crew  " + setupLine(stats.crew, [["Tyre", "tyreGun"], ["Fuel", "fuelRig"], ["Mech", "mechanics"], ["Calm", "calm"]]) + "\n" +
-      "Start tires: " + show(stats.tyres == null ? null : stats.tyres) + " · Fuel: " + show(stats.fuelStart == null ? null : stats.fuelStart) + "\n" +
-      "Observations only; no pit or tire advice.";
+    function row(label, val) {
+      var r = element(panel, "div", "", "display:flex;justify-content:space-between;gap:10px;padding:4px 0");
+      element(r, "span", label, "color:#a4a7b0"); element(r, "span", val, "text-align:right");
+    }
+    function section(name) { element(panel, "div", name, "border-top:1px solid #30343d;padding-top:12px;margin-top:12px;margin-bottom:7px;font-weight:650;font-size:12px"); }
+    function metric(label, val, pct, color) {
+      row(label, val);
+      var track=element(panel,"div","","height:6px;border-radius:6px;background:#30343d;margin:2px 0 8px;overflow:hidden");
+      if (typeof pct === "number" && isFinite(pct)) element(track,"div","","height:100%;border-radius:6px;width:"+Math.max(0,Math.min(100,pct))+"%;background:"+color);
+    }
+    var header=element(panel,"div","","display:flex;justify-content:space-between;align-items:center;gap:8px");
+    element(header,"strong","PLL Assistant","font-size:20px;letter-spacing:-.3px");
+    var state = !rec ? "Waiting" : done ? "Finished" : (!lastMessage || Date.now()-lastMessage>5000) ? "Paused" : "Live";
+    element(header,"span",state,"border-radius:20px;padding:3px 9px;background:"+(state==="Live"?"#123a28;color:#45de87":"#272b33;color:#c2c5cc"));
+    element(panel,"div","ADVISORY · READ ONLY","color:#a4a7b0;font-size:10px;letter-spacing:.7px;margin-top:6px");
+    if (!rec) { section("Race"); row("Status","Waiting for race"); section("Upload"); row("App",appStatus); return; }
+    var h=rec.hello||{}, stats=h.youStats||{}, car=stats.stats||{}, driver=stats.driver||{}, crew=stats.crew||{};
+    var paused = !done && (!lastMessage || Date.now()-lastMessage>5000);
+    section("Race");
+    row("Track",(h.track && h.track.name)||h.trackSlug||"Unknown");
+    row("Position / lap / gap","Not verified");
+    if (done || paused) {
+      row("Status",done?"Race finished":"Telemetry paused or stale");
+    } else {
+      var tyre=value("tyre",true), wear=value("wear",true), pressure=value("press",true), fuel=value("fuel",true), nitro=value("nitro",true), pit=value("pit",true), wx=value("wx",false);
+      metric("Tire wear (raw)",show(wear),wear,"#edb512");
+      metric("Pressure",show(pressure,"%"),pressure,"#2bc872");
+      row("Tire",tyre===null?"Unknown":(tyreNames[tyre]||"Code "+tyre));
+      row("Fuel",show(fuel," laps"));
+      row("Nitro",show(nitro));
+      row("Pit",pit===null?"Unknown":pit===4?"Pit exit (code 4)":"Code "+pit);
+      var out=wx && wx.out || {}, weather=wx ? show(out.now==null?null:out.now) : h.v7 && h.v7.weather===false ? "Disabled" : "Unknown";
+      if (wx && out.next != null) weather += " → "+out.next+(out.inS!=null?" in "+out.inS+"s":"");
+      row("Weather",weather);
+      if (wx) row("Track line / off (raw)",show(wx.line==null?null:wx.line)+" / "+show(wx.off==null?null:wx.off));
+      if(wx && out.now==="dry") element(panel,"div","Dry air does not mean dry track.","color:#a4a7b0;margin-top:5px");
+      section("Advice");
+      if (wx && typeof out.next==="string" && out.next) warnings.push("Forecast: "+out.next+(typeof out.inS==="number" && isFinite(out.inS) && out.inS>=0?" in about "+out.inS+"s":" expected")+". Check track conditions.");
+      if (guide && guide.podiumStops != null) warnings.push("League history: podium finishers here made about " + guide.podiumStops + " stop(s). An observation from past races, not advice.");
+      if (!warnings.length) warnings.push("Check fuel, tires and the game pit wall.");
+      warnings.forEach(function(w){element(panel,"div",w,"padding:4px 0;color:#e0e2e7")});
+    }
+    section("Starting setup");
+    row("Car",setupLine(car,[["Eng","engine"],["Hdl","handling"],["Aero","aero"],["Rel","reliability"]]));
+    row("Driver",setupLine(driver,[["Pace","pace"],["Focus","focus"],["Ctrl","control"],["Race","racecraft"],["Int","intellect"],["Nerve","nerve"]]));
+    row("Crew",setupLine(crew,[["Tyre","tyreGun"],["Fuel","fuelRig"],["Mech","mechanics"],["Calm","calm"]]));
+    row("Starting tires / fuel",show(stats.tyres==null?null:stats.tyres)+" / "+show(stats.fuelStart==null?null:stats.fuelStart));
+    section("League history (your sheet)");
+    if (guide) {
+      if (!guide.races) row("Races logged here", "None yet");
+      else {
+        row("Races logged here", guide.races + (guide.laps ? " (" + guide.laps + " laps)" : ""));
+        if (guide.record) row("Lap record", guide.record.lap + "s · " + guide.record.racer);
+        if (guide.winnerBest != null) row("Winners' best lap (avg)", guide.winnerBest + "s");
+        if (guide.podiumStops != null) row("Podium stops (avg)", guide.podiumStops);
+        if (guide.topSpeed != null) row("Top speed seen", guide.topSpeed);
+        if (guide.mine && guide.mine.races) row("You here", guide.mine.races + " race(s), best " + (guide.mine.best == null ? "?" : guide.mine.best + "s") + ", avg finish " + (guide.mine.avgFinish == null ? "?" : guide.mine.avgFinish));
+      }
+    } else row("Status", guideStatus || "Not loaded");
+    section("Recording");
+    row("App",appStatus);
+    if(syncStatus) row("Local",syncStatus);
+    element(panel,"div","Advisory only. You control the car.","color:#a4a7b0;margin-top:10px");
   }
   function PLLWS(url, protocols) {
     var ws = protocols === undefined ? new NativeWS(url) : new NativeWS(url, protocols);
@@ -299,7 +357,6 @@
   page.WebSocket = PLLWS;
   setInterval(updatePanel, 750);
   setInterval(flushQueue, 15000);
-  // If the race data simply stops (the finish message never came), treat the race as over and send it.
-  setInterval(function () { if (rec && !done && rec.n > 60 && Date.now() - lastMessage > 20000) { rec.endedBy = "idle"; endRace(); } }, 5000);
+  // A stalled stream remains paused. Use the menu to save a partial recording.
   flushQueue();
 })();
