@@ -231,3 +231,111 @@ def plan_ballast(rows, driver, today, new=None, old=None):
             if now == "" or not _same(now, target):
                 writes.append({"row": r, "col": c, "value": target})
     return writes, notes
+
+
+# ---- team pages: find every member handle under our teams (admin sync) ----
+TEAM_SLUGS = {"Edge": "name-locked", "BMW": "smazash-mbw-racing", "Carbon": "carbon", "Ferrari": "scuderia-ferrari-hp", "Snow": "the-snow-show"}
+TEAM_TAGS = {"Edge": "EDGE", "BMW": "BMW", "Carbon": "CRBN", "Ferrari": "SF26", "Snow": "SNOW"}
+SLUG_OK = re.compile(r"^[a-z0-9\-]{1,60}$")
+_SITE = "https://racing.mdesigns.dk"
+
+
+def _get(path, timeout=15):
+    req = urllib.request.Request(_SITE + path, headers={"User-Agent": "PLLAssistant/1.0 (league tracker, on request)"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https host
+        if r.status != 200:
+            raise ValueError(f"The site answered {r.status}.")
+        return r.read(3_000_000).decode("utf-8", "replace")
+
+
+def find_team_slug(tag, get=_get):
+    """The team page slug for an in-game tag such as SF26, from the site's team search. '' if not found."""
+    import json
+    t = re.sub(r"[^A-Za-z0-9]", "", tag or "")
+    if not t:
+        return ""
+    try:
+        teams = json.loads(get("/api/teams?q=" + urllib.parse.quote(t))).get("teams", [])
+    except Exception:
+        return ""
+    for x in teams:
+        if str(x.get("tag", "")).upper() == t.upper() and SLUG_OK.match(str(x.get("slug", ""))):
+            return x["slug"]
+    return ""
+
+
+def parse_team_members(html):
+    """[{handle, role, level}] from a team page. Principal and Engineer come from the member line; the rest are Drivers."""
+    out = []
+    for blk in re.findall(r"<li[^>]*tm-member[^>]*>(.*?)</li>", html or "", re.S):
+        m = re.search(r'href="/racers/([A-Za-z0-9_.\-]{1,40})"', blk)
+        if not m:
+            continue
+        txt = re.sub(r"<(style|svg|script).*?</\1>", " ", blk, flags=re.S)
+        txt = re.sub(r"<[^>]+>", " ", txt)
+        txt = re.sub(r"\s+", " ", txt)
+        role = re.search(r"(Principal|Engineer)\s*Driver level", txt)
+        lvl = re.search(r"Driver level\s*(\d{1,3})", txt)
+        out.append({"handle": m[1], "role": role[1] if role else "Driver", "level": int(lvl[1]) if lvl else None})
+    seen, uniq = set(), []
+    for x in out:
+        if x["handle"].lower() not in seen:
+            seen.add(x["handle"].lower())
+            uniq.append(x)
+    return uniq
+
+
+def fetch_team(team, get=_get):
+    """(slug, members) for one of our teams. Tries the known slug, then the tag search."""
+    for slug in [TEAM_SLUGS.get(team, ""), None]:
+        if slug is None:
+            slug = find_team_slug(TEAM_TAGS.get(team, ""), get)
+        if slug and SLUG_OK.match(slug):
+            try:
+                mem = parse_team_members(get("/teams/" + slug))
+            except Exception:
+                mem = []
+            if mem:
+                return slug, mem
+    return "", []
+
+
+def _norm(s):
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def plan_handles(roster, found):
+    """Match team-page members to roster drivers.
+    roster = {driver: {team, handle}}, found = {team: [members]}. Returns rows:
+    {team, driver, handle, status, role, level}. Status: Known (already saved), Fill (name matches), Guess (only one left on each side),
+    Not in roster (member with no driver), No match (driver with no member). Only Fill rows are safe to write without a look."""
+    rows = []
+    for team, mem in found.items():
+        drivers = [d for d, v in roster.items() if v.get("team") == team]
+        left = {m["handle"].lower(): m for m in mem}
+        todo = []
+        for d in drivers:
+            h = (roster[d].get("handle") or "").lstrip("@")
+            if h and h.lower() in left:
+                m = left.pop(h.lower())
+                rows.append(dict(team=team, driver=d, handle=m["handle"], status="Known", role=m["role"], level=m["level"]))
+            else:
+                todo.append(d)
+        todo2 = []
+        for d in todo:
+            n = _norm(d)
+            c = [m for m in left.values() if n and len(n) >= 3 and (n in _norm(m["handle"]) or _norm(m["handle"]) in n)] if n else []
+            if len(c) == 1 and not (roster[d].get("handle") or "").strip():
+                m = left.pop(c[0]["handle"].lower())
+                rows.append(dict(team=team, driver=d, handle=m["handle"], status="Fill", role=m["role"], level=m["level"]))
+            else:
+                todo2.append(d)
+        if len(todo2) == 1 and len(left) == 1 and not (roster[todo2[0]].get("handle") or "").strip():
+            m = left.popitem()[1]
+            rows.append(dict(team=team, driver=todo2[0], handle=m["handle"], status="Guess", role=m["role"], level=m["level"]))
+            todo2 = []
+        for d in todo2:
+            rows.append(dict(team=team, driver=d, handle=(roster[d].get("handle") or ""), status="No match", role="", level=None))
+        for m in left.values():
+            rows.append(dict(team=team, driver="", handle=m["handle"], status="Not in roster", role=m["role"], level=m["level"]))
+    return rows

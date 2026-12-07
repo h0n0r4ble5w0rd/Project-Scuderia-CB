@@ -2220,7 +2220,62 @@ def scan_profiles(d, drivers, write, profs=None):
     return out
 
 
+def sync_handles_panel(d):
+    """Admin: read every team page on the game site, fill blank handles on Settings, and (optionally) scan every driver's results."""
+    with st.expander("Sync handles from PLL (all teams)", expanded=not any(v.get("handle") for v in d["handles"].values())):
+        st.caption("Reads each team's page on the game site, matches members to your roster by name, and fills blank handles. Handles already saved are never changed. "
+                   "Matches by name are filled; single leftovers are shown as guesses for you to tick.")
+        also = st.checkbox("Also scan every driver's results afterwards (Daily, Vej, ladder tier)", value=True, key="shp_scan")
+        if st.button("Sync handles now", type="primary", key="shp_go"):
+            try:
+                with st.spinner("Reading team pages..."):
+                    ro = roster()
+                    found, slugs = {}, {}
+                    for t in sorted({v["team"] for v in ro.values() if v.get("team") in SC.TEAM_SLUGS}):
+                        slug, mem = SC.fetch_team(t)
+                        slugs[t] = slug
+                        if mem:
+                            found[t] = mem
+                    st.session_state["shp_out"] = (SC.plan_handles(ro, found), slugs)
+            except Exception as e:
+                save_error(e)
+        got = st.session_state.get("shp_out")
+        if not got:
+            return
+        rows, slugs = got
+        miss = [t for t, sl in slugs.items() if not sl]
+        if miss:
+            st.warning("No team page found for: " + ", ".join(miss))
+        st.dataframe(pd.DataFrame([{"Team": r["team"], "Driver": r["driver"], "Handle": r["handle"], "Result": r["status"], "Team role": r["role"], "Level": r["level"]} for r in rows]),
+                     hide_index=True, width="stretch")
+        fill = [r for r in rows if r["status"] == "Fill"]
+        guess = [r for r in rows if r["status"] == "Guess"]
+        ok_guess = [r for r in guess if st.checkbox(f"Accept guess: {r['driver']} = @{r['handle']}", key=f"shp_g_{r['driver']}")]
+        todo = {r["driver"]: r["handle"] for r in fill + ok_guess}
+        st.caption(f"{len(fill)} to fill by name, {len(guess)} guess(es), {sum(1 for r in rows if r['status'] == 'Known')} already saved, "
+                   f"{sum(1 for r in rows if r['status'] == 'Not in roster')} member(s) not in the roster.")
+        if st.button(f"Save {len(todo)} handle(s)" + (" and scan results" if also else ""), key="shp_save", disabled=not (todo or also)):
+            try:
+                if todo:
+                    save_handles(d, todo)
+                    d = load()
+                st.session_state.pop("shp_out", None)
+                if also:
+                    with st.spinner("Scanning results..."):
+                        res = scan_profiles(d, [x for x in d["handles"] if d["handles"][x].get("handle")], write=True)
+                    st.session_state["shp_done"] = f"Saved {len(todo)} handle(s); scanned {sum(1 for r in res if r['Status'] == 'Scanned')} driver(s), filled {sum(r['Filled'] for r in res)} cell(s)."
+                else:
+                    st.session_state["shp_done"] = f"Saved {len(todo)} handle(s)."
+                st.rerun()
+            except Exception as e:
+                save_error(e)
+
+
 def tab_scan(d, drivers, default):
+    if is_admin():
+        sync_handles_panel(d)
+    if st.session_state.get("shp_done"):
+        st.success(st.session_state.pop("shp_done"))
     st.subheader("Update race results from the site")
     st.caption("Reads the public profile page on the game site and updates the Daily and Vej cells for the days it shows, plus the ladder league tier. "
                "If the sheet and the game differ, the game's value is used. The site only lists a driver's last 10 races, so scan at least every 4 days.")

@@ -163,3 +163,14 @@ def test_telemetry():
         PTL.load(b"junk"); assert False
     except ValueError:
         pass
+
+
+def test_team_handles():
+    import pll_scan as S
+    li = lambda h, r, n: f'<li class="tm-member"><div class="tm-member-name"><a href="/racers/{h}">@{h}</a></div><style>.a{{}}</style>{r}Driver level {n}</li>'
+    mem = S.parse_team_members("".join([li("h0n0r4ble5w0rd", "Principal", 60), li("ime48550", "", 51), li("newguy", "", 4), li("<x>", "", 1)]))
+    assert [m["handle"] for m in mem] == ["h0n0r4ble5w0rd", "ime48550", "newguy"] and mem[0]["role"] == "Principal" and mem[1]["level"] == 51
+    ro = {"H0n0r": {"team": "Edge", "handle": "h0n0r4ble5w0rd"}, "Ime": {"team": "Edge", "handle": ""}, "Gone": {"team": "Edge", "handle": "old"}}
+    st = {r["driver"] or r["handle"]: r["status"] for r in S.plan_handles(ro, {"Edge": mem})}
+    assert st == {"H0n0r": "Known", "Ime": "Fill", "Gone": "No match", "newguy": "Not in roster"}
+    assert S.find_team_slug("SF26", get=lambda p: '{"teams":[{"slug":"scuderia-ferrari-hp","tag":"SF26"}]}') == "scuderia-ferrari-hp"

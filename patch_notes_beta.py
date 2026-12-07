@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.25"
+BETA_VERSION = "1.0-alpha.26"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.26", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Sync handles from PLL",
+         added=[
+             "**Sync handles from PLL (admins):** on Race data, one button reads every team page on the game site (Edge, BMW, Carbon, Ferrari, Snow), matches members to your roster by name and fills blank handles on Settings. Saved handles are never changed; single leftovers show as guesses you tick.",
+             "**Scan everyone after the sync:** an option runs the results scan for every driver with a handle, so Daily, Vej and ladder tiers fill in as in earlier versions.",
+         ],
+         better=[
+             "**All 28 roster handles filled**, including Ferrari (Scuderia Ferrari HP, SF26).",
+         ]),
     dict(v="1.0-alpha.25", tag="ALPHA", date="Dec 6", series="1.0 Alpha", title="Fix: two connected game accounts",
          fixed=[
              "**Account page error with two connected game accounts:** syncing a second game account crashed the page. Each connected account now has its own controls.",
