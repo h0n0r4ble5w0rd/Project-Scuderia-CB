@@ -191,11 +191,12 @@ def builds(rec):
         f = _flat(raw)
         name = next((str(raw[k]) for k in ("handle", "name", "driver", "displayName", "username") if raw.get(k)), f"Racer {i + 1}")
         out.append((name, PB.parse(raw)))
-    ys = (rec.get("hello") or {}).get("youStats")   # your own starting setup: car, driver, crew, start tyres and fuel
-    me = (rec.get("hello") or {}).get("myIdx")
-    if isinstance(ys, dict) and isinstance(me, int) and 0 <= me < len(out):
-        mine = PB.parse(ys)
-        base = out[me][1]
+    import pll_merge as PM   # every driver whose own setup was recorded (one, or several when recordings were combined)
+    for p in PM.perspectives(rec):
+        i = p["idx"]
+        if not (isinstance(p.get("youStats"), dict) and 0 <= i < len(out)):
+            continue
+        mine, base = PB.parse(p["youStats"]), out[i][1]
         for k, v in mine.items():
             if k == "Unread":
                 base["Unread"].update({f"youStats.{a}": b for a, b in v.items()})
@@ -217,6 +218,7 @@ def structure(rec):
 
 def sheet_rows(rec, owner, stamp):
     """One row per racer for the PLL Telemetry tab: race, result, lap times and the build as JSON."""
+    import pll_merge as PM
     rs = racers(rec)
     names = [r["name"] for r in rs]
     L = laps(rec)
@@ -231,7 +233,7 @@ def sheet_rows(rec, owner, stamp):
         rr = res.get(r["name"], {})
         best = min((x for x in lt if x), default=None)
         out.append([stamp, owner, rec.get("recordedAt", ""), str((h.get("track") or {}).get("name") or (h.get("track") or {}).get("id") or ""), h.get("laps", ""), "yes" if h.get("ranked") else "",
-                    r["name"], "me" if h.get("myIdx") == n else "", rr.get("Pos", ""), rr.get("Best lap", best if best is not None else ""), rr.get("Gap to winner", ""), rr.get("Stops", ""),
+                    r["name"], "me" if n in {p["idx"] for p in PM.perspectives(rec)} or h.get("myIdx") == n else "", rr.get("Pos", ""), rr.get("Best lap", best if best is not None else ""), rr.get("Gap to winner", ""), rr.get("Stops", ""),
                     sp.get(r["name"], {}).get("Top speed", ""), " | ".join("" if x is None else f"{x:.3f}" for x in lt),
                     json.dumps({k: v for k, v in r.items() if k not in ("idx", "name")}, ensure_ascii=False)[:2000],
                     *[PB.line(bl.get(r["name"], {}), g) for g in ("Engine", "Handling", "Aero", "Reliability", "Pit", "Driver")], ", ".join((bl.get(r["name"]) or {}).get("Cards", []))])

@@ -45,6 +45,7 @@ import pll_discord as PD
 import pll_telemetry as PTL
 import pll_build as PB
 import pll_uploads as UP
+import pll_merge as PM
 import pll_social as SOC
 import pll_claim as PCL
 import pll_trends as TR
@@ -2906,6 +2907,54 @@ def tab_teams(d, admin, role):
     show_table(teams)
 
 
+def PM_saved_rows(got, rec):
+    """Row numbers in the PLL Telemetry tab already holding this race (same track, laps and racers, started within 20 minutes), to replace instead of storing twice."""
+    h = rec.get("hello") or {}
+    track = str((h.get("track") or {}).get("name") or (h.get("track") or {}).get("id") or "")
+    names = {r["name"] for r in PTL.racers(rec)}
+    t0 = PM._when(rec)
+    out = []
+    for n, r in enumerate(got[1:], start=2):
+        if len(r) < 7 or r[3] != track or str(r[4]) != str(h.get("laps", "")) or r[6] not in names:
+            continue
+        try:
+            t1 = dt.datetime.fromisoformat(str(r[2]).replace("Z", "+00:00"))
+        except Exception:
+            continue
+        if t0 and abs((t0 - t1).total_seconds()) <= PM.WINDOW_MIN * 60:
+            out.append(n)
+    return out
+
+
+def combine_uploads(grp):
+    """Merge uploaded recordings of one race into a single upload and remove the originals. -> (recordings joined, 1).
+    The combined race is written first; the originals are removed only after that worked."""
+    ws = book("PLLSTATS_ID").worksheet("PLL Race Uploads")
+    recs, used = [], []
+    for e in grp:
+        try:
+            recs.append(PTL.load(UP.decode([c[0] if c else "" for c in ws.get(f"F{e['first']}:F{e['last']}")])))
+            used.append(e)
+        except Exception:
+            pass
+    if len(recs) < 2:
+        raise ValueError("Fewer than two of these could be read.")
+    merged, skipped = PM.merge_all(recs)
+    joined = merged.get("merged", {}).get("count", 0)
+    if not merged.get("merged"):
+        raise ValueError("These do not match as one race" + (f" ({skipped[0]})" if skipped else "") + ".")
+    new_id = PM.merged_id(used)
+    parts = UP.split(UP.encode(merged))
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+    label = "combined: " + ", ".join(dict.fromkeys(e["label"] or "unnamed" for e in used))[:30]
+    ws.append_rows([[new_id, i + 1, len(parts), stamp, label, p] for i, p in enumerate(parts)], value_input_option="RAW")
+    fresh = {e["id"]: e for e in UP.index(ws.get_values("A1:E3000"))}
+    gone = sorted((fresh[e["id"]] for e in used if e["id"] in fresh and fresh[e["id"]]["complete"] and e["id"] != new_id), key=lambda e: -e["first"])
+    for e in gone:   # bottom first, so the row numbers above do not move
+        ws.delete_rows(e["first"], e["last"])
+    return len(used), 1
+
+
 def tab_telemetry(d):
     st.subheader("Telemetry")
     st.caption("Lap times, lap gains, running order, speeds, events and every racer's build, from a race your own browser recorded. "
@@ -2939,12 +2988,38 @@ def tab_telemetry(d):
             pick_e = st.selectbox("Race", [e for e in idx if e["complete"]], format_func=lab, key="tel_up_pick") if any(e["complete"] for e in idx) else None
             if pick_e and st.button("Open this race", key="tel_up_open", type="primary"):
                 try:
-                    cells = book("PLLSTATS_ID").worksheet("PLL Race Uploads").get(f"F{pick_e['first']}:F{pick_e['last']}")
-                    st.session_state["tel_raw"] = PTL.load(UP.decode([c[0] if c else "" for c in cells]))
+                    ws_u = book("PLLSTATS_ID").worksheet("PLL Race Uploads")
+                    read_e = lambda e: PTL.load(UP.decode([c[0] if c else "" for c in ws_u.get(f"F{e['first']}:F{e['last']}")]))
+                    rec0 = read_e(pick_e)
+                    mates = next((c for c in PM.clusters(idx) if any(e["id"] == pick_e["id"] for e in c)), [])
+                    others = [e for e in mates if e["id"] != pick_e["id"]][:5]
+                    joined = 0
+                    for e in others:   # the same race recorded by another driver: read both together
+                        try:
+                            rec0 = PM.merge(rec0, read_e(e))
+                            joined += 1
+                        except Exception:
+                            pass
+                    st.session_state["tel_raw"] = rec0
                     st.session_state["tel_name"] = f"{pick_e['id']}"
+                    st.session_state["tel_joined"] = joined
                     st.rerun()
                 except Exception as e:
                     st.error(f"Could not open that race: {why(e, 160)}" if is_admin() else "Could not open that race.")
+    if is_admin() and st.session_state.get("tel_up_idx"):
+        groups = PM.clusters(st.session_state["tel_up_idx"])
+        if groups:
+            with st.expander(f"Overlapping races from different drivers ({len(groups)} found)"):
+                st.caption("These uploads look like the same race recorded by more than one driver. Combining keeps one copy with every driver's own setup and removes the extras, so the sheet holds less.")
+                for gi, grp in enumerate(groups):
+                    st.write(f"{len(grp)} recordings · {grp[0]['uploaded']} UTC · " + ", ".join(e["label"] or "unnamed" for e in grp))
+                    if st.button(f"Combine these {len(grp)}", key=f"tel_comb_{gi}"):
+                        try:
+                            n_in, n_out = combine_uploads(grp)
+                            st.success(f"Combined {n_in} recordings into one.")
+                            st.session_state.pop("tel_up_idx", None)
+                        except Exception as e:
+                            st.error(f"Could not combine: {why(e, 160)}")
     up = st.file_uploader("Or upload a race file", type=["json", "gz"], key="tel_up", help="The file the recorder saved when the race ended.")
     if up is not None:
         try:
@@ -3007,21 +3082,17 @@ def tab_telemetry(d):
             st.caption("Speed is in the game's own unit.")
     with t_build:
         bl = PTL.builds(rec)
-        tb = PB.table(bl)
-        view = st.radio("Read", ["Engine", "Handling", "Aero", "Reliability", "Pit", "Driver", "Cards", "Unread"], horizontal=True, key="tel_bv",
-                        help="The build of every racer, split by area. Unread shows anything the game sent that was not recognised.")
-        if view in ("Engine", "Handling", "Aero", "Reliability"):
-            cols = ["Racer"] + [c for c in PB.GROUPS[view] + [f"{view} total"] if any(c in r for r in tb["car"])]
-            st.dataframe(pd.DataFrame([{c: r.get(c) for c in cols} for r in tb["car"]]), hide_index=True, width="stretch") if len(cols) > 1 else st.info(f"No {view} levels were found in this recording. Check Unread.")
-        elif view == "Pit":
-            st.dataframe(pd.DataFrame(tb["pit"]), hide_index=True, width="stretch")
-        elif view == "Driver":
-            st.dataframe(pd.DataFrame(tb["driver"]), hide_index=True, width="stretch")
-        elif view == "Cards":
-            st.dataframe(pd.DataFrame([{"Racer": n, "Cards": ", ".join(b["Cards"])} for n, b in bl]), hide_index=True, width="stretch")
-        else:
-            st.dataframe(pd.DataFrame([{"Racer": n, "Field": k, "Value": v} for n, b in bl for k, v in b["Unread"].items()]), hide_index=True, width="stretch")
-        st.caption("Read from what the game sent about each racer at the start. Levels above 10 are dev levels. Empty means the game did not send it.")
+        seen = {p["name"] for p in PM.perspectives(rec)}
+        if (rec.get("merged") or {}).get("count", 0) > 1:
+            st.info(f"Combined from {(rec.get('merged') or {}).get('count', len(seen))} drivers' recordings: {', '.join(sorted(seen))}. Their own exact setups are read, so more of the field is filled in.")
+        allp = st.toggle("Show every part", value=False, key="tel_allparts", help="Off: area totals, pit crew and driver attributes. On: each part level too.")
+        comb = pd.DataFrame(PB.combined(bl, seen=seen, parts=allp))
+        st.dataframe(comb, hide_index=True, width="stretch")
+        st.caption("Car, pit crew and driver read together, one row per racer. Setup says whether that driver's own exact setup was recorded or it comes from what the game shows everyone. Levels above 10 are dev levels. Empty means the game did not send it.")
+        with st.expander("Cards and anything not recognised"):
+            st.dataframe(pd.DataFrame([{"Racer": n, "Cards": ", ".join(b["Cards"])} for n, b in bl if b["Cards"]]), hide_index=True, width="stretch")
+            un = [{"Racer": n, "Field": k, "Value": v} for n, b in bl for k, v in b["Unread"].items()]
+            st.dataframe(pd.DataFrame(un), hide_index=True, width="stretch") if un else st.caption("Everything the game sent was recognised.")
         with st.expander("Everything the game sent, as plain values"):
             st.dataframe(pd.DataFrame([{k: v for k, v in r.items() if k != "idx"} for r in rs]), hide_index=True, width="stretch")
     with t_ev:
@@ -3032,8 +3103,12 @@ def tab_telemetry(d):
         st.caption("The field names the game sent. If something above looks wrong or empty, this is what to check.")
     if rs and st.button("Save this race to the PLL Telemetry tab", key="tel_save"):
         try:
-            _tab("PLL Telemetry", PTL.SHEET_HEADER, rows=5000).append_rows(PTL.sheet_rows(rec, link_owner(), dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")), value_input_option="RAW")
-            st.success("Saved, one row per racer.")
+            wt = _tab("PLL Telemetry", PTL.SHEET_HEADER, rows=5000)
+            gone = PM_saved_rows(wt.get_values("A1:G5000"), rec)
+            for r_ in sorted(gone, reverse=True):   # bottom first, so the row numbers above do not move
+                wt.delete_rows(r_)
+            wt.append_rows(PTL.sheet_rows(rec, link_owner(), dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")), value_input_option="RAW")
+            st.success("Saved, one row per racer." + (f" Replaced {len(gone)} earlier row(s) of this same race." if gone else ""))
         except Exception as e:
             save_error(e)
     with st.expander("Races saved so far (your own rows)"):
@@ -3041,7 +3116,13 @@ def tab_telemetry(d):
             try:
                 got = _tab("PLL Telemetry", PTL.SHEET_HEADER, rows=5000).get_values("A1:V5000")
                 mine = [r for r in got[1:] if len(r) > 7 and r[7] == "me"][-40:]
-                st.dataframe(pd.DataFrame([r + [""] * (len(PTL.SHEET_HEADER) - len(r)) for r in mine], columns=PTL.SHEET_HEADER).drop(columns=["Owner", "Me", "Racer"]), hide_index=True, width="stretch") if mine else st.caption("Nothing saved yet.")
+                if mine:
+                    sv = pd.DataFrame([r + [""] * (len(PTL.SHEET_HEADER) - len(r)) for r in mine], columns=PTL.SHEET_HEADER)
+                    parts_ = ["Engine build", "Handling build", "Aero build", "Reliability build", "Pit build", "Driver attributes"]
+                    sv["Car, pit and driver"] = sv[parts_].apply(lambda r_: "  |  ".join(f"{c.split(' ')[0]}: {v}" for c, v in zip(parts_, r_) if str(v).strip()), axis=1)   # read together, not in six columns
+                    st.dataframe(sv.drop(columns=["Owner", "Me", "Racer", "Build"] + parts_), hide_index=True, width="stretch")
+                else:
+                    st.caption("Nothing saved yet.")
             except Exception as e:
                 st.caption(f"Could not read the tab: {why(e, 120)}")
 

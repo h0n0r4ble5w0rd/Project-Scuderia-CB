@@ -127,3 +127,32 @@ def table(builds):
         pit.append({"Racer": n, **{p: b["Pit"].get(p) for p in GROUPS["Pit"]}, "Tyre plan": ", ".join(b["Tyre plan"])})
         drv.append({"Racer": n, **{s: b["Driver"].get(s) for s in DRIVER}})
     return {"car": car, "pit": pit, "driver": drv}
+
+
+def combined(builds, seen=(), parts=False):
+    """builds = [(name, parsed)] -> one row per racer with the car, pit crew and driver read together.
+    Car areas show their totals (every part too when parts=True). seen = names whose own exact setup was recorded; the rest are read from what the game shows everyone."""
+    rows = []
+    for n, b in builds:
+        row = {"Racer": n, "Setup": "Own recording" if n in seen else "Public data"}
+        tots = []
+        for g in ("Engine", "Handling", "Aero", "Reliability"):
+            t = total(b, g)
+            row[g] = t
+            if t is not None:
+                tots.append(t)
+            if parts:
+                for p in GROUPS[g]:
+                    if p in b[g]:
+                        row[f"{g} · {p}"] = b[g][p]
+        row["Car total"] = sum(tots) if tots else None
+        for p in GROUPS["Pit"]:
+            row[f"Pit · {p}"] = b["Pit"].get(p)
+        for s_ in DRIVER:
+            row[f"Driver · {s_}"] = b["Driver"].get(s_)
+        row["Tyres"] = ", ".join(b["Tyre plan"])
+        row["Cards"] = len(b["Cards"]) or None
+        rows.append(row)
+    cols = list(dict.fromkeys(c for r in rows for c in r))
+    cols = [c for c in cols if c in ("Racer", "Setup") or any(r.get(c) not in (None, "") for r in rows)]   # only what was read
+    return [{c: r.get(c) for c in cols} for r in rows]

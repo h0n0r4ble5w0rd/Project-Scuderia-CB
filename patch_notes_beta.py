@@ -1,9 +1,18 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.30"
+BETA_VERSION = "1.0-alpha.31"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.31", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Combined races and one performance table",
+         added=[
+             "**Overlapping races combine:** when two drivers record the same race, opening one reads both together. The combined race keeps every driver's own exact setup, fills gaps either recording missed, and shows more of the field's builds.",
+             "**Combine in the sheet (admins):** a new panel under Telemetry lists uploads that look like the same race and merges them into one, removing the extras so the sheet holds less.",
+         ],
+         better=[
+             "**Car, pit crew and driver read together:** the Builds tab is now one table, one row per racer, with area totals, pit crew and driver attributes side by side (a switch shows every part). It also says whose own setup was recorded.",
+             "**No duplicate saves:** saving a race to the PLL Telemetry tab replaces earlier rows of the same race instead of adding them again. The saved-races list shows car, pit and driver in one column.",
+         ]),
     dict(v="1.0-alpha.30", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Lighter, safer race uploads",
          better=[
              "**Smaller uploads:** the recorder rounds long decimals before compressing, and the panel shows the size sent.",

@@ -42,3 +42,10 @@ def decode(pieces):
             raise ValueError("The recording is too large to open.")
         return data
     return raw
+
+
+def encode(obj):
+    """A recording (dict) -> gzipped base64 text, rounded like the recorder does, ready for split()."""
+    import json
+    raw = json.dumps(obj, separators=(",", ":"), default=str).encode("utf-8")
+    return base64.b64encode(gzip.compress(raw, 9)).decode("ascii")

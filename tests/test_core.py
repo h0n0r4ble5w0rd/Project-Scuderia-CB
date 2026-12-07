@@ -200,3 +200,34 @@ def test_build_reader_game_setup():
     b = dict(PTL.builds(rec))["me"]
     assert b["Engine"] == {"Engine": 8} and b["Aero"] == {"Aerodynamics": 6} and b["Pit"] == {"Tyre": 4, "Fuel": 3, "Mechanic": 2, "Composure": 1}
     assert b["Driver"] == {"Pace": 70, "Craft": 45, "Intel": 40} and b["Tyre plan"] == ["Soft", "Hard"] and not dict(PTL.builds(rec))["a"]["Engine"]
+
+
+def test_merge_overlapping_recordings():
+    import pll_merge as M
+    import pll_build as B
+    import pll_uploads as U
+
+    def mk(me, t0, ticks, ys, finish=False, room="r1"):
+        return {"recordedAt": t0, "hello": {"room": room, "myIdx": me, "track": {"id": "mon", "length": 1000}, "laps": 3, "racers": [{"handle": "A"}, {"handle": "B"}], "youStats": ys},
+                "snapshots": [{"tick": t, "s": [t * 1.0, t * 0.9], "v": [1, 2]} for t in ticks], "events": [{"type": "x", "t": 5}], "phases": [],
+                "finish": {"order": [0, 1]} if finish else None, "n": len(ticks)}
+    a = mk(0, "2026-12-07T01:00:00.000Z", range(0, 60), {"stats": {"engine": 8}})
+    b = mk(1, "2026-12-07T01:00:30.000Z", range(30, 100), {"stats": {"engine": 5}}, finish=True)
+    assert M.same_session(a, b)[0]
+    m = M.merge(a, b)
+    assert len(m["snapshots"]) == 100 and m["finish"] and len(m["events"]) == 1 and m["merged"]["count"] == 2
+    bl = dict(PTL.builds(m))
+    assert bl["A"]["Engine"] == {"Engine": 8} and bl["B"]["Engine"] == {"Engine": 5}
+    rows = B.combined(PTL.builds(m), seen={"A", "B"})
+    assert rows[0]["Setup"] == "Own recording" and rows[0]["Car total"] == 8 and "Pit · Tyre" not in rows[0]
+    assert not M.same_session(a, mk(1, "2026-12-07T05:00:00.000Z", range(30, 100), {}))[0]
+    assert not M.same_session(a, mk(1, "2026-12-07T01:00:30.000Z", range(30, 100), {}, room="r2"))[0]
+    far = mk(1, "2026-12-07T01:00:30.000Z", range(30, 100), {})
+    for s in far["snapshots"]:
+        s["s"] = [s["s"][0] + 500, s["s"][1]]
+    assert not M.same_session(a, far)[0]
+    ents = [{"id": "20261207T01000000-r1-0", "complete": True}, {"id": "20261207T01003000-r1-1", "complete": True}, {"id": "20261207T09003000-r1-1", "complete": True}]
+    assert [[e["id"] for e in c] for c in M.clusters(ents)] == [["20261207T01000000-r1-0", "20261207T01003000-r1-1"]]
+    assert M.merged_id(ents[:2]) == "20261207T01000000-r1-M"
+    assert PTL.load(U.decode(U.split(U.encode(m)))) == m
+    assert [r[7] for r in PTL.sheet_rows(m, "o", "s")] == ["me", "me"]
