@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      1.8
+// @version      1.9
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations. It only listens; it never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -16,6 +16,11 @@
 // ==/UserScript==
 (function () {
   "use strict";
+  // ===== SET THESE TWO LINES (keep the quotes) =====
+  var UPLOAD_URL = "";   // your Apps Script web app URL, ends in /exec
+  var UPLOAD_KEY = "";   // the same value as UPLOAD_KEY in Apps Script
+  var UPLOAD_LABEL = ""; // optional: your driver name
+  // =================================================
   // Grants run in Tampermonkey's isolated world; intercept the page's socket.
   var page = unsafeWindow;
   var NativeWS = page.WebSocket;
@@ -26,8 +31,11 @@
   var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit"];
   var tyreNames = { 0: "Soft", 2: "Hard", 3: "Intermediate", 4: "Wet" };
 
-  function appConfigured() { return !!(GM_getValue("pll_app_url", "") && GM_getValue("pll_app_key", "")); }
-  function resetAppStatus() { appStatus = appConfigured() ? "App upload: ready" : "App upload: not configured (Tampermonkey menu)"; }
+  function cfg() {
+    return { url: UPLOAD_URL || GM_getValue("pll_app_url", ""), key: UPLOAD_KEY || GM_getValue("pll_app_key", ""), label: UPLOAD_LABEL || GM_getValue("pll_app_label", "") };
+  }
+  function appConfigured() { var c = cfg(); return !!(c.url && c.key); }
+  function resetAppStatus() { appStatus = appConfigured() ? "App upload: ready" : "App upload: not configured (fill in UPLOAD_URL and UPLOAD_KEY)"; }
   resetAppStatus();
 
   function fresh(hello) {
@@ -83,9 +91,9 @@
     return race.recordedAt.replace(/[^0-9A-Za-z]/g, "").slice(0, 17) + "-" + String((race.hello || {}).room || "race").replace(/[^0-9A-Za-z]/g, "").slice(0, 20) + "-" + String((race.hello || {}).myIdx ?? "unknown");
   }
   function sendToApp(race, force) {
-    var url = GM_getValue("pll_app_url", ""), key = GM_getValue("pll_app_key", ""), label = GM_getValue("pll_app_label", "");
+    var c = cfg(), url = c.url, key = c.key, label = c.label;
     if (!race || appSending) return;
-    if (!url || !key) { appStatus = "App upload: not configured (Tampermonkey menu)"; return; }
+    if (!url || !key) { appStatus = "App upload: not configured (fill in UPLOAD_URL and UPLOAD_KEY)"; return; }
     var id = raceId(race);
     if (!force && id === lastSentId) return;
     if (!window.CompressionStream) { appStatus = "App upload unavailable: compression not supported"; return; }

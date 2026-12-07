@@ -2913,7 +2913,7 @@ def tab_telemetry(d):
     with st.expander("How to record a race", expanded=not st.session_state.get("tel_raw")):
         st.markdown("1. Install the **Tampermonkey** extension in Chrome (or any browser that supports user scripts).  \n"
                     "2. Download the recorder below and open it with Tampermonkey to install it.  \n"
-                    "3. To send races to your sheet: set up `tools/pll_upload.gs` in the PLLStats sheet (steps are at the top of that file), then in Tampermonkey's menu on the game page choose **Configure PLL app upload** and enter the web app URL and key.  \n"
+                    "3. To send races to your sheet: set up `tools/pll_upload.gs` in the PLLStats sheet (steps are at the top of that file), then paste the web app URL and key into the two `UPLOAD_URL` / `UPLOAD_KEY` lines at the top of the recorder (or use Tampermonkey's menu → **Configure PLL app upload**).  \n"
                     "4. Race as normal on the game's Ranked page. A small **PLL telemetry** button and an advisory panel appear in the corner.  \n"
                     "5. When the race ends it sends itself (or click the button). Open it from the list below. Without the upload set up, the button saves a file to upload here instead.")
         try:

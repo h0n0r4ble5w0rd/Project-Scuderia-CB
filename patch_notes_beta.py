@@ -7,7 +7,7 @@ BETA_PATCHES = [
     dict(v="1.0-alpha.29", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Recorder with advisory panel",
          added=[
              "**Recorder 1.8:** the recorder now also shows a read-only panel during a race (fuel, tyre, wear, nitro, pit, weather, your starting setup). It only listens and never sends anything to the game.",
-             "**Set up from the Tampermonkey menu:** Configure PLL app upload asks for the web app URL and key, so nothing has to be edited in the script.",
+             "**Set up with two lines:** paste your Apps Script URL and key into `UPLOAD_URL` and `UPLOAD_KEY` at the top of the recorder (or use the Tampermonkey menu instead).",
          ],
          better=[
              "**Sends itself and says whether it worked:** a race is sent when it ends, or when its data stops for 20 seconds, and the panel reports saved, duplicate or rejected (wrong key). Clicking the button sends it again.",
