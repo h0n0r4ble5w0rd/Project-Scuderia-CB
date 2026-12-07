@@ -1,9 +1,14 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.27"
+BETA_VERSION = "1.0-alpha.28"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.28", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Races to the sheet; Instagram link",
+         added=[
+             "**Recorder sends races to your sheet (Telemetry):** with a small Google Apps Script (tools/pll_upload.gs) the recorder uploads each finished race to a PLL Race Uploads tab by itself. Open it from the Telemetry page, no file to download or upload.",
+             "**Instagram link (first version):** a driver or an admin can add an Instagram handle on the driver's profile. It is optional, shows as a link on the profile and only to people signed in to the app. Only the handle is stored.",
+         ]),
     dict(v="1.0-alpha.27", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Deeper build reading; Match removed",
          added=[
              "**Builds are read, not shown as text (Telemetry, Builds):** each racer's build is split into Engine, Handling, Aero and Reliability part levels with totals, a Pit view (Tyre, Fuel, Mechanic, Composure and the tyre plan), a Driver view (Pace, Focus, Control, Craft, Intel, Nerve) and their cards. Anything not recognised is listed under Unread.",

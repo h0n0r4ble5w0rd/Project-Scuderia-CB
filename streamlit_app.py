@@ -44,6 +44,8 @@ import pll_throttle as PT
 import pll_discord as PD
 import pll_telemetry as PTL
 import pll_build as PB
+import pll_uploads as UP
+import pll_social as SOC
 import pll_claim as PCL
 import pll_trends as TR
 import pll_art as ART
@@ -1014,9 +1016,9 @@ def _load_once():
     sells = L.sell_values(sell_g)
     try:  # driver -> site handle for profile scans
         handles = {}
-        for i, r in enumerate(pick(10, 13)):
+        for i, r in enumerate(pick(10, 14)):
             if i and r and r[0].strip():
-                handles[r[0].strip()] = {"handle": (r[1].strip() if len(r) > 1 else ""), "last": (r[2].strip() if len(r) > 2 else ""), "row": i + 1}
+                handles[r[0].strip()] = {"handle": (r[1].strip() if len(r) > 1 else ""), "last": (r[2].strip() if len(r) > 2 else ""), "row": i + 1, "insta": (r[3].strip() if len(r) > 3 else "")}
     except Exception:
         handles = {}
     ballast_rec = {}  # driver -> (last ballast reading, the day it applies to)
@@ -1590,6 +1592,7 @@ def profile_overview(d, name, pairs):
     levels = car_levels(d, name)
     o = d["ovr"][d["ovr"]["Driver"] == name]
     driver_card(d, name, o)
+    instagram_box(d, name)
     pm = partner_map(pairs).get(name) if not pairs.empty else None
     img = car_image(name)
     if img:
@@ -2165,6 +2168,42 @@ def save_handles(d, changes):
     if new:
         ws.append_rows(new, value_input_option="RAW")
     load.clear()
+
+
+def save_instagram(d, driver, text):
+    """Set or clear one driver's Instagram handle (Settings column N). Only the driver's owner or an admin can; only a clean handle is stored."""
+    need_edit(driver)
+    h = SOC.clean(text)
+    info = d["handles"].get(driver)
+    ws = book("PLLSTATS_ID").worksheet("Settings")
+    if info:
+        ws.batch_update([{"range": f"N{info['row']}", "values": [[h]]}], value_input_option="RAW")
+    elif h:
+        ws.append_row([driver, "", "", h], value_input_option="RAW")  # columns K:N
+    load.clear()
+    return h
+
+
+def instagram_box(d, name):
+    """Profile: the driver's Instagram link, and a box for the owner or an admin to set it. Opt-in: nothing shows until someone fills it in."""
+    cur = (d["handles"].get(name, {}) or {}).get("insta", "")
+    u = SOC.url(cur)
+    if u:
+        st.markdown(f"📷 [@{cur} on Instagram]({u})")
+    can = is_admin() or name in (st.session_state.get("own") or {})
+    if not can:
+        return
+    with st.expander("Instagram link" + (" (set)" if cur else "")):
+        st.caption("Optional. Add your Instagram if you want other drivers in the league to find you. Anyone signed in to this app can see it. Leave it empty or clear it to hide it.")
+        v = st.text_input("Instagram handle or link", value=cur, key=f"ig_{name}", placeholder="@yourname or instagram.com/yourname")
+        if v.strip().lstrip("@") != cur and st.button("Save", key=f"ig_save_{name}"):
+            try:
+                save_instagram(d, name, v)
+                st.rerun()
+            except ValueError as e:
+                st.error(str(e))
+            except Exception as e:
+                save_error(e)
 
 
 def scan_profiles(d, drivers, write, profs=None):
@@ -2882,7 +2921,31 @@ def tab_telemetry(d):
                                file_name="pll_recorder.user.js", mime="text/javascript", key="tel_dl")
         except Exception:
             st.caption("The recorder file is in the app's tools folder (tools/pll_recorder.user.js).")
-    up = st.file_uploader("Race file", type=["json", "gz"], key="tel_up", help="The file the recorder saved when the race ended.")
+    with st.expander("Races sent from the recorder (no download needed)", expanded=not st.session_state.get("tel_raw")):
+        st.caption("If the recorder is set up to send races to your sheet (see tools/pll_upload.gs), they show here a few seconds after a race ends.")
+        if st.button("Refresh list", key="tel_up_refresh") or "tel_up_idx" not in st.session_state:
+            try:
+                ws = book("PLLSTATS_ID").worksheet("PLL Race Uploads")
+                st.session_state["tel_up_idx"] = UP.index(ws.get_values("A1:E3000"))
+            except Exception:
+                st.session_state["tel_up_idx"] = None
+        idx = st.session_state.get("tel_up_idx")
+        if idx is None:
+            st.caption("No PLL Race Uploads tab yet. It is created by the upload script the first time a race is sent.")
+        elif not idx:
+            st.caption("No races uploaded yet.")
+        else:
+            lab = lambda e: f"{e['uploaded']} UTC · {e['label'] or 'unnamed'} · {e['id'][:13]}" + ("" if e["complete"] else " (incomplete)")
+            pick_e = st.selectbox("Race", [e for e in idx if e["complete"]], format_func=lab, key="tel_up_pick") if any(e["complete"] for e in idx) else None
+            if pick_e and st.button("Open this race", key="tel_up_open", type="primary"):
+                try:
+                    cells = book("PLLSTATS_ID").worksheet("PLL Race Uploads").get(f"F{pick_e['first']}:F{pick_e['last']}")
+                    st.session_state["tel_raw"] = PTL.load(UP.decode([c[0] if c else "" for c in cells]))
+                    st.session_state["tel_name"] = f"{pick_e['id']}"
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Could not open that race: {why(e, 160)}" if is_admin() else "Could not open that race.")
+    up = st.file_uploader("Or upload a race file", type=["json", "gz"], key="tel_up", help="The file the recorder saved when the race ended.")
     if up is not None:
         try:
             st.session_state["tel_raw"] = PTL.load(up.getvalue())

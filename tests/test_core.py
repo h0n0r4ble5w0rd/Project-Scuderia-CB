@@ -1,7 +1,7 @@
 """Run with: python -m pytest tests  (or: python tests/test_core.py). Pure-module checks, no Streamlit and no network."""
 import os, sys, re
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import pll_build as PB, pll_telemetry as PTL, pll_session as SS, pll_throttle as PT, pll_accounts as AC, pll_car, combo_visual, pll_discord as D, pll_claim as CL
+import pll_build as PB, pll_social as SOC, pll_uploads as UP, pll_telemetry as PTL, pll_session as SS, pll_throttle as PT, pll_accounts as AC, pll_car, combo_visual, pll_discord as D, pll_claim as CL
 
 
 def test_session_tokens():
@@ -174,3 +174,20 @@ def test_build_reader():
     rec = {"snapshots": [{}], "hello": {"racers": [{"handle": "me", **a}]}}
     row = PTL.sheet_rows(rec, "o", "t")[0]
     assert len(row) == len(PTL.SHEET_HEADER) and row[15].startswith("Engine 8")
+
+
+def test_social_and_uploads():
+    import gzip, base64, json
+    assert SOC.clean("@h0n0r") == "h0n0r" and SOC.clean("https://www.instagram.com/some.name_1/?hl=en") == "some.name_1" and SOC.clean("") == ""
+    for bad in ("a..b", "javascript:alert(1)", "x" * 31, "instagram.com/p/xyz", "a b", "@.bad"):
+        try:
+            SOC.clean(bad)
+            assert False, bad
+        except ValueError:
+            pass
+    assert SOC.url("h0n0r") == "https://www.instagram.com/h0n0r/" and SOC.url("a b") == ""
+    b = base64.b64encode(gzip.compress(json.dumps({"a": 1}).encode())).decode()
+    assert UP.decode(UP.split(b, 10)) == b'{"a": 1}'
+    rows = [UP.HEADER, ["r1", "1", "2", "2026-12-07 01:00", "me"], ["r1", "2", "2", "2026-12-07 01:00", "me"], ["r2", "1", "3", "2026-12-07 02:00", "x"]]
+    ix = {e["id"]: e for e in UP.index(rows)}
+    assert ix["r1"]["complete"] and (ix["r1"]["first"], ix["r1"]["last"]) == (2, 3) and not ix["r2"]["complete"]
