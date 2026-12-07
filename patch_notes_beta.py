@@ -1,9 +1,16 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.33"
+BETA_VERSION = "1.0-alpha.34"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.34", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Connect your PLL account with Instagram",
+         added=[
+             "**Instagram sign-in for the account link:** under Connect my PLL accounts, choose **Instagram code**. Comment login on the game's latest Instagram post, then paste the code or link the game sends you. It works the same as the email code, for players who only have their Instagram login. Nothing from the message is stored; only the sealed session, as with email.",
+         ],
+         fixed=[
+             "Removed the admin-issued link codes from alpha.32: they were the wrong idea. Race numbers stay.",
+         ]),
     dict(v="1.0-alpha.33", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Recorder 2.2: league history from your sheet",
          added=[
              "**League history in the recorder panel:** when a race starts, the recorder asks your Apps Script to read the PLL Telemetry tab and shows, for that track, how many races are logged, the lap record, winners' average best lap, how many stops podium finishers made, top speed seen, and your own record there. The panel presents them as observations from past races, not advice.",
@@ -14,7 +21,6 @@ BETA_PATCHES = [
     dict(v="1.0-alpha.32", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Race numbers and Instagram/email link codes",
          added=[
              "**Race numbers:** every uploaded race gets a short number (R0001, R0002, ...) instead of a long string. The recorder shows it after an upload, the Telemetry list uses it, you can open a race by typing its number, and saved rows carry it in a Race ID column.",
-             "**Link codes (admins):** make a one-time code for a driver, for Instagram or email, and send it to them yourself. The driver pastes it under their profile's Instagram link: it verifies that channel (an Instagram code also fills in the handle, shown with a verified tick). Codes work once, for that driver only, for 7 days; only a hash is stored and an email is kept masked.",
          ]),
     dict(v="1.0-alpha.31", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Combined races and one performance table",
          added=[

@@ -47,7 +47,6 @@ import pll_build as PB
 import pll_uploads as UP
 import pll_merge as PM
 import pll_social as SOC
-import pll_linkcode as PLC
 import pll_claim as PCL
 import pll_trends as TR
 import pll_art as ART
@@ -2172,88 +2171,6 @@ def save_handles(d, changes):
     load.clear()
 
 
-LINKCODE_TAB = "PLL Link Codes"
-
-
-def code_key():
-    return link_key() or "pll-link-codes"
-
-
-@st.cache_data(ttl=60, show_spinner=False)
-def _code_rows():
-    """The link codes tab (without its header), shared for a minute. [] when the tab does not exist yet."""
-    try:
-        return book("PLLSTATS_ID").worksheet(LINKCODE_TAB).get_values("A2:H2000")
-    except Exception:
-        return []
-
-
-def verified_links(driver):
-    """{"Instagram": handle, "Email": masked} for what this driver has verified with a code."""
-    return PLC.verified(_code_rows()).get(driver, {})
-
-
-def issue_link_code(driver, channel, contact):
-    """Admin: make a one-time code for one driver and one channel. Returns the code (shown once; only its hash is stored)."""
-    if not is_admin():
-        raise PermissionError("Only an admin can make link codes.")
-    contact = SOC.clean(contact) if channel == "Instagram" else contact
-    code, row = PLC.issue_row(driver, channel, contact, code_key())
-    _tab(LINKCODE_TAB, PLC.HEADER, rows=1000).append_row(row, value_input_option="RAW")
-    _code_rows.clear()
-    return code
-
-
-def redeem_link_code(d, driver, text):
-    """The driver (or an admin for them) pastes a code. A valid, open code made for this driver verifies its channel; an Instagram code also sets the handle. -> (channel, contact)."""
-    need_edit(driver)
-    tries = st.session_state.get("code_tries", 0)
-    if tries >= 8:
-        raise ValueError("Too many wrong codes. Wait a while and try again.")
-    ws = book("PLLSTATS_ID").worksheet(LINKCODE_TAB)
-    rows = ws.get_values("A2:H2000")
-    try:
-        i, r = PLC.match(rows, text, driver, code_key())
-    except ValueError:
-        st.session_state["code_tries"] = tries + 1
-        raise
-    now = dt.datetime.now(dt.timezone.utc)
-    ws.batch_update([{"range": f"G{i + 2}:H{i + 2}", "values": [["used", PLC.stamp(now)]]}], value_input_option="RAW")
-    if r[2] == "Instagram":
-        save_instagram(d, driver, r[3])
-    st.session_state["code_tries"] = 0
-    _code_rows.clear()
-    return r[2], r[3]
-
-
-def link_codes_panel(d):
-    """Admin: make a code for a driver, to send them by Instagram message or email, and see recent codes."""
-    with st.expander("Link codes (Instagram and email)"):
-        st.caption("Make a one-time code for a driver, then send it to them yourself: by Instagram message for an Instagram code, by email for an email code. "
-                   f"They paste it under their profile's Instagram link. It works once, for that driver only, for {PLC.DAYS} days. The app does not send messages itself. "
-                   "The code is shown once; the sheet keeps only a hash, and an email address is kept only in masked form.")
-        c = st.columns([2, 1, 2])
-        drv = c[0].selectbox("Driver", sorted(d["handles"]) if d.get("handles") else [], key="lc_drv")
-        ch = c[1].radio("Channel", PLC.CHANNELS, key="lc_ch")
-        who = c[2].text_input("Instagram handle" if ch == "Instagram" else "Email address (not stored in full)", key="lc_who")
-        if st.button("Make code", key="lc_make", disabled=not (drv and who.strip())):
-            try:
-                st.session_state["lc_new"] = (drv, ch, issue_link_code(drv, ch, who))
-            except Exception as e:
-                st.error(str(e) if isinstance(e, ValueError) else f"Could not make the code: {why(e, 160)}")
-        if st.session_state.get("lc_new"):
-            nd, nc, code = st.session_state["lc_new"]
-            st.success(f"Code for {nd} ({nc}). Copy it now; it is not shown again.")
-            st.code(code)
-            st.code(f"Your PLL Assistant code: {code}\nPaste it in the app under Profile > Instagram link within {PLC.DAYS} days.", language=None)
-            if st.button("Done, hide it", key="lc_hide"):
-                st.session_state.pop("lc_new")
-                st.rerun()
-        rows = _code_rows()
-        if rows:
-            st.dataframe(pd.DataFrame([r + [""] * (8 - len(r)) for r in rows[-30:][::-1]], columns=PLC.HEADER).drop(columns=["Code hash"]), hide_index=True, width="stretch")
-
-
 def save_instagram(d, driver, text):
     """Set or clear one driver's Instagram handle (Settings column N). Only the driver's owner or an admin can; only a clean handle is stored."""
     need_edit(driver)
@@ -2272,27 +2189,13 @@ def instagram_box(d, name):
     """Profile: the driver's Instagram link, and a box for the owner or an admin to set it. Opt-in: nothing shows until someone fills it in."""
     cur = (d["handles"].get(name, {}) or {}).get("insta", "")
     u = SOC.url(cur)
-    ver = verified_links(name)
     if u:
-        st.markdown(f"📷 [@{cur} on Instagram]({u})" + (" ✓ verified" if ver.get("Instagram", "").lower() == cur.lower() else ""))
+        st.markdown(f"📷 [@{cur} on Instagram]({u})")
     can = is_admin() or name in (st.session_state.get("own") or {})
     if not can:
         return
     with st.expander("Instagram link" + (" (set)" if cur else "")):
         st.caption("Optional. Add your Instagram if you want other drivers in the league to find you. Anyone signed in to this app can see it. Leave it empty or clear it to hide it.")
-        if ver.get("Email"):
-            st.caption(f"Email verified ✓ ({ver['Email']}). Only you and admins see this.")
-        cd = st.text_input("Have a code? Paste your Instagram or email code", key=f"ig_code_{name}", placeholder="ABCD-EFGH",
-                           help="An admin sends you a one-time code by Instagram message or email. Pasting it verifies that channel. An Instagram code also fills in your handle.")
-        if cd.strip() and st.button("Link with code", key=f"ig_code_go_{name}", type="primary"):
-            try:
-                chn, who = redeem_link_code(d, name, cd)
-                st.success(("Instagram linked and verified: @" + who) if chn == "Instagram" else f"Email verified ({who}).")
-                st.rerun()
-            except ValueError as e:
-                st.error(str(e))
-            except Exception as e:
-                save_error(e)
         v = st.text_input("Instagram handle or link", value=cur, key=f"ig_{name}", placeholder="@yourname or instagram.com/yourname")
         if v.strip().lstrip("@") != cur and st.button("Save", key=f"ig_save_{name}"):
             try:
@@ -2411,7 +2314,6 @@ def sync_handles_panel(d):
 def tab_scan(d, drivers, default):
     if is_admin():
         sync_handles_panel(d)
-        link_codes_panel(d)
     if st.session_state.get("shp_done"):
         st.success(st.session_state.pop("shp_done"))
     st.subheader("Update race results from the site")
@@ -3814,8 +3716,28 @@ def _link_one(d, owner):
             if last and last.get("owner") == owner:
                 _pll_results(last["g"], last["inv"], d, last.get("rounds"), sx)
             return
-        st.caption("The game emails you a 6-digit code. The app swaps it for a session and keeps that sealed. The email and the code are not stored. "
+        st.caption("Sign in with the game's own code. The app swaps it for a session and keeps only that sealed. The email, the Instagram message and the code are not stored. "
                    "Only connect an account that is yours.")
+        how = st.radio("Sign in with", ["Email code", "Instagram code"], horizontal=True, key="plk_how"+sx,
+                       help="Instagram is the same link, for players who only have their Instagram login. It uses the game's own Instagram sign-in.")
+        if how == "Instagram code":
+            st.caption("Comment **login** on the game's latest Instagram post. The game sends you a message with a login link or code. Paste it here (the whole link is fine).")
+            ic = st.text_input("Code or link from the Instagram message", key="plk_igc"+sx, type="password")
+            c1, c2 = st.columns(2)
+            if c1.button("Connect with Instagram", key="plk_igo"+sx, type="primary", disabled=not ic.strip()):
+                ok, ck, msg = PLK.claim_login(ic)
+                if ok:
+                    try:
+                        link_save(owner, ck)
+                    except Exception:
+                        st.error("Connected, but the session could not be saved. Nothing was kept.")
+                        return
+                    st.session_state.pop("plk_igc"+sx, None)
+                    st.rerun()
+                else:
+                    st.warning(msg)
+            return
+        st.caption("The game emails you a 6-digit code.")
         pend = st.session_state.get("plk_pending"+sx)
         if not pend:
             em = st.text_input("Email you use for Pit Lane Legends", key="plk_email"+sx)

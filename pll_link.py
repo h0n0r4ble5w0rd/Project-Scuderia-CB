@@ -18,6 +18,7 @@ import re
 import secrets
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 BASE = "https://racing.mdesigns.dk"
@@ -108,7 +109,8 @@ def _err(parsed, status):
     if status == 429:
         return "The game says too many tries. Wait a few minutes."
     code = (parsed or {}).get("code", "") if isinstance(parsed, dict) else ""
-    return {"errors.notLoggedIn": "The game session has ended."}.get(code, f"The game said no (code {status}).")
+    return {"errors.notLoggedIn": "The game session has ended.",
+            "errors.login.codeNotFound": "The game did not find that code. It may already have been used, or it has expired. Ask for a new one."}.get(code, f"The game said no (code {status}).")
 
 
 def start_login(email, base=None):
@@ -126,6 +128,40 @@ def verify_login(email, code, base=None):
     if not CODE_OK.match(code):
         return False, None, "The code is 6 digits."
     st, js, _, sc = _request("/api/auth/email/verify", {"email": (email or "").strip(), "code": code}, base=base)
+    ck = _cookies(sc)
+    if 200 <= st < 300 and ck:
+        return True, ck, "Connected."
+    return False, None, _err(js, st) if not (200 <= st < 300) else "The game did not start a session."
+
+
+CLAIM_OK = re.compile(r"^[A-Za-z0-9_\-]{4,200}$")
+
+
+def clean_claim(text):
+    """The code from what a player pasted: the bare code, or the login link the game sent in an Instagram message (the code is read out of its
+    ?code= / ?token= part, or its last path piece). Raises ValueError with a plain message."""
+    t = (text or "").strip().strip("<>\"' ")
+    if not t:
+        raise ValueError("Paste the code or link you were sent.")
+    if re.match(r"^https?://", t, re.I):
+        u = urllib.parse.urlparse(t)
+        if (u.hostname or "").lower() != urllib.parse.urlparse(BASE).hostname:
+            raise ValueError("That link is not from Pit Lane Legends. Only paste the one the game sent you.")
+        q = urllib.parse.parse_qs(u.query)
+        t = (q.get("code") or q.get("token") or q.get("c") or [""])[0] or u.path.rstrip("/").rsplit("/", 1)[-1]
+    t = t.replace(" ", "")
+    if not CLAIM_OK.match(t):
+        raise ValueError("That does not look like a login code. Paste it exactly as the game sent it.")
+    return t
+
+
+def claim_login(text, base=None):
+    """Swaps an Instagram (or league admin) login code for a session, the same as the email code. Returns (ok, cookies dict or None, message)."""
+    try:
+        code = clean_claim(text)
+    except ValueError as e:
+        return False, None, str(e)
+    st, js, _, sc = _request("/api/auth/claim", {"code": code}, base=base)
     ck = _cookies(sc)
     if 200 <= st < 300 and ck:
         return True, ck, "Connected."

@@ -233,33 +233,19 @@ def test_merge_overlapping_recordings():
     assert [r[7] for r in PTL.sheet_rows(m, "o", "s")] == ["me", "me"]
 
 
-def test_link_codes_and_race_numbers():
-    import datetime as dt
-    import pll_linkcode as L
-    code, row = L.issue_row("Max", "Instagram", "@maxv", "k")
-    assert len(L.normalise(code)) == 8 and row[0] != L.normalise(code) and "maxv" in row[3] and row[6] == "open"
-    assert L.match([row], code.lower().replace("-", " "), "max", "k")[0] == 0
-    for bad, drv in (("ABCD-EFGH", "Max"), (code, "Lewis")):
-        try:
-            L.match([row], bad, drv, "k")
-            assert False
-        except ValueError:
-            pass
-    try:
-        L.match([row], code, "Max", "k", dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=8))
-        assert False
-    except ValueError:
-        pass
-    _, erow = L.issue_row("Max", "Email", "max.v@example.com", "k")
-    assert "max.v" not in str(erow) and erow[3].endswith("@example.com")
-    try:
-        L.issue_row("Max", "Email", "not an email", "k")
-        assert False
-    except ValueError:
-        pass
-    row[6] = "used"
-    assert L.verified([row]) == {"Max": {"Instagram": "maxv"}}
+def test_race_numbers_and_instagram_claim():
+    import pll_link as K
     rows = [["Race ID", "Part", "Parts", "Up", "Label"], ["a-r-0", "1", "2", "t", "x"], ["a-r-0", "2", "2", "t", "x"]]
     e = UP.index(rows, [["Short ID"], ["R0007"], ["R0007"]])[0]
     assert e["short"] == "R0007" and e["complete"] and UP.index(rows)[0]["short"] == ""
     assert PTL.SHEET_HEADER[-1] == "Race ID" and PTL.sheet_rows({"snapshots": [], "hello": {"racers": [{"handle": "A"}]}}, "o", "s", "R0007")[0][-1] == "R0007"
+    assert K.clean_claim(" ab12-CD34 ") == "ab12-CD34"
+    assert K.clean_claim("https://racing.mdesigns.dk/login?code=XyZ123") == "XyZ123"
+    assert K.clean_claim("https://racing.mdesigns.dk/c/Tok3nValue/") == "Tok3nValue"
+    for bad in ("", "https://evil.example/x?code=abc12345", "a b", "ab"):
+        try:
+            K.clean_claim(bad)
+            assert False, bad
+        except ValueError:
+            pass
+    assert K.claim_login("")[0] is False
