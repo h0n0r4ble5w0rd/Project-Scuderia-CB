@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.35"
+BETA_VERSION = "1.0-alpha.36"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.36", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Linked players are full drivers",
+         added=[
+             "**Every linked account is fully tracked:** a game account that is not on the roster is now added as a driver of the login that linked it (Driver and Car tabs, label Independent, real game handle saved in Settings, an Active Accounts row for that login). Their car, driver stats, stash, loadout and PLLDrivers page are then written like any roster driver's. No team is created.",
+             "**They work in every assistant feature:** the login owns them, so driver pickers, profile, car planner, stash, loadout and the rest list them. A login with only such players gets the neutral Independent role (never admin); a login with a team driver keeps its team. Admins see them too.",
+             "**Short nicknames:** a player's saved name is a short readable nickname made from the handle (H0n0r4ble5w0rd becomes Honorabl). The real handle stays in Settings for matching.",
+             "**Fill missing card data (admins):** a new check on the Game account page reads every linked account's cards and fills blank Use Count cells in the Skills and Sponsors catalogs when the held cards prove the number. Cards nobody holds are listed and left blank.",
+         ],
+         better=["The Driver and Car tabs are read to row 100, so added players fit."]),
     dict(v="1.0-alpha.35", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Track players outside our five teams",
          added=[
              "**Player and team reader:** a sync now reads who the game account is: the player's handle and the team they are in, whichever team that is, from the game's own pages. The game team is kept only as text; no team is ever created.",

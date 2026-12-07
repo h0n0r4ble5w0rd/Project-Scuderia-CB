@@ -63,3 +63,42 @@ def tracked_page(handle, taken):
     h = "".join(c for c in str(handle) if c not in "[]:*?/\\")[:80].strip() or "Player"
     low = {str(x).lower() for x in taken}
     return h if h.lower() not in low else f"{h} (game)"
+
+
+_LEET = str.maketrans("013457", "oieast")
+INDEPENDENT = "Independent"   # the plain label a tracked player carries in the Driver tab. It is not a team: nothing is created for it.
+
+
+def short_name(handle, taken=()):
+    """A short readable nickname made from a game handle: digits read back as letters (0 o, 1 i, 3 e, 4 a, 5 s, 7 t), letters only,
+    the first 8, capitalised. 'H0n0r4ble5w0rd' -> 'Honorabl', 'Pr3cis1esleut3l' -> 'Precisie'. A nickname already in `taken` (any capitals)
+    gets more of the handle, then a number, so two players never share one. The real handle is always kept next to it for matching."""
+    base = re.sub(r"[^a-z]", "", str(handle or "").lower().lstrip("@").translate(_LEET))
+    if not base:
+        base = "player"
+    used = {str(x).strip().lower() for x in taken}
+    for n in range(min(8, len(base)), len(base) + 1):
+        c = base[:n]
+        if c.lower() not in used:
+            return c.capitalize()
+    k = 2
+    while f"{base[:8]}{k}".lower() in used:
+        k += 1
+    return f"{base[:8].capitalize()}{k}"
+
+
+def register_plan(handle, nickname, roster, handles, owner_rows):
+    """What it takes for a tracked player to count as a driver of the login that linked them. Pure; the app does the writing.
+    roster = driver names already in the Driver tab, handles = {driver: handle} from Settings, owner_rows = that login's Accounts rows (dicts).
+    -> {"add_driver": bool, "add_handle": bool, "add_claim": bool, "credential": str, "skip": reason or ""}."""
+    h = str(handle or "").strip().lstrip("@").lower()
+    for drv, hh in (handles or {}).items():
+        if h and str(hh or "").strip().lstrip("@").lower() == h:
+            have = drv in roster
+            claimed = any(str(x.get("Driver", "")).strip().lower() == drv.lower() and str(x.get("Status", "")).strip().lower() == "active" for x in owner_rows)
+            return {"add_driver": not have, "add_handle": False, "add_claim": bool(owner_rows) and not claimed, "credential": owner_rows[0]["Credential"] if owner_rows else "",
+                    "driver": drv, "skip": ""}
+    if not h:
+        return {"add_driver": False, "add_handle": False, "add_claim": False, "credential": "", "driver": "", "skip": "no handle"}
+    return {"add_driver": True, "add_handle": True, "add_claim": bool(owner_rows), "credential": owner_rows[0]["Credential"] if owner_rows else "",
+            "driver": nickname, "skip": ""}

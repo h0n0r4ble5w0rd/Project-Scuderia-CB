@@ -6,6 +6,7 @@ import hmac
 import re
 import secrets
 
+INDEPENDENT = "Independent"   # label for a tracked player outside the five teams: owned by a login, not a team
 HEADER = ["Username", "Credential", "Driver", "Team", "Handle", "Status", "Created", "Last login", "Role", "Discord name"]
 ITER = 200000
 USER_OK = re.compile(r"^[A-Za-z0-9_.\-]{3,24}$")
@@ -87,19 +88,26 @@ def resolve_access(links, teams, roster=None):
 
     def team_of(x):
         t = (roster.get(x["Driver"], {}) or {}).get("team") or x.get("Team", "")
-        return next((c for c in teams if c.lower() == str(t).strip().lower()), "")
+        t = str(t).strip()
+        if t.lower() == INDEPENDENT.lower():   # a tracked player outside our teams: owned, but never a team role
+            return INDEPENDENT
+        return next((c for c in teams if c.lower() == t.lower()), "")
 
     ok = [x for x in active if team_of(x)]
     if not ok:
         return {"role": None, "own": {}, "teams": [], "why": "no active claim"}
     own = {x["Driver"]: x["Handle"] for x in ok}
+    real = [x for x in ok if team_of(x) != INDEPENDENT]
     teams_ok = []
-    for x in ok:
+    for x in real:
         if team_of(x) not in teams_ok:
             teams_ok.append(team_of(x))
+    if not teams_ok:
+        teams_ok = [INDEPENDENT]
     if any(str(x.get("Role", "")).strip().lower() == "admin" for x in active):
         return {"role": "admin", "own": own, "teams": teams_ok, "why": "Role column says admin"}
-    return {"role": team_of(ok[0]), "own": own, "teams": teams_ok, "why": "team of " + ok[0]["Driver"]}
+    lead = (real or ok)[0]
+    return {"role": team_of(lead), "own": own, "teams": teams_ok, "why": "team of " + lead["Driver"]}
 
 
 def audit(rows, teams, roster=None):

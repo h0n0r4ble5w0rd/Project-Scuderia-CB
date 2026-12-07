@@ -48,6 +48,7 @@ import pll_uploads as UP
 import pll_merge as PM
 import pll_social as SOC
 import pll_identity as PID
+import pll_catalog as CAT
 import pll_claim as PCL
 import pll_trends as TR
 import pll_art as ART
@@ -971,7 +972,7 @@ def _load_once():
 
     ovr_g = _vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0]
     teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I9", "Pairs!F1:O58", "Synergy!A4:E100"])
-    core = ["Driver!A1:I60", "Car!A1:Z60", "Car!AA1:AJ60", "Skills!A1:AD400", "Sponsors!A1:AD200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
+    core = ["Driver!A1:I100", "Car!A1:Z100", "Car!AA1:AJ100", "Skills!A1:AD400", "Sponsors!A1:AD200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
     opt = ["Stash!A1:G3000", "Settings!A1:P60"]
     try:
         got = _vals(stats, core + opt)
@@ -3627,6 +3628,55 @@ def team_text(ident):
     return "No team" if ident.get("handle") else ""
 
 
+def _next_row(ws, cols="A1:B200"):
+    """The first empty row after the last filled one in the first two columns of a tab."""
+    return len(_with_retry(lambda: ws.get_values(cols))) + 1
+
+
+def register_player(d, owner, g, ident):
+    """Make a game account that is not on the roster a full driver of the login that linked it, without touching any team.
+    Adds the player under a short nickname (see pll_identity.short_name) to the Driver and Car tabs with the plain label Independent, saves the real
+    game handle on the Settings tab so syncs find them again, and gives the linking login an Active Accounts row so every assistant feature treats them as its own driver.
+    The next steps of the sync (apply_sync) then write their car, stats, stash, loadout and PLLDrivers page like any driver's.
+    -> (nickname or "", notes)."""
+    handle = ident.get("handle") or g.get("handle") or ""
+    if not PID.HANDLE.match(handle):
+        return "", ["The game did not show this player's name, so nobody was added."]
+    names = set(d["drivers"]["Driver"]) if d else set()
+    taken = names | set(d["handles"]) if d else set()
+    nick = PID.short_name(handle, taken)
+    base = str(owner).split("#")[0]
+    links = AC.user_links(accounts_rows(), base) if base else []
+    plan = PID.register_plan(handle, nick, names, {k: (v or {}).get("handle", "") for k, v in (d["handles"].items() if d else [])}, links)
+    nick = plan["driver"] or nick
+    notes = []
+    try:
+        sh = book("PLLSTATS_ID")
+        if plan["add_driver"]:
+            for tab in ("Driver", "Car"):
+                ws = sh.worksheet(tab)
+                r = _next_row(ws)
+                _with_retry(lambda: ws.update(range_name=f"A{r}:B{r}", values=[[nick, AC.INDEPENDENT]], value_input_option="RAW"))
+        if plan["add_handle"]:
+            set_handle_in_settings(nick, handle)
+        if plan["add_claim"] and links:
+            first = links[0]
+            ws = accounts_ws()
+            now = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+            ws.append_row([first["Username"], first["Credential"], nick, AC.INDEPENDENT, handle, "Active", now, "", "driver", first.get("Discord name", "")], value_input_option="RAW")
+            accounts_rows.clear()
+        load.clear()
+        roster.clear()
+    except Exception as e:
+        return "", [f"Player not added as a driver: {why(e, 160)}"]
+    if links:
+        st.session_state.setdefault("own", {})[nick] = handle
+        notes.append(f"@{handle} is now your driver {nick} ({ident.get('team') or 'no team'}), listed as {AC.INDEPENDENT}. No team was created.")
+    else:
+        notes.append(f"@{handle} is now the driver {nick}, listed as {AC.INDEPENDENT}. This login is not a personal account, so nobody has claimed them yet.")
+    return nick, notes
+
+
 def track_player(d, g, inv, cards, equipped, left):
     """A player who is not one of the roster drivers: read their name and team from the game and start tracking their stats.
     Their page in PLLDrivers (car, driver stats, cards, wallet, a line of history) is written under their game handle, with their game team as plain text.
@@ -3670,9 +3720,16 @@ def link_sync(d, owner, saved, only_unmatched=False):
     roster_hit = PSY.driver_for_handle({k: v for k, v in d["handles"].items() if (v or {}).get("handle")}, ident.get("handle") or g.get("handle")) if d else None
     if d and not dv and roster_hit:   # a roster driver this login has not claimed: never written to from here
         notes.append("This game account matches a roster driver that is not claimed by your login, so nothing was copied to the sheets.")
-    elif d and not dv:   # not on our roster (another team, or not set up here): read who they are and begin tracking them
-        tracked, pn = track_player(d, g, inv, cds, eqc, lft)
-        notes += pn
+    elif d and not dv:   # not on our roster (another team, or not set up here): read who they are, add them as a driver of this login, then sync like any driver
+        nick, rn = register_player(d, owner, g, ident)
+        notes += rn
+        if nick:
+            d = load()
+            dv, cds, lft, eqc = sync_context(d, g, inv)
+            tracked = dv or nick
+        else:
+            tracked, pn = track_player(d, g, inv, cds, eqc, lft)
+            notes += pn
     try:
         inv_log(owner, g, inv, ident, tracked or "")
         link_mark(owner, "connected")
@@ -3681,7 +3738,7 @@ def link_sync(d, owner, saved, only_unmatched=False):
     _wallets_from_sheet.clear()
     if d and dv:
         notes += apply_sync(d, dv, g, inv, cds, eqc, lft)
-    return {"state": "ok", "g": g, "inv": inv, "rounds": rounds, "notes": notes, "driver": tracked, "ident": ident, "outside": bool(d and not dv and tracked)}
+    return {"state": "ok", "g": g, "inv": inv, "rounds": rounds, "notes": notes, "driver": tracked, "ident": ident, "outside": bool(d and tracked and not roster_hit)}
 
 
 def sync_all(d, owners=None, only_unmatched=False):
@@ -3703,7 +3760,7 @@ def sync_all(d, owners=None, only_unmatched=False):
                     break
                 res = link_sync(d, owner, saved, only_unmatched=only_unmatched)
                 if res.get("ident"):
-                    row.update(Player="@" + res["ident"].get("handle", "?"), **{"Game team": team_text(res["ident"]) or "-"})
+                    row.update(Player=res.get("driver") or PID.short_name(res["ident"].get("handle")) or "?", **{"Game team": team_text(res["ident"]) or "-"})
                 if res["state"] == "expired":
                     row.update(Result="Needs reconnecting", Detail="The game ended that session.")
                 elif res["state"] == "matched":
@@ -3854,6 +3911,51 @@ def link_next(owner, used):
 LINK_MAX = 6
 
 
+def catalog_fill_panel():
+    """Admin: find card data the catalogs lack and that the held cards prove. Use Count (uses on one copy) is the same at every rarity of a card,
+    so a blank one is filled from a held copy when every held copy agrees; cards nobody holds are listed and left alone. Nothing else is touched."""
+    with st.expander("Fill missing card data from what players hold", expanded=False):
+        st.caption("Reads the PLL Cards tab (every linked account's cards) and the Skills and Sponsors catalogs. Only blank Use Count cells that the held cards prove are filled.")
+        if st.button("Check the catalogs", key="cat_check"):
+            try:
+                sh = book("PLLSTATS_ID")
+                rows = _tab("PLL Cards", CARD_HEADER, rows=3000).get_values("A2:I3000")
+                cards = [dict(zip(CARD_HEADER, r + [""] * 9)) for r in rows if r and len(r) > 2]
+                res = {}
+                for kind, tab, col in (("Skill", "Skills", "X"), ("Sponsor", "Sponsors", "H")):
+                    ab, use = _vals(sh, [f"{tab}!A2:B400", f"{tab}!{col}2:{col}400"])
+                    cat = [(i + 2, r[0].strip(), (r[1].strip() if len(r) > 1 else ""), (use[i][0] if i < len(use) and use[i] else "")) for i, r in enumerate(ab) if r and r[0].strip()]
+                    held, unknown = CAT.per_copy(cards, sorted({c[1] for c in cat}) if kind == "Skill" else [], sorted({c[1] for c in cat}) if kind == "Sponsor" else [])
+                    res[kind] = {**CAT.plan(cat, held, unknown, kind), "tab": tab, "col": col}
+                st.session_state["cat_plan"] = res
+            except Exception as e:
+                st.error(f"Could not read the catalogs: {why(e, 160)}")
+        res = st.session_state.get("cat_plan")
+        if res:
+            total = 0
+            for kind, r in res.items():
+                st.markdown(f"**{kind}s**: {len(r['fill'])} blank Use Count cell(s) can be filled" + ("" if r["rule_holds"] else " (not filled: the catalog's own counts differ between rarities of one card)"))
+                total += len(r["fill"]) if r["rule_holds"] else 0
+                for name in r["unseen"]:
+                    st.caption(f"{name}: no Use Count and nobody holds it, so it stays blank.")
+                for c in r["conflicts"]:
+                    st.warning(c)
+                for u in r["unknown"]:
+                    st.caption(f"Held card with no catalog name: {u[1]} ({u[2]})")
+                for n, rar in r["missing_rows"]:
+                    st.caption(f"Held but not in the catalog: {n} {rar}")
+            if total and st.button(f"Fill {total} cell(s)", key="cat_apply", type="primary"):
+                sh = book("PLLSTATS_ID")
+                for kind, r in res.items():
+                    if r["rule_holds"] and r["fill"]:
+                        sh.worksheet(r["tab"]).batch_update([{"range": f"{r['col']}{row}", "values": [[val]]} for row, val, _ in r["fill"]], value_input_option="RAW")
+                load.clear()
+                st.session_state.pop("cat_plan", None)
+                st.success(f"Filled {total} cell(s).")
+            elif not total:
+                st.info("Nothing to fill: every Use Count the held cards can prove is already there.")
+
+
 def pll_link_panel(d=None):
     """Connect game accounts with the game's own email code. A profile can hold several (one per game account), each sealed on its own."""
     owner = link_owner()
@@ -3883,6 +3985,8 @@ def pll_link_panel(d=None):
                     st.rerun()
                 else:
                     st.info("No earlier full sync found.")
+        if is_admin():
+            catalog_fill_panel()
         if st.session_state.get("plk_all_res"):
             res = st.session_state["plk_all_res"]
             okn = sum(1 for r in res if r["Result"] in ("Synced", "Now tracked", "Already on the roster"))
@@ -4854,7 +4958,7 @@ def _main(pov=None):
         return
     live_watch(d)
     pairs = all_pairs(d["pairs"])
-    mine = TEAMS if admin else [role]
+    mine = (TEAMS + [AC.INDEPENDENT]) if admin else [role]
     mine_drivers = sorted(d["drivers"][d["drivers"]["Team"].isin(mine)]["Driver"].unique())
     if st.session_state.get("user") and not admin:  # a personal login sees only the drivers it has claimed
         mine_drivers = sorted(x for x in st.session_state.get("own", {}) if x in set(d["drivers"]["Driver"]))

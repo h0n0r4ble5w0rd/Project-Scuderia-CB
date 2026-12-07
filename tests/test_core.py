@@ -262,3 +262,43 @@ def test_player_identity():
     assert I.read(head.replace("some-other-team", "smazash-mbw-racing"), team.replace("[ORC]", "[BMW]"))["league_team"] == "BMW"
     assert I.read('<span class="hud-handle">@<!-- -->solo</span>')["team"] == "" and I.read("<html></html>")["handle"] == ""
     assert I.tracked_page("Max", ["max", "H0n0r"]) == "Max (game)" and I.tracked_page("zed", ["max"]) == "zed" and I.tracked_page("a/b[c]", []) == "abc"
+
+
+def test_short_names_and_registration():
+    import pll_identity as I
+    assert I.short_name("H0n0r4ble5w0rd") == "Honorabl" and I.short_name("Pr3cis1esleut3l") == "Precisie"
+    assert I.short_name("x", ["X"]) == "X2" and I.short_name("1234") == "Iea"                  # never empty, never a duplicate
+    assert I.short_name("abcdefghij", ["Abcdefgh"]) == "Abcdefghi"                           # more of the handle before a number
+    rows = [{"Username": "sam", "Credential": "h$1", "Driver": "Honre", "Status": "Active"}]
+    p = I.register_plan("new.player", "Newplaye", {"Honre"}, {"Honre": "honre56"}, rows)
+    assert (p["add_driver"], p["add_handle"], p["add_claim"], p["credential"], p["driver"]) == (True, True, True, "h$1", "Newplaye")
+    q = I.register_plan("@HONRE56", "x", {"Honre"}, {"Honre": "honre56"}, rows)                # already a roster driver: never added twice
+    assert (q["add_driver"], q["add_handle"], q["driver"]) == (False, False, "Honre")
+    assert I.register_plan("", "x", set(), {}, rows)["skip"] == "no handle"
+
+
+def test_independent_access():
+    teams = ["Edge", "BMW"]
+    roster = {"Honre": {"team": "Edge"}, "Newplaye": {"team": "Independent"}}
+    only = [{"Driver": "Newplaye", "Handle": "np", "Status": "Active", "Role": "", "Team": "Independent"}]
+    a = AC.resolve_access(only, teams, roster)
+    assert a["role"] == "Independent" and a["own"] == {"Newplaye": "np"} and a["role"] != "admin"
+    both = [only[0], {"Driver": "Honre", "Handle": "h", "Status": "Active", "Role": "", "Team": "Edge"}]
+    b = AC.resolve_access(both, teams, roster)
+    assert b["role"] == "Edge" and set(b["own"]) == {"Newplaye", "Honre"} and b["teams"] == ["Edge"]
+    assert AC.resolve_access([{**only[0], "Status": "Pending"}], teams, roster)["role"] is None
+
+
+def test_catalog_fill():
+    import pll_catalog as C
+    rows = [(2, "Turbo", "Bronze", "4"), (3, "Turbo", "Gold", ""), (4, "Steady", "Bronze", ""), (5, "Save It", "Bronze", "")]
+    cards = [{"Type": "Skill", "Name": "Turbocharger", "Rarity": "Gold", "Copies": "3", "Uses total": "12"},
+             {"Type": "Skill", "Name": "Steady Hands", "Rarity": "Gold", "Copies": "2", "Uses total": "10"},
+             {"Type": "Skill", "Name": "Mystery Card", "Rarity": "Gold", "Copies": "1", "Uses total": "5"}]
+    held, unk = C.per_copy(cards, ["Turbo", "Steady", "Save It", "Cannon"], [])
+    p = C.plan(rows, held, unk)
+    assert [(r, v) for r, v, _ in p["fill"]] == [(3, 4), (4, 5)]                              # proven by held copies only
+    assert p["unseen"] == ["Save It"] and p["unknown"] == [["Skill", "Mystery Card", "Gold"]]
+    assert p["rule_holds"] is True
+    bad = C.plan(rows + [(6, "Cannon", "Bronze", "2"), (7, "Cannon", "Gold", "3")], held, unk)
+    assert bad["rule_holds"] is False and bad["fill"] == []                                   # counts that differ by rarity switch filling off
