@@ -191,6 +191,19 @@ def builds(rec):
         f = _flat(raw)
         name = next((str(raw[k]) for k in ("handle", "name", "driver", "displayName", "username") if raw.get(k)), f"Racer {i + 1}")
         out.append((name, PB.parse(raw)))
+    ys = (rec.get("hello") or {}).get("youStats")   # your own starting setup: car, driver, crew, start tyres and fuel
+    me = (rec.get("hello") or {}).get("myIdx")
+    if isinstance(ys, dict) and isinstance(me, int) and 0 <= me < len(out):
+        mine = PB.parse(ys)
+        base = out[me][1]
+        for k, v in mine.items():
+            if k == "Unread":
+                base["Unread"].update({f"youStats.{a}": b for a, b in v.items()})
+            elif isinstance(v, dict):
+                for a, b in v.items():
+                    base[k].setdefault(a, b)
+            elif v:
+                base[k] = list(dict.fromkeys(base[k] + v))
     return out
 
 

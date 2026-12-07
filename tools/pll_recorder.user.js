@@ -1,45 +1,66 @@
 // ==UserScript==
-// @name         PLL Telemetry Recorder
+// @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      1.2
-// @description  Passively copies the live race data your own browser already receives on the Pit Lane Legends /live page, so you can upload it to PLL Assistant. It never sends anything to the game.
+// @version      1.8
+// @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations. It only listens; it never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
-// @grant        none
+// @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
+// @connect      127.0.0.1
 // @connect      script.google.com
 // @connect      script.googleusercontent.com
 // ==/UserScript==
 (function () {
   "use strict";
-  var NativeWS = window.WebSocket;
-  if (!NativeWS || window.__pllRec) return;
-  // Optional: send each finished race straight to your sheet (see tools/pll_upload.gs). Leave both empty to only download the file.
-  var UPLOAD_URL = "";   // the Web app URL from the Apps Script deployment
-  var UPLOAD_KEY = "";   // the UPLOAD_KEY you set in the script's properties
-  var UPLOAD_LABEL = ""; // optional short name for who recorded it, for example your driver name
-  var rec = null, ui = null, sent = false, lastAt = 0, idle = null;
-  var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit"];  // slower-changing fields, kept about 5 times a second
+  // Grants run in Tampermonkey's isolated world; intercept the page's socket.
+  var page = unsafeWindow;
+  var NativeWS = page.WebSocket;
+  if (!NativeWS || page.__pllRec || page.__pllAdvisoryInstalled) return;
+  page.__pllAdvisoryInstalled = true;
+  var rec = null, button = null, panel = null, latest = {}, lastMessage = 0, sending = false, done = false, lastSentId = "";
+  var syncStatus = "", appStatus = "App upload: not configured", appSending = false;
+  var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit"];
+  var tyreNames = { 0: "Soft", 2: "Hard", 3: "Intermediate", 4: "Wet" };
+
+  function appConfigured() { return !!(GM_getValue("pll_app_url", "") && GM_getValue("pll_app_key", "")); }
+  function resetAppStatus() { appStatus = appConfigured() ? "App upload: ready" : "App upload: not configured (Tampermonkey menu)"; }
+  resetAppStatus();
+
   function fresh(hello) {
     rec = { v: 1, app: "pll-recorder", recordedAt: new Date().toISOString(), url: location.href, hello: hello, snapshots: [], events: [], phases: [], finish: null, n: 0 };
-    window.__pllRec = rec;
-    sent = false; lastAt = Date.now();
-    if (!idle) idle = setInterval(function () {   // the race data stopped coming: treat the race as finished
-      if (rec && !sent && !rec.finish && rec.n > 60 && Date.now() - lastAt > 20000) finish();
-    }, 5000);
-    show("Recording a race… (click to send or save what is recorded so far)", false);
+    page.__pllRec = rec;
+    latest = {};
+    done = false;
+    lastMessage = Date.now();
+    resetAppStatus();
+    showButton("Recording a race… (click to send what is recorded)", false);
   }
   function onMsg(ev) {
     var m;
-    try { m = JSON.parse(ev.data); } catch (e) { return; }
+    try { m = JSON.parse(ev.data); } catch (_) { return; }
     if (!m || !m.type) return;
     if (m.type === "hello") {
       if (m.phase === "finished") return;
-      if (Array.isArray(m.racers) && m.racers.length) fresh(m); else if (!rec) fresh(m);
-    } else if (!rec) { return; }
+      if ((Array.isArray(m.racers) && m.racers.length) || !rec) fresh(m);
+    } else if (!rec) return;
     else if (m.type === "snapshot") {
-      rec.n++; lastAt = Date.now();
+      rec.n++;
+      lastMessage = Date.now();
       var o = { tick: m.tick, s: m.s, v: m.v };
-      if (rec.n % 6 === 1) { for (var i = 0; i < KEEP.length; i++) if (m[KEEP[i]] !== undefined) o[KEEP[i]] = m[KEEP[i]]; if (m.wx) o.wx = m.wx; }
+      KEEP.forEach(function (key) {
+        if (m[key] !== undefined) {
+          latest[key] = { value: m[key], at: lastMessage };
+          if (rec.n % 6 === 1) o[key] = m[key];
+        }
+      });
+      if (m.wx !== undefined && m.wx !== null) {
+        latest.wx = { value: m.wx, at: lastMessage };
+        if (rec.n % 6 === 1) o.wx = m.wx;
+      }
       rec.snapshots.push(o);
     } else if (m.type === "event") {
       for (var j = 0; j < (m.events || []).length; j++) rec.events.push(m.events[j]);
@@ -47,65 +68,221 @@
       rec.phases.push({ type: m.type, phase: m.phase, goInMs: m.goInMs, at: Date.now() });
     } else if (m.type === "finish") {
       rec.finish = m;
-      finish();
+      endRace();
     }
   }
+  // The race is over (the game said so, or its data stopped coming): send it once.
+  function endRace() {
+    if (done || !rec) return;
+    done = true;
+    showButton("Race finished. " + (appConfigured() ? "Click to send again." : "Click to save the file."), true);
+    queueRace(rec);
+    sendToApp(rec, false);
+  }
+  function raceId(race) {
+    return race.recordedAt.replace(/[^0-9A-Za-z]/g, "").slice(0, 17) + "-" + String((race.hello || {}).room || "race").replace(/[^0-9A-Za-z]/g, "").slice(0, 20) + "-" + String((race.hello || {}).myIdx ?? "unknown");
+  }
+  function sendToApp(race, force) {
+    var url = GM_getValue("pll_app_url", ""), key = GM_getValue("pll_app_key", ""), label = GM_getValue("pll_app_label", "");
+    if (!race || appSending) return;
+    if (!url || !key) { appStatus = "App upload: not configured (Tampermonkey menu)"; return; }
+    var id = raceId(race);
+    if (!force && id === lastSentId) return;
+    if (!window.CompressionStream) { appStatus = "App upload unavailable: compression not supported"; return; }
+    appSending = true;
+    appStatus = "App upload: sending";
+    new Response(new Blob([JSON.stringify(race)]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer().then(function (buf) {
+      var bytes = new Uint8Array(buf), binary = "";
+      for (var i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+      GM_xmlhttpRequest({ method: "POST", url: url, timeout: 120000,
+        headers: { "Content-Type": "text/plain" }, data: JSON.stringify({ key: key, id: id, label: label, data: btoa(binary) }),
+        onload: function (response) {
+          appSending = false;
+          var r = null;
+          try { r = JSON.parse(response.responseText); } catch (_) {}
+          if (r && r.ok) { lastSentId = id; appStatus = r.duplicate ? "App upload: already in the app" : "App upload saved. Open Telemetry in the app."; }
+          else if (r && r.error) appStatus = "App upload rejected: " + r.error + (r.error === "bad key" ? " (check the key)" : "");
+          else appStatus = "App upload failed (HTTP " + response.status + "). Check the web app URL and access (Anyone).";
+        },
+        onerror: function () { appSending = false; appStatus = "App upload failed (no connection)."; },
+        ontimeout: function () { appSending = false; appStatus = "App upload timed out. Check the app before retrying."; }
+      });
+    }).catch(function () { appSending = false; appStatus = "App compression failed."; });
+  }
+  GM_registerMenuCommand("Configure PLL app upload", function () {
+    var url = prompt("Paste your Google Apps Script web app URL:", GM_getValue("pll_app_url", ""));
+    if (url === null) return;
+    url = url.trim();
+    if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/.test(url)) { alert("Use the HTTPS Apps Script deployment URL ending in /exec."); return; }
+    var key = prompt("Enter your Apps Script upload key:", "");
+    if (key === null || !key.trim()) return;
+    var label = prompt("Optional recorder name (for example your driver name):", GM_getValue("pll_app_label", ""));
+    if (label === null) return;
+    GM_setValue("pll_app_url", url); GM_setValue("pll_app_key", key.trim()); GM_setValue("pll_app_label", label.trim());
+    resetAppStatus();
+  });
+  GM_registerMenuCommand("Send current race to PLL app", function () {
+    if (rec) sendToApp(rec, true); else alert("No race is currently recorded.");
+  });
+  GM_registerMenuCommand("Save current race as a file", function () { save(); });
+  GM_registerMenuCommand("Disable PLL app upload", function () {
+    GM_setValue("pll_app_url", ""); GM_setValue("pll_app_key", ""); GM_setValue("pll_app_label", "");
+    resetAppStatus();
+  });
+  // Optional local spreadsheet helper. Races are only queued once a connection code has been set, so nothing piles up when there is no helper.
+  function queueRace(race) {
+    if (!GM_getValue("pll_sync_token", "")) return;
+    var queue = GM_getValue("pll_pending_races", []);
+    var id = race.recordedAt + "|" + (race.hello.room || "") + "|" + race.hello.myIdx;
+    if (!queue.some(function (item) { return item.id === id; })) queue.push({ id: id, race: race });
+    try { GM_setValue("pll_pending_races", queue.slice(-3)); syncStatus = "Race queued for local helper"; }
+    catch (_) { syncStatus = "Could not queue race for local helper"; return; }
+    flushQueue();
+  }
+  function flushQueue() {
+    var token = GM_getValue("pll_sync_token", ""), queue = GM_getValue("pll_pending_races", []);
+    if (sending || !queue.length || !token) return;
+    sending = true;
+    GM_xmlhttpRequest({ method: "POST", url: "http://127.0.0.1:38764/race", timeout: 120000,
+      headers: { "Content-Type": "application/json", "X-PLL-Token": token }, data: JSON.stringify(queue[0].race),
+      onload: function (response) {
+        sending = false;
+        if (response.status === 200) {
+          var current = GM_getValue("pll_pending_races", []);
+          GM_setValue("pll_pending_races", current.filter(function (item) { return item.id !== queue[0].id; }));
+          syncStatus = "Race added by local helper";
+          flushQueue();
+        } else syncStatus = "Local helper failed; race queued (" + response.status + ")";
+      },
+      onerror: function () { sending = false; syncStatus = "Local helper offline; race queued for retry"; },
+      ontimeout: function () { sending = false; syncStatus = "Local helper timed out; race queued for retry"; }
+    });
+  }
+  GM_registerMenuCommand("Set local helper connection code (optional)", function () {
+    var code = prompt("Paste the connection code shown by the local spreadsheet helper (leave empty to turn it off):", "");
+    if (code === null) return;
+    GM_setValue("pll_sync_token", code.trim());
+    if (!code.trim()) { GM_setValue("pll_pending_races", []); syncStatus = ""; } else { syncStatus = "Connection code saved"; flushQueue(); }
+  });
   function save() {
     if (!rec) return;
     var name = "pll-race-" + rec.recordedAt.replace(/[:.]/g, "-") + ".json";
-    var text = JSON.stringify(rec);
-    function dl(blob, fn) { var a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = fn; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500); }
+    var data = JSON.stringify(rec);
+    function download(blob, filename) {
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = filename;
+      document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+    }
     if (window.CompressionStream) {
-      new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).blob().then(function (b) { dl(b, name + ".gz"); }, function () { dl(new Blob([text], { type: "application/json" }), name); });
-    } else dl(new Blob([text], { type: "application/json" }), name);
+      new Response(new Blob([data]).stream().pipeThrough(new CompressionStream("gzip"))).blob()
+        .then(function (blob) { download(blob, name + ".gz"); }, function () { download(new Blob([data], { type: "application/json" }), name); });
+    } else download(new Blob([data], { type: "application/json" }), name);
   }
-  function finish() {
-    if (UPLOAD_URL && UPLOAD_KEY) upload(); else show("Race finished. Click to save the telemetry file.", true);
-  }
+  // Clicking the button sends what is recorded to the app (or saves a file when the app upload is not set up).
   function onClick() {
     if (!rec) return;
-    if (UPLOAD_URL && UPLOAD_KEY && !sent) upload(); else save();
+    if (appConfigured()) sendToApp(rec, true); else save();
   }
-  function gz(cb) {
-    var text = JSON.stringify(rec);
-    if (!window.CompressionStream) { cb(null); return; }
-    new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer().then(function (buf) {
-      var bytes = new Uint8Array(buf), bin = "";
-      for (var i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-      cb(btoa(bin));
-    }, function () { cb(null); });
-  }
-  function upload() {
-    if (sent || !rec) return;
-    sent = true;
-    show("Race finished. Sending to your sheet…", false);
-    gz(function (b64) {
-      if (!b64) { show("Race finished. Click to save the telemetry file.", true); return; }
-      var id = rec.recordedAt.replace(/[^0-9A-Za-z]/g, "").slice(0, 17) + "-" + Math.random().toString(36).slice(2, 6);
-      // no-cors + text/plain: a plain POST the browser sends without a preflight; the reply is not readable, so the app's Telemetry page confirms it arrived
-      fetch(UPLOAD_URL, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ key: UPLOAD_KEY, id: id, label: UPLOAD_LABEL, data: b64 }) })
-        .then(function () { show("Sent to your sheet (check the app). Click to also save a file.", true); },
-              function () { show("Could not send. Click to save the telemetry file.", true); });
-    });
-  }
-  function show(msg, ready) {
-    if (!document.body) { document.addEventListener("DOMContentLoaded", function () { show(msg, ready); }); return; }
-    if (!ui) {
-      ui = document.createElement("button");
-      ui.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483647;padding:8px 12px;border-radius:10px;border:1px solid #888;background:#1b1b1f;color:#eee;font:12px system-ui;cursor:pointer;opacity:.85";
-      ui.addEventListener("click", onClick);
-      document.body.appendChild(ui);
+  function mount() {
+    if (!document.body) return false;
+    if (!button) {
+      button = document.createElement("button");
+      button.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483647;padding:8px 12px;border-radius:10px;border:1px solid #888;background:#1b1b1f;color:#eee;font:12px system-ui;cursor:pointer";
+      button.addEventListener("click", onClick);
+      button.textContent = "PLL telemetry: Waiting for race";
     }
-    ui.textContent = "PLL telemetry: " + msg;
-    ui.style.borderColor = ready ? "#D4AF37" : "#888";
+    if (!button.isConnected) document.body.appendChild(button);
+    if (!panel) {
+      panel = document.createElement("div");
+      panel.style.cssText = "position:fixed;right:12px;bottom:55px;z-index:2147483646;padding:12px;background:#15171d;color:#fff;border:1px solid #888;border-radius:10px;width:250px;font:12px/1.5 system-ui;white-space:pre-line;pointer-events:none";
+    }
+    if (!panel.isConnected) document.body.appendChild(panel);
+    return true;
   }
-  // A subclass, so the page sees an ordinary WebSocket. The recorder only listens; it never sends.
+  function showButton(message, ready) {
+    if (!mount()) {
+      document.addEventListener("DOMContentLoaded", function () { showButton(message, ready); }, { once: true });
+      return;
+    }
+    button.textContent = "PLL telemetry: " + message;
+    button.style.borderColor = ready ? "#D4AF37" : "#888";
+  }
+  function value(key, player) {
+    var item = latest[key];
+    if (!item || Date.now() - item.at > 5000) return null;
+    if (!player) return item.value;
+    var idx = rec && rec.hello && rec.hello.myIdx;
+    if (!Number.isInteger(idx) || idx < 0 || !Array.isArray(item.value) || idx >= item.value.length) return null;
+    var v = item.value[idx];
+    return v === undefined || v === null ? null : v;
+  }
+  function show(v, suffix) { return v === null ? "Unknown" : String(v) + (suffix || ""); }
+  function setupLine(obj, keys) {
+    return keys.map(function (pair) {
+      var v = obj && obj[pair[1]];
+      return pair[0] + ":" + (v == null ? "?" : v);
+    }).join("  ");
+  }
+  function gameWarnings() {
+    // Exclude our own panel so a previous warning cannot trigger itself.
+    panel.hidden = true;
+    var hud = document.body.innerText || "";
+    panel.hidden = false;
+    var warnings = [];
+    if (/\blow fuel\b|\brunning out of fuel\b/i.test(hud)) warnings.push("Game reports low fuel: review fuel and pit options.");
+    if (/\bswitch to safe\b/i.test(hud)) warnings.push("Game suggests Safe: review your strategy.");
+    return warnings;
+  }
+  function statusLines() { return (syncStatus ? syncStatus + "\n" : "") + appStatus; }
+  function updatePanel() {
+    if (!mount()) return;
+    if (!rec) { panel.textContent = "PLL ADVISORY\nWaiting for race\n" + appStatus; return; }
+    if (done) { panel.textContent = "PLL ADVISORY\nRace finished.\n" + statusLines(); return; }
+    if (!lastMessage || Date.now() - lastMessage > 5000) { panel.textContent = "PLL ADVISORY\nTelemetry paused or stale\n" + appStatus; return; }
+    var tyre = value("tyre", true), pit = value("pit", true), wx = value("wx", false);
+    var weather = "Unknown";
+    if (wx && typeof wx === "object") {
+      var out = wx.out || {};
+      weather = "Air: " + show(out.now == null ? null : out.now);
+      if (out.next != null) weather += " → " + out.next + (out.inS != null ? " in " + out.inS + "s" : "");
+      weather += "\nTrack values (raw): line " + show(wx.line == null ? null : wx.line) + ", off " + show(wx.off == null ? null : wx.off);
+      weather += "\nRain intensity (raw): " + show(wx.rain == null ? null : wx.rain);
+      if (out.now === "dry") weather += "\nDry air does not mean dry track.";
+    } else if (rec.hello && rec.hello.v7 && rec.hello.v7.weather === false) weather = "Weather disabled";
+    var stats = (rec.hello && rec.hello.youStats) || {};
+    var advice = gameWarnings();
+    if (wx && wx.out && typeof wx.out.next === "string" && wx.out.next) {
+      var countdown = wx.out.inS;
+      advice.push("Forecast: " + wx.out.next + (typeof countdown === "number" && isFinite(countdown) && countdown >= 0 ? " in about " + countdown + "s" : " expected") + ". Check track conditions.");
+    }
+    panel.textContent = "PLL ADVISORY · READ ONLY\n" + statusLines() + "\n" +
+      "ADVICE\n" + (advice.length ? advice.map(function (a) { return "• " + a; }).join("\n") : "No recognized alerts; keep monitoring.") + "\n\n" +
+      "Fuel: " + show(value("fuel", true), " laps (observed)") + "\n" +
+      "Tire: " + (tyre === null ? "Unknown" : (tyreNames[tyre] || "Code " + tyre)) + "\n" +
+      "Wear: " + show(value("wear", true), " (raw)") + "\n" +
+      "Pressure: " + show(value("press", true), "% (observed)") + "\n" +
+      "Nitro: " + show(value("nitro", true)) + "\n" +
+      "Pit: " + (pit === null ? "Unknown" : pit === 4 ? "Pit exit (code 4)" : "Code " + pit) + "\n" +
+      "Weather: " + weather + "\n" +
+      "STARTING SETUP\n" +
+      "Car  " + setupLine(stats.stats, [["Eng", "engine"], ["Hdl", "handling"], ["Aero", "aero"], ["Rel", "reliability"]]) + "\n" +
+      "Driver  " + setupLine(stats.driver, [["Pace", "pace"], ["Focus", "focus"], ["Ctrl", "control"], ["Race", "racecraft"], ["Int", "intellect"], ["Nerve", "nerve"]]) + "\n" +
+      "Crew  " + setupLine(stats.crew, [["Tyre", "tyreGun"], ["Fuel", "fuelRig"], ["Mech", "mechanics"], ["Calm", "calm"]]) + "\n" +
+      "Start tires: " + show(stats.tyres == null ? null : stats.tyres) + " · Fuel: " + show(stats.fuelStart == null ? null : stats.fuelStart) + "\n" +
+      "Observations only; no pit or tire advice.";
+  }
   function PLLWS(url, protocols) {
     var ws = protocols === undefined ? new NativeWS(url) : new NativeWS(url, protocols);
-    try { if (String(url).indexOf("/rt") >= 0) ws.addEventListener("message", onMsg); } catch (e) {}
+    try { if (String(url).indexOf("/rt") >= 0) ws.addEventListener("message", onMsg); } catch (_) {}
     return ws;
   }
   PLLWS.prototype = NativeWS.prototype;
-  ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach(function (k) { PLLWS[k] = NativeWS[k]; });
-  window.WebSocket = PLLWS;
+  ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach(function (key) { PLLWS[key] = NativeWS[key]; });
+  page.WebSocket = PLLWS;
+  setInterval(updatePanel, 750);
+  setInterval(flushQueue, 15000);
+  // If the race data simply stops (the finish message never came), treat the race as over and send it.
+  setInterval(function () { if (rec && !done && rec.n > 60 && Date.now() - lastMessage > 20000) { rec.endedBy = "idle"; endRace(); } }, 5000);
+  flushQueue();
 })();

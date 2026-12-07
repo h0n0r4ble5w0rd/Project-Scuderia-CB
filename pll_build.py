@@ -16,6 +16,7 @@ ALIAS = {  # normalised key -> (group, name)
     "launch": ("Engine", "Launch Map"), "intake": ("Engine", "Variable Intake"), "antiroll": ("Handling", "Anti-Roll"), "antirollbar": ("Handling", "Anti-Roll"),
     "arb": ("Handling", "Anti-Roll"), "brakes": ("Handling", "Brake Discs"), "brake": ("Handling", "Brake Discs"), "brakediscs": ("Handling", "Brake Discs"),
     "steering": ("Handling", "Steering Rack"), "wing": ("Aero", "Dynamic Wing"), "floor": ("Aero", "Diffuser"), "body": ("Aero", "Bodywork"),
+    "tyregun": ("Pit", "Tyre"), "fuelrig": ("Pit", "Fuel"), "mechanics": ("Pit", "Mechanic"), "calm": ("Pit", "Composure"),
     "tire": ("Pit", "Tyre"), "tires": ("Pit", "Tyre"), "tyres": ("Pit", "Tyre"), "pitcrew": ("Pit", "Mechanic"), "crew": ("Pit", "Mechanic"),
 }
 for _g, _ps in GROUPS.items():
@@ -25,6 +26,7 @@ DALIAS = {"pace": "Pace", "focus": "Focus", "control": "Control", "craft": "Craf
           "intelligence": "Intel", "nerve": "Nerve", "nerves": "Nerve"}
 NAME_KEYS = ("part", "name", "key", "id", "stat", "label", "attr", "attribute")
 VAL_KEYS = ("level", "lvl", "lv", "value", "val", "rating", "points")
+TYRE_CODES = {0: "Soft", 2: "Hard", 3: "Intermediate", 4: "Wet"}   # the game's tyre codes
 SKIP = {"banner", "country", "avatar", "icon", "color", "colour", "flag"}
 
 
@@ -87,6 +89,8 @@ def parse(raw):
             out["Cards"].append(v.strip())
         elif isinstance(v, str) and any(t in ("tyre", "tyres", "tire", "tires", "compound", "stint", "stints", "plan") for t in toks) and v.strip() and num is None:
             out["Tyre plan"].append(v.strip())
+        elif num is not None and any(t in ("tyres", "tires", "stints", "compound") for t in toks[:-1] + ([last] if last in ("tyres", "tires") else [])):
+            out["Tyre plan"].append(TYRE_CODES.get(int(num), f"Code {num:g}"))
         elif isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(v).strip() != "":
             out["Unread"][".".join(str(t) for t in path)] = v
     out["Cards"] = list(dict.fromkeys(out["Cards"]))

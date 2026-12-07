@@ -1,9 +1,18 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.28"
+BETA_VERSION = "1.0-alpha.29"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.29", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Recorder with advisory panel",
+         added=[
+             "**Recorder 1.8:** the recorder now also shows a read-only panel during a race (fuel, tyre, wear, nitro, pit, weather, your starting setup). It only listens and never sends anything to the game.",
+             "**Set up from the Tampermonkey menu:** Configure PLL app upload asks for the web app URL and key, so nothing has to be edited in the script.",
+         ],
+         better=[
+             "**Sends itself and says whether it worked:** a race is sent when it ends, or when its data stops for 20 seconds, and the panel reports saved, duplicate or rejected (wrong key). Clicking the button sends it again.",
+             "**Builds read from your starting setup:** car levels (Engine, Handling, Aero, Reliability), driver attributes, pit crew and start tyres are read straight from what the game sends for you.",
+         ]),
     dict(v="1.0-alpha.28", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Races to the sheet; Instagram link",
          added=[
              "**Recorder sends races to your sheet (Telemetry):** with a small Google Apps Script (tools/pll_upload.gs) the recorder uploads each finished race to a PLL Race Uploads tab by itself. Open it from the Telemetry page, no file to download or upload.",

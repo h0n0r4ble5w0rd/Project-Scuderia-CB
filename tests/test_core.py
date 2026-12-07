@@ -191,3 +191,12 @@ def test_social_and_uploads():
     rows = [UP.HEADER, ["r1", "1", "2", "2026-12-07 01:00", "me"], ["r1", "2", "2", "2026-12-07 01:00", "me"], ["r2", "1", "3", "2026-12-07 02:00", "x"]]
     ix = {e["id"]: e for e in UP.index(rows)}
     assert ix["r1"]["complete"] and (ix["r1"]["first"], ix["r1"]["last"]) == (2, 3) and not ix["r2"]["complete"]
+
+
+def test_build_reader_game_setup():
+    rec = {"snapshots": [{}], "hello": {"myIdx": 1, "racers": [{"handle": "a"}, {"handle": "me"}],
+           "youStats": {"stats": {"engine": 8, "handling": 7, "aero": 6, "reliability": 5}, "driver": {"pace": 70, "racecraft": 45, "intellect": 40},
+                        "crew": {"tyreGun": 4, "fuelRig": 3, "mechanics": 2, "calm": 1}, "tyres": [0, 2], "fuelStart": 12}}}
+    b = dict(PTL.builds(rec))["me"]
+    assert b["Engine"] == {"Engine": 8} and b["Aero"] == {"Aerodynamics": 6} and b["Pit"] == {"Tyre": 4, "Fuel": 3, "Mechanic": 2, "Composure": 1}
+    assert b["Driver"] == {"Pace": 70, "Craft": 45, "Intel": 40} and b["Tyre plan"] == ["Soft", "Hard"] and not dict(PTL.builds(rec))["a"]["Engine"]
