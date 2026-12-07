@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder
 // @namespace    pll-assistant
-// @version      1.1
+// @version      1.2
 // @description  Passively copies the live race data your own browser already receives on the Pit Lane Legends /live page, so you can upload it to PLL Assistant. It never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -17,12 +17,16 @@
   var UPLOAD_URL = "";   // the Web app URL from the Apps Script deployment
   var UPLOAD_KEY = "";   // the UPLOAD_KEY you set in the script's properties
   var UPLOAD_LABEL = ""; // optional short name for who recorded it, for example your driver name
-  var rec = null, ui = null, sent = false;
+  var rec = null, ui = null, sent = false, lastAt = 0, idle = null;
   var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit"];  // slower-changing fields, kept about 5 times a second
   function fresh(hello) {
     rec = { v: 1, app: "pll-recorder", recordedAt: new Date().toISOString(), url: location.href, hello: hello, snapshots: [], events: [], phases: [], finish: null, n: 0 };
     window.__pllRec = rec;
-    show("Recording a race…", false);
+    sent = false; lastAt = Date.now();
+    if (!idle) idle = setInterval(function () {   // the race data stopped coming: treat the race as finished
+      if (rec && !sent && !rec.finish && rec.n > 60 && Date.now() - lastAt > 20000) finish();
+    }, 5000);
+    show("Recording a race… (click to send or save what is recorded so far)", false);
   }
   function onMsg(ev) {
     var m;
@@ -33,7 +37,7 @@
       if (Array.isArray(m.racers) && m.racers.length) fresh(m); else if (!rec) fresh(m);
     } else if (!rec) { return; }
     else if (m.type === "snapshot") {
-      rec.n++;
+      rec.n++; lastAt = Date.now();
       var o = { tick: m.tick, s: m.s, v: m.v };
       if (rec.n % 6 === 1) { for (var i = 0; i < KEEP.length; i++) if (m[KEEP[i]] !== undefined) o[KEEP[i]] = m[KEEP[i]]; if (m.wx) o.wx = m.wx; }
       rec.snapshots.push(o);
@@ -43,7 +47,7 @@
       rec.phases.push({ type: m.type, phase: m.phase, goInMs: m.goInMs, at: Date.now() });
     } else if (m.type === "finish") {
       rec.finish = m;
-      if (UPLOAD_URL && UPLOAD_KEY) upload(); else show("Race finished. Click to save the telemetry file.", true);
+      finish();
     }
   }
   function save() {
@@ -54,6 +58,13 @@
     if (window.CompressionStream) {
       new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).blob().then(function (b) { dl(b, name + ".gz"); }, function () { dl(new Blob([text], { type: "application/json" }), name); });
     } else dl(new Blob([text], { type: "application/json" }), name);
+  }
+  function finish() {
+    if (UPLOAD_URL && UPLOAD_KEY) upload(); else show("Race finished. Click to save the telemetry file.", true);
+  }
+  function onClick() {
+    if (!rec) return;
+    if (UPLOAD_URL && UPLOAD_KEY && !sent) upload(); else save();
   }
   function gz(cb) {
     var text = JSON.stringify(rec);
@@ -82,7 +93,7 @@
     if (!ui) {
       ui = document.createElement("button");
       ui.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483647;padding:8px 12px;border-radius:10px;border:1px solid #888;background:#1b1b1f;color:#eee;font:12px system-ui;cursor:pointer;opacity:.85";
-      ui.addEventListener("click", save);
+      ui.addEventListener("click", onClick);
       document.body.appendChild(ui);
     }
     ui.textContent = "PLL telemetry: " + msg;
