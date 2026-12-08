@@ -4130,14 +4130,16 @@ def pll_link_panel(d=None):
                 st.session_state["plk_all_res"] = sync_all(d)
                 st.rerun()
         if allc:
-            if st.button("Track players outside our teams from the last full sync", key="plk_track_last",
-                         help="Re-reads the accounts of the last full sync. Players on the roster are left alone. Any other player's name and game team are read and their stats start being written to their own page in PLLDrivers. No team is created."):
-                owners = last_full_sync_owners(st.session_state.get("plk_all_res"))
-                if owners:
-                    st.session_state["plk_all_res"] = sync_all(d, owners=owners, only_unmatched=True)
-                    st.rerun()
-                else:
-                    st.info("No earlier full sync found.")
+            if st.button(f"Add every connected account to Build ({len(allc)})", key="plk_track_last",
+                         help="For each connected game account that is not a roster driver (an individual player, or one tracked earlier only on its PLLDrivers page): reads who it is, adds it as a driver of the login that connected it, "
+                              "then writes its car, stats, stash and loadout so it shows in Build, the planner and every assistant feature. Roster drivers are left alone."):
+                st.session_state["plk_all_res"] = sync_all(d, owners=[r[0] for r in allc], only_unmatched=True)
+                st.rerun()
+        elif used and d:
+            if st.button(f"Add my game accounts to Build ({len(used)})", key="plk_add_mine",
+                         help="Adds each of your connected game accounts as a driver of this login (if it is not one yet) and copies its car, stats, stash and loadout, so it shows in Build and the planner."):
+                st.session_state["plk_all_res"] = sync_all(d, owners=list(used), only_unmatched=True)
+                st.rerun()
         if is_admin():
             catalog_fill_panel()
         if st.session_state.get("plk_all_res"):
