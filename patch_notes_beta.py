@@ -1,9 +1,11 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.47"
+BETA_VERSION = "1.0-alpha.48"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.48", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Personal information moved to PLLTrack",
+         better=["Logins (usernames, password hashes, Discord names), Discord aliases, claim codes, saved game sessions and feedback are now read and written in PLLTrack instead of PLLStats. PLLStats keeps only league and game data. The Discord bot saves its claim codes in PLLTrack too (it already has PLLTRACK_ID)."]),
     dict(v="1.0-alpha.47", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Test loop: duplicate races and tidier views",
          fixed=["The same race sent by two players' recorders (same driver, same lap times, different race id) was added twice. The import now adds it once and reports how many copies it skipped.",
                 "The import read only 300 rows of a track tab and the planner 300 plan rows; both now read 2,000 and 1,000."],

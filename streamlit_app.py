@@ -490,9 +490,12 @@ def check_password(role: str, password: str) -> bool:
 
 
 # ---------------------------------------------------------------- personal accounts
+PERSONAL_ID = "PLLTRACK_ID"   # logins, Discord names and aliases, claim codes, saved game sessions and feedback live in PLLTrack, not in the PLLStats data sheet
+
+
 def accounts_ws(create=False):
     import gspread
-    sh = book("PLLSTATS_ID")
+    sh = book(PERSONAL_ID)
     try:
         ws = sh.worksheet("Accounts")
         if create and ws.col_count < len(AC.HEADER):  # older sheets lack the Role and Discord columns
@@ -694,11 +697,11 @@ def claim_by_code():
 def claim_code_check(driver, code):
     """(ok, message, sheet row, discord id) for a code typed by someone claiming `driver`. Read fresh every time."""
     try:
-        rows = book("PLLSTATS_ID").worksheet("Claim Codes").get_values("A1:F2000")
+        rows = book(PERSONAL_ID).worksheet("Claim Codes").get_values("A1:F2000")
     except Exception:
         return False, "Claim codes are not set up yet. Ask an admin.", 0, ""
     try:
-        aliases = book("PLLSTATS_ID").worksheet("Discord Aliases").get_values("A2:B500")
+        aliases = book(PERSONAL_ID).worksheet("Discord Aliases").get_values("A2:B500")
     except Exception:
         aliases = []
     return PCL.check(rows, driver, code, aliases=aliases)
@@ -706,7 +709,7 @@ def claim_code_check(driver, code):
 
 def claim_code_use(row):
     try:
-        book("PLLSTATS_ID").worksheet("Claim Codes").update_acell(f"F{row}", dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"))
+        book(PERSONAL_ID).worksheet("Claim Codes").update_acell(f"F{row}", dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"))
     except Exception:
         pass
 
@@ -3344,7 +3347,7 @@ def link_owner():
 
 def link_ws(create=False):
     import gspread
-    sh = book("PLLSTATS_ID")
+    sh = book(PERSONAL_ID)
     try:
         return sh.worksheet("PLL Links")
     except gspread.exceptions.WorksheetNotFound:
@@ -3410,9 +3413,9 @@ def link_mark(owner, status):
     _link_rows.clear()
 
 
-def _tab(name, header, rows=2000):
+def _tab(name, header, rows=2000, key="PLLSTATS_ID"):
     import gspread
-    sh = book("PLLSTATS_ID")
+    sh = book(key)
     try:
         ws = sh.worksheet(name)
     except gspread.exceptions.WorksheetNotFound:
@@ -4330,7 +4333,7 @@ def page_feedback(role):
             who = str(st.session_state.get("user") or role)
             page = str(st.session_state.get("page") or "")
             try:
-                ws = _tab("Feedback", FB_HEADER, rows=1000)
+                ws = _tab("Feedback", FB_HEADER, rows=1000, key=PERSONAL_ID)
                 ws.append_row([dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"), who, role, kind, msg.strip(), page, BETA_VERSION, "new"], value_input_option="RAW")
                 sent.append(now)
                 discord_send("feedback", [PD.feedback_embed(kind, msg.strip(), who, role, page, BETA_VERSION)])
@@ -4340,7 +4343,7 @@ def page_feedback(role):
     if is_admin():
         with st.expander("Admin: recent feedback"):
             try:
-                rows = book("PLLSTATS_ID").worksheet("Feedback").get_values("A1:H400")
+                rows = book(PERSONAL_ID).worksheet("Feedback").get_values("A1:H400")
                 st.dataframe(pd.DataFrame(rows[1:][::-1][:50], columns=rows[0][:8]) if len(rows) > 1 else pd.DataFrame(), hide_index=True, width="stretch")
             except Exception:
                 st.caption("No feedback yet.")

@@ -41,7 +41,7 @@ class Data:
         return cached("daily", 6 * 3600, get)
 
     def save_claim(self, row):
-        sh = _gc().open_by_key(os.environ["PLLSTATS_ID"])
+        sh = _gc().open_by_key(os.environ["PLLTRACK_ID"])   # claim codes are personal data: PLLTrack, not PLLStats
         try:
             ws = sh.worksheet("Claim Codes")
         except Exception:
