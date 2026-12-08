@@ -2826,7 +2826,7 @@ def nav_icons(key, names):
 
 
 SUBS = {"Home": ["Standings", "Teams"], "Build": ["Car Planner", "Driver Skills", "Loadout", "Stash"], "Profile": ["Overview", "Race data", "Account"],
-        "Knowledge": ["Cards", "Combos", "Prices"], "Ranked": ["Maps", "Strategy", "Basic knowledge"], "Trends": ["Vej", "Ladder", "Builds vs results"]}
+        "Knowledge": ["Cards", "Combos", "Prices"], "Ranked": ["Maps", "Strategy"], "Trends": ["Vej", "Ladder", "Builds vs results"]}
 def nav_menu(main_pages, admin_pages, hidden=()):
     """Sidebar page picker. The picked page opens its sections right underneath it (no separate box), and both are kept in the address
     (?page=...&sub=...) so a refresh stays put. The list is split around the open page so the sections sit inside it."""
@@ -4609,63 +4609,11 @@ def _ranked_strategy(d):
         empty_state("search" if len(rk) else "garage", "No maps match." if len(rk) else "No ranked maps logged yet.")
 
 
-def _ranked_basics(d):
-    notes = ranked_notes()
-
-    def team_notes(topic):
-        for t in notes.get(topic, []):
-            st.markdown(f"> {t}")
-    hico("Tires", "Tire duration")
-    st.caption("The tire plans tested for each run length live on the Strategy page, per map and in one table by run length.")
-    team_notes("tire duration")
-    hico("Systems", "Systems")
-    st.caption("The modes you set for a run, plus the pit and nitro systems. The wording follows the names. Where the team knows the exact effect, an admin can add it under Edit team notes below.")
-    for title, key, opts, tip in RK.SYSTEM_GUIDE:
-        hico(key if key in ART.ICONS else {"push": "Push", "attack": "Attack", "fuel": "Fuel", "pit": "Pit", "nitro": "Nitro"}[key], title, 4)
-        for name, meaning in opts:
-            st.markdown(f"- **{name}**: {meaning}")
-        mine = notes.get(key) or notes.get(title.lower())
-        if mine:
-            for t in mine:
-                st.markdown(f"> {t}")
-        else:
-            st.caption(f"💡 {tip}")
-    with st.expander("Parts per area"):
-        st.caption("The car parts grouped by the area they feed. A map's priority colour tells you which area it leans on: red Engine, green Handling, blue Aero, amber Reliability.")
-        st.dataframe(RK.systems_table(L.PART_CAT, L.CATEGORY), hide_index=True, width="stretch")
-    team_notes("systems")
-    hico("Nitro", "Nitro usage")
-    st.caption("A guide to spending nitro in a race.")
-    for i, (head, text) in enumerate(RK.NITRO_GUIDE, 1):
-        st.markdown(f"**{i}. {head}.** {text}")
-    team_notes("nitro usage")
-    with st.expander("Cards that give Nitro Power or Nitro Charge"):
-        nc = RK.nitro_cards(d.get("skills"), d.get("sponsors"))
-        if nc.empty:
-            st.caption("No cards with a Nitro effect are logged yet.")
-        else:
-            st.dataframe(nc, hide_index=True, width="stretch")
-    known = {"tire duration", "systems", "nitro usage", "push", "attack", "fuel", "pit", "nitro"} | {t.lower() for t, *_ in RK.SYSTEM_GUIDE}
-    more = {k: v for k, v in notes.items() if k not in known}
-    if more:
-        hico("Notes", "More notes")
-        for k, v in more.items():
-            st.markdown(f"**{k.title()}**")
-            for t in v:
-                st.markdown(f"> {t}")
-    if is_admin():
-        _notes_editor()
-    if not notes and is_admin():
-        st.caption("No team notes yet. Use Edit team notes above to add the first one.")
-
-
 def tab_ranked(d, section=None):
     if section == "Maps":
         _ranked_maps(d)
     elif section == "Strategy":
         _ranked_strategy(d)
-    elif section == "Basic knowledge":
-        _ranked_basics(d)
     else:  # the old tab layout
         q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search")
         rk = d["ranked"]

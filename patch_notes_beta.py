@@ -1,9 +1,11 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.41"
+BETA_VERSION = "1.0-alpha.42"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.42", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Ranked: Basic knowledge removed",
+         better=["The Basic knowledge page (tire duration, run modes, pit and nitro guide) is gone from the Ranked tab. Maps and Strategy remain. The team notes it displayed are still stored in the sheet."]),
     dict(v="1.0-alpha.41", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Simpler Telemetry screen",
          better=["**One sync button (admins):** the Test loop section is now a single 'Sync test races' button. It imports every new race into its map's tab and then plans the next round, and shows one line of what it did. The label filter, map picker and override box are gone.",
                  "The Telemetry screen's intro and recording steps are shorter, and the test workbook is no longer opened every time the screen draws."]),
