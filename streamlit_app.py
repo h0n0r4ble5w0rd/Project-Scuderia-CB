@@ -519,7 +519,7 @@ def roster():
     """driver -> {team, handle}. Used before login, so it holds only names, teams and handles."""
     sh = book("PLLSTATS_ID")
     out = {}
-    drv, hnd = _vals(sh, ["Driver!A2:B60", "Settings!K2:L60"])
+    drv, hnd = _vals(sh, ["Driver!A2:B400", "Settings!K2:L400"])
     for r in drv:
         if r and r[0].strip():
             out[r[0].strip()] = {"team": (r[1].strip() if len(r) > 1 else ""), "handle": ""}
@@ -973,8 +973,8 @@ def _load_once():
 
     ovr_g = _vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0]
     teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I9", "Pairs!F1:O58", "Synergy!A4:E100"])
-    core = ["Driver!A1:I100", "Car!A1:Z100", "Car!AA1:AJ100", "Skills!A1:AD400", "Sponsors!A1:AD200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
-    opt = ["Stash!A1:G3000", "Settings!A1:P60"]
+    core = ["Driver!A1:I400", "Car!A1:Z400", "Car!AA1:AJ100", "Skills!A1:AD400", "Sponsors!A1:AD200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
+    opt = ["Stash!A1:G3000", "Settings!A1:P400"]
     try:
         got = _vals(stats, core + opt)
     except gspread.exceptions.APIError as e:
