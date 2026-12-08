@@ -1,9 +1,13 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.51"
+BETA_VERSION = "1.0-alpha.52"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.52", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Planner runs in the script and can move points",
+         added=["The Apps Script in PLLRanked now plans the next round itself after it writes a race (same rules as the app, checked by a test), so neither importing nor planning needs the app.",
+                "Challengers now include moving one point between two car stats (Engine, Handling, Aero, Reliability) or two driver stats, keeping the totals, as well as tyre compound, fuel and tactics. Before, only compound, fuel and tactics were tried, so the Engine/Handling split was never planned."],
+         fixed=["A compound spelt in lower case in the sheet ('hard') was planned again as 'Hard'."]),
     dict(v="1.0-alpha.51", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Ranked test rig writes straight to the sheet",
          added=["Recorder 2.5 with DIRECT_RUNS = true works out each finished race's run rows itself (setup, lap results, weather per lap, fuel, nitro, tactics) and the Apps Script in PLLRanked writes them into the map tab, ticks the matching Plan row, updates Map intel and makes the map's tabs the first time. The app is not involved, so no sync and no Google read quota. The same race sent by two recorders is added once."],
          better=["The app's Import button still works for races already in the PLL Race Uploads tab. A test checks that the recorder's calculation gives the same rows as the app's Python."]),

@@ -218,7 +218,114 @@ function writeRuns_(b) {
     var m = mergeIntel_(at >= 0 ? iv[at] : null, b.intel, rid);
     intelSh.getRange(at >= 0 ? at + 2 : iv.length + 2, 1, 1, INTEL_COLS).setValues([m]);
   }
-  return { ok: true, added: added, duplicates: dupes, newMaps: tabs, planTicked: planDone };
+  var planned = 0;
+  if (added) { var touched = {}; runs.forEach(function (r) { touched[mapTabName_(r.track)] = 1; }); try { planned = planMaps_(ss, Object.keys(touched)); } catch (e) { planned = "plan failed: " + e; } }
+  return { ok: true, added: added, duplicates: dupes, newMaps: tabs, planTicked: planDone, planned: planned };
+}
+
+// ---------------------------------------------------------------- Planner (port of pll_testloop.py plan_round): decides the next round and writes it to the Plan tab.
+var SETUP_COLS = ["Engine", "Handling", "Aero", "Reliability", "Pace", "Focus", "Control", "Craft", "Intel", "Nerve", "Tire Compound", "Fuel Laps", "Tire", "Fuel", "Mechanic", "Composure"];
+var CAL_NEEDED = 6, BUDGET = 10, LEADER_SHARE = 0.7;
+function num_(x) { var n = parseFloat(String(x).trim()); return isNaN(n) || String(x).trim() === "" ? null : n; }
+function med_(a) { var s = a.slice().sort(function (x, y) { return x - y; }), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
+function sd_(a) { var m = a.reduce(function (x, y) { return x + y; }, 0) / a.length; return Math.sqrt(a.reduce(function (x, y) { return x + (y - m) * (y - m); }, 0) / (a.length - 1)); }
+function runsFromSheet_(values) {
+  var head = (values[0] || []).map(function (h) { return String(h).trim(); }), col = {};
+  head.forEach(function (h, i) { col[h] = i; });
+  var get = function (r, n) { return n in col && col[n] < r.length ? String(r[col[n]]).trim() : ""; }, out = [];
+  for (var i = 1; i < values.length; i++) {
+    var r = values[i];
+    if (!r || !get(r, "Run #")) continue;
+    var key = get(r, "Setup key");
+    if (!key) { var parts = []; for (var j = 1; j <= 16; j++) parts.push(j < r.length ? String(r[j]).trim() : ""); key = parts.join("|"); }
+    var med = num_(get(r, "Clean median")), oth = num_(get(r, "Other car avg lap"));
+    out.push({ key: key, median: med, delta: med !== null && oth !== null ? med - oth : null, weather: get(r, "Weather"), round: num_(get(r, "Round")), planId: get(r, "Plan ID") });
+  }
+  return out;
+}
+function stats_(runs, noise) {
+  var by = {}, out = {}, pen = typeof noise === "number" ? noise : 1.0;
+  runs.forEach(function (r) { if (r.median !== null) (by[r.key] = by[r.key] || []).push(r.median); });
+  Object.keys(by).forEach(function (k) {
+    var v = by[k], n = v.length, sp = n >= 2 ? sd_(v) : null;
+    out[k] = { n: n, median: med_(v), spread: sp, score: med_(v) + (n < 2 ? pen : sp / Math.sqrt(n)) };
+  });
+  return out;
+}
+function noiseFloor_(runs) {
+  var d = runs.filter(function (r) { return r.planId === "CAL" && r.delta !== null; }).map(function (r) { return r.delta; });
+  return d.length >= CAL_NEEDED ? sd_(d) : null;
+}
+function leader_(st) { var best = null; Object.keys(st).forEach(function (k) { if (best === null || st[k].score < st[best].score) best = k; }); return best; }
+function neighbours_(key) {
+  var p = key.split("|"), out = [], comps = ["Soft", "Medium", "Hard"];
+  if (p.length !== 16 && p.length !== 20) return out;
+  comps.forEach(function (c) {
+    if (c.toLowerCase() !== p[10].toLowerCase()) { var q = p.slice(); q[10] = p[10] && p[10] === p[10].toLowerCase() ? c.toLowerCase() : c; out.push([q.join("|"), "Tire Compound " + (p[10] || "?") + " to " + c]); }
+  });
+  var f = num_(p[11]);
+  if (f !== null) [-2, 2].forEach(function (d) { if (f + d > 0) { var q = p.slice(); q[11] = String(f + d); out.push([q.join("|"), "Fuel Laps " + p[11] + " to " + q[11]]); } });
+  [[0, 4], [4, 10]].forEach(function (g) {
+    for (var a = g[0]; a < g[1]; a++) for (var b = g[0]; b < g[1]; b++) {
+      var x = num_(p[a]), y = num_(p[b]);
+      if (a !== b && x !== null && y !== null && x < 10 && y > 1) {
+        var q = p.slice(); q[a] = String(x + 1); q[b] = String(y - 1);
+        out.push([q.join("|"), SETUP_COLS[a] + " " + x + " to " + (x + 1) + ", " + SETUP_COLS[b] + " " + y + " to " + (y - 1)]);
+      }
+    }
+  });
+  if (p.length === 20) [[17, ["Safe", "Balanced", "Attack"], "Strategy"], [18, ["Conserve", "Balanced", "Push"], "Pace mode"], [19, ["On", "Off"], "Defend"]].forEach(function (t) {
+    t[1].forEach(function (o) { if (o !== p[t[0]]) { var q = p.slice(); q[t[0]] = o; out.push([q.join("|"), t[2] + " " + (p[t[0]] || "?") + " to " + o]); } });
+  });
+  return out;
+}
+function planRound_(runs, planRows, mapName) {
+  var rows = planRows.filter(function (r) { return r.some(function (c) { return String(c).trim() !== ""; }); }).filter(function (r) { var m = String(r[6] || "").trim(); return m === "" || m === mapName; });
+  var pending = rows.filter(function (r) { var s = String(r[5]).toLowerCase(); return s.indexOf("pending") === 0 || s.indexOf("waiting") === 0; });
+  if (pending.length) return [];
+  var rnd = Math.max.apply(null, [0].concat(rows.map(function (r) { return num_(r[0]) || 0; }), runs.map(function (r) { return r.round || 0; }))) + 1;
+  var noise = noiseFloor_(runs), st = stats_(runs, noise), lead = leader_(st);
+  var cal = runs.filter(function (r) { return r.planId === "CAL"; }).length;
+  if (cal < CAL_NEEDED) {
+    var base = lead || (runs.length ? runs[runs.length - 1].key : ""), o = [];
+    for (var i = 0; i < CAL_NEEDED - cal; i++) o.push([rnd, "CAL", base || "(your usual setup, the same in both cars)", "none", "Calibration: the same setup in both cars measures the noise floor", "Pending", mapName]);
+    return o;
+  }
+  var out = [], n = 0, nl = Math.max(1, Math.round(BUDGET * LEADER_SHARE));
+  for (var a = 0; a < nl; a++) { n++; out.push([rnd, "R" + rnd + "-" + n, lead, "none (leader)", "Repeat the leader (median " + st[lead].median.toFixed(3) + " s, " + st[lead].n + " run(s))", "Pending", mapName]); }
+  var cands = [];
+  neighbours_(lead).forEach(function (kw) {
+    var s = st[kw[0]];
+    if (s && s.n >= 3 && noise !== null && s.score - st[lead].score > noise) return;
+    cands.push([s ? s.n : 0, kw[0], kw[1]]);
+  });
+  var pri = function (w) { var f = w.split(" ")[0]; return ["Engine", "Handling", "Aero", "Reliability"].indexOf(f) >= 0 ? 0 : /^(Tire|Fuel)/.test(w) ? 1 : ["Pace", "Focus", "Control", "Craft", "Intel", "Nerve"].indexOf(f) >= 0 ? 3 : 2; };
+  cands.sort(function (x, y) { return x[0] - y[0] || pri(x[2]) - pri(y[2]) || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0); });
+  var left = BUDGET - nl, i2 = 0;
+  while (left > 0 && cands.length) {
+    var c = cands[i2 % cands.length]; n++; left--;
+    out.push([rnd, "R" + rnd + "-" + n, c[1], c[2], "Challenger: " + c[2] + (c[0] ? " (" + c[0] + " run(s) so far)" : " (untested)"), "Pending", mapName]);
+    i2++;
+    if (i2 >= cands.length * 3) break;
+  }
+  var seen = {}, have = {};
+  runs.forEach(function (r) { if (r.weather && r.weather !== "unknown") seen[r.weather] = 1; if (r.key === lead && r.weather) have[r.weather] = 1; });
+  Object.keys(seen).sort().forEach(function (w) { if (!have[w]) { n++; out.push([rnd, "R" + rnd + "-" + n, lead, "none (leader)", "Run the leader when the weather is " + w, "Waiting: weather " + w, mapName]); } });
+  return out;
+}
+function planMaps_(ss, titles) {   // plan the next round for the given maps and append it under the Plan tab's table
+  var planSh = ss.getSheetByName("Plan"), notes = [], total = 0;
+  titles.forEach(function (t) {
+    var ws = ss.getSheetByName(t);
+    if (!ws || ws.getLastRow() < 2) return;
+    var runs = runsFromSheet_(ws.getRange(1, 1, Math.min(ws.getLastRow(), 2000), 47).getValues());
+    var last = planSh.getLastRow(), raw = last >= PLAN_FIRST ? planSh.getRange(PLAN_FIRST, 1, last - PLAN_FIRST + 1, 7).getValues() : [];
+    var rows = planRound_(runs, raw, t);
+    if (!rows.length) return;
+    planSh.getRange(Math.max(last, PLAN_FIRST - 1) + 1, 1, rows.length, 7).setValues(rows);
+    total += rows.length;
+  });
+  return total;
 }
 
 function doGet() { return out_({ ok: true, hello: "PLL race upload is running" }); }

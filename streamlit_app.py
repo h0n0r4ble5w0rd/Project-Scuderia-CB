@@ -3147,7 +3147,7 @@ def testloop_plan(maps=None, force=False, budget=10):
 
 def testloop_panel():
     """Admin: one button that syncs the test workbook. Imports every new test race (map intel, the map's own tab, run rows, plan rows ticked off), then plans the next round."""
-    if st.button("Sync test races", key="tl_sync", type="primary", help="Adds every new race in the PLLRanked uploads to its map's tab, then plans the next round for each map."):
+    if st.button("Sync test races (only for races sent without the script-to-sheet link)", key="tl_sync", type="primary", help="Adds every new race in the PLLRanked uploads to its map's tab, then plans the next round for each map."):
         try:
             with st.spinner("Syncing test races"):
                 r = testloop_import()

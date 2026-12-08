@@ -373,9 +373,9 @@ def neighbours(key, compounds=("Soft", "Medium", "Hard"), fuel_step=2):
         return []
     out = []
     for c in compounds:
-        if c != p[10]:
+        if c.lower() != p[10].lower():
             q = list(p)
-            q[10] = c
+            q[10] = c.lower() if p[10] and p[10] == p[10].lower() else c   # the sheet keeps the game's own spelling
             out.append(("|".join(q), f"Tire Compound {p[10] or '?'} to {c}"))
     f = _f(p[11])
     if f is not None:
@@ -384,6 +384,14 @@ def neighbours(key, compounds=("Soft", "Medium", "Hard"), fuel_step=2):
                 q = list(p)
                 q[11] = str(int(f + d)) if float(f + d).is_integer() else str(f + d)
                 out.append(("|".join(q), f"Fuel Laps {p[11]} to {q[11]}"))
+    for lo, hi, group in ((0, 4, "car"), (4, 10, "driver")):   # move one point between two inputs of a group (the totals stay the same, each stays 1 to 10)
+        for a in range(lo, hi):
+            for b in range(lo, hi):
+                x, y = _f(p[a]), _f(p[b])
+                if a != b and x is not None and y is not None and x < 10 and y > 1:
+                    q = list(p)
+                    q[a], q[b] = str(int(x + 1)), str(int(y - 1))
+                    out.append(("|".join(q), f"{SETUP_COLS[a]} {int(x)} to {int(x + 1)}, {SETUP_COLS[b]} {int(y)} to {int(y - 1)}"))
     if len(p) == 20:   # tactics: one thing at a time, from where the leader is
         for idx, opts, name in ((17, STRATEGIES, "Strategy"), (18, MODES, "Pace mode"), (19, DEFEND, "Defend")):
             for o in opts:
@@ -424,7 +432,8 @@ def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", 
         if s and s["n"] >= 3 and noise is not None and s["score"] - st[lead]["score"] > noise:
             continue
         cands.append((s["n"] if s else 0, k, what))
-    cands.sort(key=lambda c: (c[0], c[2]))
+    pri = lambda what: 0 if what.split(" ")[0] in ("Engine", "Handling", "Aero", "Reliability") else 1 if what.startswith(("Tire", "Fuel")) else 3 if what.split(" ")[0] in ("Pace", "Focus", "Control", "Craft", "Intel", "Nerve") else 2
+    cands.sort(key=lambda c: (c[0], pri(c[2]), c[2]))   # least tested first; then car points, tyres and fuel, tactics, driver points
     left = budget - nl
     i = 0
     while left > 0 and cands:
