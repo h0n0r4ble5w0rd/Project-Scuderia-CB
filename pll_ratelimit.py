@@ -25,15 +25,33 @@ class Governor:
             waited += wait
 
 
-def wrap(obj, name, gov):
+    def penalize(self):
+        """Google just said 429: some other process (the other deployment, the bot, a script) is using the same quota. Treat the window as full so every caller backs off for a minute."""
+        with self._lock:
+            now = self.clock()
+            self._hits = [now] * self.limit
+
+
+def is_quota(e):
+    t = str(e)
+    return "429" in t or "Quota exceeded" in t or "RATE_LIMIT" in t
+
+
+def wrap(obj, name, gov, retries=2):
     """Replace obj.<name> (a callable) with a version that takes a slot first. Returns True when something was wrapped."""
     fn = getattr(obj, name, None)
     if not callable(fn) or getattr(fn, "_governed", False):
         return False
 
     def governed(*a, **k):
-        gov.acquire()
-        return fn(*a, **k)
+        for n in range(retries + 1):
+            gov.acquire()
+            try:
+                return fn(*a, **k)
+            except Exception as e:   # a 429 from Google: back everyone off for a minute, then try this request again
+                if n == retries or not is_quota(e):
+                    raise
+                gov.penalize()
     governed._governed = True
     setattr(obj, name, governed)
     return True

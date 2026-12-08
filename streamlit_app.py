@@ -874,7 +874,7 @@ def login():
 @st.cache_resource
 def sheets_governor():
     """One shared request counter for the whole server process (Google allows about 60 reads a minute); see pll_ratelimit."""
-    return RL.Governor(limit=48, window=60.0)
+    return RL.Governor(limit=30, window=60.0)
 
 
 @st.cache_resource

@@ -456,3 +456,26 @@ def test_request_governor_waits_instead_of_failing():
         def request(self, *a): return "ok"
     f = Fake()
     assert RL.wrap(f, "request", g) and not RL.wrap(f, "request", g) and f.request() == "ok"
+
+
+def test_governor_backs_off_on_429():
+    import pll_ratelimit as RL
+    t = {"now": 0.0}
+    g = RL.Governor(limit=5, window=60.0, clock=lambda: t["now"], sleep=lambda x: t.__setitem__("now", t["now"] + x))
+    class Fake:
+        calls = 0
+        def request(self, *a):
+            Fake.calls += 1
+            if Fake.calls == 1:
+                raise RuntimeError("APIError: [429]: Quota exceeded for quota metric 'Read requests'")
+            return "ok"
+    f = Fake()
+    RL.wrap(f, "request", g)
+    assert f.request() == "ok" and Fake.calls == 2 and t["now"] >= 59       # waited out the minute, then retried
+    class Bad:
+        def request(self, *a): raise RuntimeError("404 not found")
+    b = Bad(); RL.wrap(b, "request", g)
+    try:
+        b.request(); assert False
+    except RuntimeError:
+        pass

@@ -1,9 +1,11 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.49"
+BETA_VERSION = "1.0-alpha.50"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.50", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Sheets quota: back off when Google says 429",
+         fixed=["The quota can be shared with the other deployment (main and beta), the Discord bot and scripts, so the app's own counter was not enough. The counter is now 30 a minute per app, and when Google still answers 429 every request pauses for a minute and the failed one is retried, instead of showing 'Sync failed'."]),
     dict(v="1.0-alpha.49", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Sync no longer hits Google's read quota",
          fixed=["'Sync failed: 429 Quota exceeded for Read requests per minute' (a sync, Sync all and normal browsing add up to more than Google's 60 requests a minute). Every Sheets call now takes a slot from one shared counter (48 a minute) and waits for a free one instead of failing, so a big sync is slower but completes."]),
     dict(v="1.0-alpha.48", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Personal information moved to PLLTrack",
