@@ -1,9 +1,12 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.50"
+BETA_VERSION = "1.0-alpha.51"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.51", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Ranked test rig writes straight to the sheet",
+         added=["Recorder 2.5 with DIRECT_RUNS = true works out each finished race's run rows itself (setup, lap results, weather per lap, fuel, nitro, tactics) and the Apps Script in PLLRanked writes them into the map tab, ticks the matching Plan row, updates Map intel and makes the map's tabs the first time. The app is not involved, so no sync and no Google read quota. The same race sent by two recorders is added once."],
+         better=["The app's Import button still works for races already in the PLL Race Uploads tab. A test checks that the recorder's calculation gives the same rows as the app's Python."]),
     dict(v="1.0-alpha.50", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Sheets quota: back off when Google says 429",
          fixed=["The quota can be shared with the other deployment (main and beta), the Discord bot and scripts, so the app's own counter was not enough. The counter is now 30 a minute per app, and when Google still answers 429 every request pauses for a minute and the failed one is retried, instead of showing 'Sync failed'."]),
     dict(v="1.0-alpha.49", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Sync no longer hits Google's read quota",

@@ -69,3 +69,6 @@ Turns on when `LINK_KEY` is set under `[app]` in the **beta's** Secrets: a long 
 - **Patch notes** have their own page in the menu (own tab in the old layout). Every patch uses one format: New, Better, Fixed. Live notes are in `patch_notes.py`, beta-only ones in `patch_notes_beta.py`.
 
 - Combo page: `combo_visual.py` + `pll_car.py` draw a plain car with part-level pins and one card per combo (replaces the old map with crossing lines).
+
+## Ranked test rig: script-to-sheet (alpha.51)
+Recorder 2.5 (`tools/pll_recorder.user.js`) set `DIRECT_RUNS = true`, with UPLOAD_URL/UPLOAD_KEY of the Apps Script installed in **PLLRanked** (`tools/pll_upload.gs`, redeploy as a new version after pasting). The recorder computes the run rows (`tools/pll_ranked_core.js`, embedded in the recorder, parity-tested against `pll_testloop.py` by `tests/node_parity.py`) and posts them (`action: "runs"`); the script writes the map tab, Plan tick, Map intel and a hidden "Run sigs" tab for duplicate detection. Needs the PLLRanked tabs Template, Findings template, Plan, Map intel.
