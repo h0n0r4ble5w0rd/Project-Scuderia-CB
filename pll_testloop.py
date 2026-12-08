@@ -204,6 +204,42 @@ def weather_of(rec, idx=0, length=0.0, total=0, dropped=()):
     return top, len(set(known)) > 1, per
 
 
+def fuel_use(rec, idx, length=0.0, total=0, start=None):
+    """How much fuel racer `idx` carried in and how it was spent. Readings come from the snapshots' fuel value (about every sixth snapshot).
+    -> dict(start, end, used, per_lap, added, by_lap). `start` is the declared fuel at the line when the recording has it, else the first reading.
+    `used` counts only falling readings (so a pit refuel does not hide the burn), `added` is what a stop put back, `by_lap` the reading at the end of each lap."""
+    snaps = sorted((x for x in rec.get("snapshots") or [] if isinstance(x, dict) and "tick" in x), key=lambda x: x["tick"])
+    pts = []
+    for x in snaps:
+        v = x.get("fuel")
+        if isinstance(v, list) and 0 <= idx < len(v) and isinstance(v[idx], (int, float)) and not isinstance(v[idx], bool):
+            s_ = x.get("s") or []
+            d = float(s_[idx]) if 0 <= idx < len(s_) and isinstance(s_[idx], (int, float)) else None
+            pts.append((float(v[idx]), d))
+    out = {"start": start if isinstance(start, (int, float)) else None, "end": None, "used": None, "per_lap": None, "added": None, "by_lap": ""}
+    if not pts:
+        return out
+    if out["start"] is None:
+        out["start"] = pts[0][0]
+    used = added = 0.0
+    for (a, _), (b, _) in zip(pts, pts[1:]):
+        if b < a - 1e-9:
+            used += a - b
+        elif b > a + 1e-9:
+            added += b - a
+    out["end"], out["used"], out["added"] = round(pts[-1][0], 3), round(used, 3), round(added, 3)
+    laps = max(1, int(total or 0))
+    if length and total:
+        out["per_lap"] = round(used / laps, 3)
+        marks = []
+        for lap in range(1, laps + 1):
+            seen = [v for v, d in pts if d is not None and d <= lap * length]
+            if seen:
+                marks.append(f"L{lap} {round(seen[-1], 2)}")
+        out["by_lap"] = "; ".join(marks)
+    return out
+
+
 def run_rows(rec, race_id=""):
     """One run per driver whose own setup the recording holds -> list of dicts. The other car is the other recorded racer (the median of the
     others' clean medians when there are several). Returns [] when the recording has no lap times."""
@@ -234,15 +270,16 @@ def run_rows(rec, race_id=""):
         setup = setup_of(p.get("youStats"))
         tac = tactics_of(rec, i)
         nit_n, nit_where = nitro_uses(rec, i)
+        fuel = fuel_use(rec, i, L["length"], L["laps"], (p.get("youStats") or {}).get("fuelStart"))
         full = setup + [tac["car"], tac["strategy"], tac["mode"], tac["defend"]]
-        raw = {"race": race_id, "track": track, "laps": L["laps"], "driver": names[i], "weather": weather, "weatherChanged": changed, "weatherByLap": wx_laps, "setup": dict(zip(SETUP_COLS + EXTRA_COLS, full)), "nitro": {"uses": nit_n, "where": nit_where},
+        raw = {"race": race_id, "track": track, "laps": L["laps"], "driver": names[i], "weather": weather, "weatherChanged": changed, "weatherByLap": wx_laps, "setup": dict(zip(SETUP_COLS + EXTRA_COLS, full)), "nitro": {"uses": nit_n, "where": nit_where}, "fuel": fuel,
                "times": times, "dropped": c["dropped"], "others": {names[j]: [row[j] for row in L["times"]] for j in range(len(names)) if j != i},
                "result": res.get(names[i]) or {}}
         text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
         if len(text) > 45000:
             raw.pop("others")
             text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
-        out.append({"driver": names[i], "track": track, "setup": setup, "key": key_of(full), "car": tac["car"], "strategy": tac["strategy"], "mode": tac["mode"], "defend": tac["defend"], "nitro_n": nit_n, "nitro_where": nit_where, "fastest": round(min(valid), 3), "slowest": round(max(valid), 3),
+        out.append({"driver": names[i], "track": track, "setup": setup, "key": key_of(full), "car": tac["car"], "strategy": tac["strategy"], "mode": tac["mode"], "defend": tac["defend"], "nitro_n": nit_n, "nitro_where": nit_where, "fuel": fuel, "fastest": round(min(valid), 3), "slowest": round(max(valid), 3),
                     "average": round(sum(valid) / len(valid), 3), "total": round(sum(valid), 3), "laps": len(valid), "pitted": pitted, "raw": text,
                     "weather": weather, "changed": "yes" if changed else "no", "other": other, "clean_n": c["n"], "clean_median": c["median"], "slope": c["slope"], "race_id": race_id})
     return out
@@ -256,11 +293,15 @@ def sheet_cells(run, number, round_no="", plan_id=""):
 
 
 def tail_cells(run):
-    """The 7 cells for columns AI to AO: Race ID, Car type, Strategy, Pace mode, Defend, Nitro uses, Nitro where."""
-    return [run["race_id"], run["car"], run["strategy"], run["mode"], run["defend"], run["nitro_n"], run["nitro_where"]]
+    """The 13 cells for columns AI to AU: Race ID, Car type, Strategy, Pace mode, Defend, Nitro uses, Nitro where, then the fuel columns."""
+    f = run.get("fuel") or {}
+    blank = lambda v: "" if v is None else v
+    return [run["race_id"], run["car"], run["strategy"], run["mode"], run["defend"], run["nitro_n"], run["nitro_where"],
+            blank(f.get("start")), blank(f.get("end")), blank(f.get("used")), blank(f.get("per_lap")), blank(f.get("added")), f.get("by_lap", "")]
 
 
-TAIL_HEADER = ["Race ID", "Car type", "Strategy (Safe/Balanced/Attack)", "Pace mode (Conserve/Balanced/Push)", "Defend (On/Off)", "Nitro uses", "Nitro where (lap, % of lap)"]
+TAIL_HEADER = ["Race ID", "Car type", "Strategy (Safe/Balanced/Attack)", "Pace mode (Conserve/Balanced/Push)", "Defend (On/Off)", "Nitro uses", "Nitro where (lap, % of lap)",
+               "Fuel at start", "Fuel at end", "Fuel used", "Fuel per lap", "Fuel added (pit)", "Fuel left by lap"]
 
 
 # ---------------------------------------------------------------- reading the sheet back, and planning

@@ -3071,7 +3071,7 @@ def testloop_import(label_part=""):
             if made:
                 new_tabs.append(title)
                 count[title.lower()] = 0
-                writes[title] = [{"range": "AI1:AO1", "values": [TL.TAIL_HEADER]}]
+                writes[title] = [{"range": "AI1:AU1", "values": [TL.TAIL_HEADER]}]
             i = TL.match_plan(plan, r["key"], r["weather"], title)
             rnd, pid = (plan[i][0], plan[i][1]) if i is not None else ("", "")
             if i is not None:
@@ -3079,7 +3079,7 @@ def testloop_import(label_part=""):
                 plan_writes.append({"range": f"F{first + i}", "values": [[plan[i][5]]]})
             count[title.lower()] += 1
             n = count[title.lower()]
-            writes.setdefault(title, []).extend([{"range": f"A{n + 1}:AF{n + 1}", "values": [TL.sheet_cells(r, n, rnd, pid)]}, {"range": f"AI{n + 1}:AO{n + 1}", "values": [TL.tail_cells(r)]}])
+            writes.setdefault(title, []).extend([{"range": f"A{n + 1}:AF{n + 1}", "values": [TL.sheet_cells(r, n, rnd, pid)]}, {"range": f"AI{n + 1}:AU{n + 1}", "values": [TL.tail_cells(r)]}])
             added += 1
         writes.setdefault("__uploads__", []).append({"range": f"H{e['first']}", "values": [[intel["map"]]]})
         have.add(rid)

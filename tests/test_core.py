@@ -400,7 +400,7 @@ def test_testloop_tactics_nitro():
     assert n == 2 and where.startswith("L2 ") and "; L4 " in where and T.nitro_uses(rec, 1) == (0, "")
     r = T.run_rows(rec, "R9")[0]
     assert r["key"].split("|")[16:] == ["GT Coupe", "Attack", "Push", "On"] and r["nitro_n"] == 2
-    assert len(T.tail_cells(r)) == 7 and T.tail_cells(r)[0] == "R9" and len(T.TAIL_HEADER) == 7
+    assert len(T.tail_cells(r)) == 13 and T.tail_cells(r)[0] == "R9" and len(T.TAIL_HEADER) == 13
     # a run whose tactics could not be read still answers a plan row; one whose tactics differ does not
     plan_key = r["key"]
     blank = "|".join(plan_key.split("|")[:16] + ["", "", "", ""])
@@ -423,3 +423,13 @@ def test_weather_per_lap():
     for sn in late["snapshots"][:60]:
         sn.pop("wx", None)
     assert T.weather_of(late, 0, 1000.0, 4)[0] == "wet"                # a late first reading is trimmed and lower-cased, earlier laps are not guessed
+
+
+def test_fuel_use():
+    import pll_testloop as T
+    snaps = [{"tick": k, "s": [k * 100.0], "fuel": [20.0 - k * 1.0 + (6.0 if k >= 7 else 0)]} for k in range(10)]
+    rec = {"snapshots": snaps}
+    f = T.fuel_use(rec, 0, 400.0, 2, 20)
+    assert f["start"] == 20 and f["used"] == 8.0 and f["added"] == 5.0 and f["per_lap"] == 4.0 and f["by_lap"].startswith("L1 ")
+    assert T.fuel_use({"snapshots": []}, 0)["used"] is None
+    assert len(T.tail_cells({"race_id": "R", "car": "", "strategy": "", "mode": "", "defend": "", "nitro_n": 0, "nitro_where": "", "fuel": f})) == len(T.TAIL_HEADER) == 13

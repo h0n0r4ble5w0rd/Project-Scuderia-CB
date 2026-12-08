@@ -1,9 +1,11 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.43"
+BETA_VERSION = "1.0-alpha.44"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.44", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Test loop: fuel carried and fuel used",
+         added=["Each test run now records fuel at the start, fuel at the end, fuel used (falling readings only, so a pit refuel does not hide the burn), fuel per lap, fuel added at a stop, and the fuel left at the end of each lap. Columns AP to AU of the track tab; the full figures are also in Raw."]),
     dict(v="1.0-alpha.43", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Test loop: weather and values read properly",
          fixed=["Weather was usually recorded as 'unknown': the recorder only kept a weather reading when it arrived in the same message as a sampled snapshot. Recorder 2.4 keeps every weather change and carries the latest reading onto each sampled snapshot.",
                 "Run # on the test tabs showed dates (12/31, 1/1): the column was date-formatted. It is now a plain number."],
