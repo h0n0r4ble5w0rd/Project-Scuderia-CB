@@ -302,3 +302,63 @@ def test_catalog_fill():
     assert p["rule_holds"] is True
     bad = C.plan(rows + [(6, "Cannon", "Bronze", "2"), (7, "Cannon", "Gold", "3")], held, unk)
     assert bad["rule_holds"] is False and bad["fill"] == []                                   # counts that differ by rarity switch filling off
+
+
+def _fake_race(times0, times1, weather=("dry",), length=1000.0, rate=30):
+    """A recording of two cars with the given lap times (seconds), 1 snapshot per tick."""
+    def pos(times, t):
+        done, d = 0.0, 0.0
+        for x in times:
+            if t <= done + x:
+                return d + length * (t - done) / x
+            done += x; d += length
+        return d
+    total = max(sum(times0), sum(times1))
+    snaps = []
+    for k in range(int(total * rate) + 2):
+        t = k / rate
+        s = {"tick": k, "s": [pos(times0, t), pos(times1, t)], "v": [0, 0]}
+        if k % 90 == 1:
+            s["wx"] = {"out": {"now": weather[min(len(weather) - 1, k * len(weather) // max(1, int(total * rate)))]}}
+        snaps.append(s)
+    you = {"stats": {"engine": 13, "handling": 15, "aero": 10, "reliability": 10}, "driver": {"pace": 10, "focus": 10, "control": 10, "racecraft": 10, "intellect": 10, "nerve": 10},
+           "crew": {"tyreGun": 10, "fuelRig": 10, "mechanics": 10, "calm": 10}, "tyres": 0, "fuelStart": 20}
+    return {"v": 1, "recordedAt": "2026-12-07T20:00:00Z", "snapshots": snaps, "events": [], "finish": None,
+            "hello": {"track": {"name": "Albert Park", "length": length}, "tickRate": rate, "laps": len(times0), "myIdx": 0, "youStats": you,
+                      "racers": [{"handle": "Me"}, {"handle": "Other"}]}}
+
+
+def test_testloop_clean_and_rows():
+    import pll_testloop as T
+    c = T.clean([12.0, 10.0, 10.1, 9.9, 24.0, 10.0, 10.2])           # lap 1 and the pit lap are dropped
+    assert c["dropped"] == [1, 5] and c["n"] == 5 and abs(c["median"] - 10.0) < 0.11
+    rec = _fake_race([12, 10, 10.1, 9.9, 24, 10, 10.2], [12.5, 10.6, 10.5, 10.7, 10.6, 10.6, 10.5], weather=("dry", "wet"))
+    runs = T.run_rows(rec, "R0001")
+    assert len(runs) == 1 and runs[0]["pitted"] == "yes" and runs[0]["weather"] == "dry" and runs[0]["changed"] == "yes"
+    r = runs[0]
+    assert abs(r["clean_median"] - 10.0) < 0.15 and abs(r["other"] - 10.6) < 0.15
+    assert r["key"].startswith("13|15|10|10|10|10|10|10|10|10|Soft|20|") and len(r["setup"]) == 16
+    cells = T.sheet_cells(r, 7, 2, "R2-1")
+    assert len(cells) == 32 and cells[0] == 7 and cells[24] == 2 and cells[25] == "R2-1"       # A..AF; Round is column Y, Plan ID Z
+
+
+def test_testloop_plan():
+    import pll_testloop as T
+    key = lambda comp, fuel: f"13|15|10|10|10|10|10|10|10|10|{comp}|{fuel}|10|10|10|10"
+    run = lambda k, m, pid="", w="dry": {"key": k, "comp": "", "fuel": None, "median": m, "delta": None, "weather": w, "round": 1, "plan_id": pid, "race": ""}
+    p0 = T.plan_round([], [])
+    assert len(p0) == 6 and all(r[1] == "CAL" for r in p0) and p0[0][5] == "Pending"              # calibration comes first
+    cal = [dict(run(key("Soft", 20), 85 + d, "CAL"), delta=d) for d in (0.1, -0.1, 0.2, -0.2, 0.0, 0.1)]
+    assert T.noise_floor(cal) is not None
+    runs = cal + [run(key("Soft", 20), 85.0), run(key("Hard", 20), 86.0), run(key("Hard", 20), 86.1), run(key("Hard", 20), 86.0), run(key("Soft", 20), 85.1, w="wet")]
+    plan = T.plan_round(runs, [])
+    kinds = [r[3] for r in plan]
+    assert plan[0][2] == key("Soft", 20) and kinds.count("none (leader)") >= 7 and any("Medium" in k for k in kinds)
+    assert not any("Hard" in k for k in kinds)                                                     # Hard has 3 runs and is clearly behind: not tested again
+    wet = runs + [run(key("Hard", 20), 90.0, w="storm")]
+    assert any(r[5] == "Waiting: weather storm" for r in T.plan_round(wet, [], force=True))      # a weather the leader never ran in is queued to wait for it
+    assert T.plan_round(runs, plan) == [] and T.plan_round(runs, plan, force=True)                 # no new round while the last one is open
+    i = T.match_plan(plan, key("Soft", 20), "dry")
+    assert i is not None and plan[i][2] == key("Soft", 20)
+    assert T.match_plan([["1", "CAL", "(your usual setup, the same in both cars)", "", "", "Pending"]], "anything") == 0
+    assert T.runs_from_sheet([["Run #"] + ["x"] * 15 + ["a"], []]) == []

@@ -1,9 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.36"
+BETA_VERSION = "1.0-alpha.37"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.37", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Test loop: recorder to test workbook to next round",
+         added=[
+             "**Test loop (admins, Telemetry tab):** finished races uploaded by the recorder whose label contains a chosen word (default 'test') are added to the test workbook's track tab as run rows: setup, lap results, weather, the other car's pace, clean laps, clean median and lap slope, with everything collected kept in Raw. Only data is written; nothing in the app changes.",
+             "**Planner:** reads the runs and writes the next round to the Plan tab. Calibration runs (same setup in both cars) come first to measure the noise floor. After that about 70% of the round repeats the leader and 30% tests setups one input away from it (another tyre compound or fuel laps), fewest runs first. A challenger with 3 or more runs that is clearly behind is not tested again, and a weather the leader never ran in is queued to wait for it.",
+             "**Plan rows tick themselves off:** an imported run is matched to the oldest open plan row with the same setup, and takes its Round and Plan ID.",
+         ]),
     dict(v="1.0-alpha.36", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Linked players are full drivers",
          added=[
              "**Every linked account is fully tracked:** a game account that is not on the roster is now added as a driver of the login that linked it (Driver and Car tabs, label Independent, real game handle saved in Settings, an Active Accounts row for that login). Their car, driver stats, stash, loadout and PLLDrivers page are then written like any roster driver's. No team is created.",

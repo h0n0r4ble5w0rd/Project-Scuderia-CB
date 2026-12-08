@@ -49,6 +49,7 @@ import pll_merge as PM
 import pll_social as SOC
 import pll_identity as PID
 import pll_catalog as CAT
+import pll_testloop as TL
 import pll_claim as PCL
 import pll_trends as TR
 import pll_art as ART
@@ -2979,6 +2980,122 @@ def combine_uploads(grp):
     return len(used), 1
 
 
+TESTLOOP_DEFAULT = "1xpCqkEkmrziZ6L3adxFxpAzC1EGv61t7tN-ZO-Ak1zI"   # the test workbook (one tab per track, plus Findings, Plan and How it works)
+
+
+def testloop_id():
+    try:
+        return str(st.secrets["app"].get("TESTLOOP_ID") or TESTLOOP_DEFAULT)
+    except Exception:
+        return TESTLOOP_DEFAULT
+
+
+def read_upload_merged(ws, idx, e):
+    """One upload, with any overlapping recordings of the same race by other drivers merged in (the same reading open_upload does)."""
+    read_e = lambda x: PTL.load(UP.decode([c[0] if c else "" for c in ws.get(f"F{x['first']}:F{x['last']}")]))
+    rec = read_e(e)
+    for m in [m for c in PM.clusters(idx) if any(x["id"] == e["id"] for x in c) for m in c if m["id"] != e["id"]][:5]:
+        try:
+            rec = PM.merge(rec, read_e(m))
+        except Exception:
+            pass
+    return rec
+
+
+def testloop_import(tab, label_part):
+    """Add every new finished test race to the track tab as run rows and tick off the plan rows they answer. Writes only columns A to AF and AI; the formula columns are left alone.
+    -> {"added": n, "skipped": [text], "done": n}"""
+    sh = book_by_id(testloop_id())
+    ws, plan_ws = sh.worksheet(tab), sh.worksheet("Plan")
+    up = book("PLLSTATS_ID").worksheet("PLL Race Uploads")
+    idx = read_upload_index(up)
+    vals = _with_retry(lambda: ws.get_values("A1:AI300"))
+    have = {str(r[34]).strip() for r in vals[1:] if len(r) > 34 and str(r[34]).strip()}
+    first = TL.PLAN_HEADER_ROW + 1
+    plan = [list(r) + [""] * (6 - len(r)) for r in _with_retry(lambda: plan_ws.get_values(f"A{first}:F300"))]
+    n = len([r for r in vals[1:] if r and str(r[0]).strip()]) + 1       # runs already in the tab
+    writes, plan_writes, skipped, added = [], [], [], 0
+    for e in idx:
+        rid = e.get("short") or e["id"]
+        if not e["complete"] or label_part.lower() not in (e["label"] or "").lower() or rid in have:
+            continue
+        try:
+            runs = TL.run_rows(read_upload_merged(up, idx, e), rid)
+        except Exception as ex:
+            skipped.append(f"{rid}: could not be read ({why(ex, 80)})")
+            continue
+        for r in runs:
+            if r["track"].strip().lower() != tab.strip().lower():
+                skipped.append(f"{rid}: track {r['track'] or '?'} is not {tab}")
+                continue
+            i = TL.match_plan(plan, r["key"], r["weather"])
+            rnd, pid = (plan[i][0], plan[i][1]) if i is not None else ("", "")
+            if i is not None:
+                plan[i][5] = f"Done ({rid})"
+                plan_writes.append({"range": f"F{first + i}", "values": [[plan[i][5]]]})
+            n += 1
+            row = n + 1
+            writes.append({"range": f"A{row}:AF{row}", "values": [TL.sheet_cells(r, n, rnd, pid)]})
+            writes.append({"range": f"AI{row}", "values": [[rid]]})
+            added += 1
+        have.add(rid)
+    if writes:
+        writes.append({"range": "AI1", "values": [["Race ID"]]})
+        _with_retry(lambda: ws.batch_update(writes, value_input_option="RAW"))
+    if plan_writes:
+        _with_retry(lambda: plan_ws.batch_update(plan_writes, value_input_option="RAW"))
+    return {"added": added, "skipped": skipped, "done": len(plan_writes)}
+
+
+def testloop_plan(tab, force=False, budget=10):
+    """Read the track tab's runs and write the next round's tests under the Plan tab's table. -> (rows written, notes)."""
+    sh = book_by_id(testloop_id())
+    ws, plan_ws = sh.worksheet(tab), sh.worksheet("Plan")
+    runs = TL.runs_from_sheet(_with_retry(lambda: ws.get_values("A1:AI300")))
+    first = TL.PLAN_HEADER_ROW + 1
+    raw = _with_retry(lambda: plan_ws.get_values(f"A{first}:F300"))
+    rows = TL.plan_round(runs, raw, budget=budget, force=force)
+    if not rows:
+        return 0, ["The last round is not finished yet (rows are still Pending or Waiting). Tick 'Plan even if the last round is open' to add a new round anyway."]
+    start = first + len(raw)
+    _with_retry(lambda: plan_ws.update(range_name=f"A{start}:F{start + len(rows) - 1}", values=rows, value_input_option="RAW"))
+    noise = TL.noise_floor(runs)
+    return len(rows), [f"Noise floor: {noise:.3f} s" if noise is not None else "Calibration is not finished, so only calibration runs were planned."]
+
+
+def testloop_panel():
+    """Admin: link the recorder to the test workbook. Test races (upload label contains the word below) become run rows; the planner writes the next round."""
+    with st.expander("Test loop (data collection)", expanded=False):
+        st.caption("Reads finished races from the recorder's uploads whose label contains the word below, adds each as a run row in the test workbook's track tab, "
+                   "ticks off the plan rows they answer, and plans the next round from the results. The workbook must be shared with the app's service account.")
+        try:
+            tabs = [w.title for w in book_by_id(testloop_id()).worksheets() if w.title not in ("Findings", "Plan", "How it works")]
+        except Exception as e:
+            st.error(f"Could not open the test workbook: {why(e, 160)}")
+            return
+        c1, c2 = st.columns(2)
+        tab = c1.selectbox("Track tab", tabs, key="tl_tab") if tabs else None
+        word = c2.text_input("Upload label contains", value="test", key="tl_word", help="Set UPLOAD_LABEL in the test rig's recorder to this word. Races from other labels are never imported.")
+        force = st.checkbox("Plan even if the last round is open", key="tl_force")
+        b1, b2 = st.columns(2)
+        if tab and b1.button("Import new test races", key="tl_import", type="primary"):
+            try:
+                r = testloop_import(tab, word.strip())
+                st.success(f"Added {r['added']} run(s); {r['done']} plan row(s) ticked off.")
+                for x in r["skipped"][:10]:
+                    st.caption(x)
+            except Exception as e:
+                st.error(f"Import failed: {why(e, 160)}")
+        if tab and b2.button("Plan the next round", key="tl_plan"):
+            try:
+                n, notes = testloop_plan(tab, force)
+                (st.success if n else st.info)(f"Wrote {n} planned test(s)." if n else notes[0])
+                for x in notes[(1 if not n else 0):]:
+                    st.caption(x)
+            except Exception as e:
+                st.error(f"Planning failed: {why(e, 160)}")
+
+
 def tab_telemetry(d):
     st.subheader("Telemetry")
     st.caption("Lap times, lap gains, running order, speeds, events and every racer's build, from a race your own browser recorded. "
@@ -3037,6 +3154,8 @@ def tab_telemetry(d):
                             st.session_state.pop("tel_up_idx", None)
                         except Exception as e:
                             st.error(f"Could not combine: {why(e, 160)}")
+    if is_admin():
+        testloop_panel()
     up = st.file_uploader("Or upload a race file", type=["json", "gz"], key="tel_up", help="The file the recorder saved when the race ended.")
     if up is not None:
         try:
