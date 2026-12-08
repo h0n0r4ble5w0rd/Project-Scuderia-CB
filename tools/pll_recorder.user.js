@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      2.3
+// @version      2.4
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens; it never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -62,15 +62,15 @@
       lastMessage = Date.now();
       var o = { tick: m.tick, s: m.s, v: m.v };
       KEEP.forEach(function (key) {
-        if (m[key] !== undefined) {
-          latest[key] = { value: m[key], at: lastMessage };
-          if (rec.n % 6 === 1) o[key] = m[key];
-        }
+        if (m[key] !== undefined) latest[key] = { value: m[key], at: lastMessage };
+        if (rec.n % 6 === 1 && latest[key]) o[key] = latest[key].value;       // sampled snapshots carry the latest reading, even if it arrived in an earlier message
       });
       if (m.wx !== undefined && m.wx !== null) {
+        var changedWx = !latest.wx || JSON.stringify(latest.wx.value) !== JSON.stringify(m.wx);
         latest.wx = { value: m.wx, at: lastMessage };
-        if (rec.n % 6 === 1) o.wx = m.wx;
+        if (changedWx) o.wx = m.wx;                                           // every weather change is kept, never only the ones landing on a sampled tick
       }
+      if (rec.n % 6 === 1 && latest.wx && o.wx === undefined) o.wx = latest.wx.value;
       rec.snapshots.push(o);
     } else if (m.type === "event") {
       for (var j = 0; j < (m.events || []).length; j++) rec.events.push(m.events[j]);

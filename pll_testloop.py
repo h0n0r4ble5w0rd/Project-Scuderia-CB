@@ -152,15 +152,56 @@ def clean(times):
     return {"clean": pts, "median": round(ST.median(t for _, t in pts), 3) if pts else None, "n": len(pts), "slope": slope, "dropped": sorted(set(dropped))}
 
 
-def weather_of(rec):
-    """-> (first state, changed during the race?). States come from the weather readings in the snapshots."""
-    seen = []
-    for s in rec.get("snapshots") or []:
-        w = ((s or {}).get("wx") or {}).get("out") or {}
-        now = w.get("now")
-        if isinstance(now, str) and now and (not seen or seen[-1] != now):
-            seen.append(now)
-    return (seen[0] if seen else "unknown"), len(set(seen)) > 1
+def _wx_state(w):
+    """One weather reading -> a tidy lowercase state, or ''. The game sends {"out": {"now": ...}}; a bare string is accepted too."""
+    if isinstance(w, dict):
+        w = (w.get("out") or {}).get("now") if isinstance(w.get("out"), dict) else w.get("now")
+    return w.strip().lower() if isinstance(w, str) else ""
+
+
+def weather_by_lap(rec, idx, length, total):
+    """-> list of one state per lap (or '' when no reading reached that lap). A reading counts for the lap `idx` was on when it arrived and carries
+    forward until the next reading; laps before the first reading stay blank rather than guessed."""
+    out, cur, k = [""] * total, "", 0
+    for sn in rec.get("snapshots") or []:
+        st = _wx_state((sn or {}).get("wx"))
+        pos = (sn or {}).get("s")
+        try:
+            lap = min(total, int(pos[idx] // length) + 1) if length and pos else 1
+        except (TypeError, IndexError, ValueError):
+            lap = 1
+        if st:
+            cur = st
+        while k < lap - 1:                       # laps finished since the last snapshot take the state held when they ended
+            k += 1
+        if 0 <= lap - 1 < total and cur:
+            out[lap - 1] = cur
+    last = ""
+    for j in range(total):                       # a lap with no reading of its own keeps the state before it
+        if out[j]:
+            last = out[j]
+        elif last:
+            out[j] = last
+    return out
+
+
+def weather_of(rec, idx=0, length=0.0, total=0, dropped=()):
+    """-> (state over the clean laps, changed?, per-lap list). The state is the one most clean laps ran in; 'changed' means more than one real
+    state appeared on any lap. 'unknown' only when no lap has a reading at all."""
+    if total and length:
+        per = weather_by_lap(rec, idx, length, total)
+    else:
+        per = []
+        for sn in rec.get("snapshots") or []:
+            st = _wx_state((sn or {}).get("wx"))
+            if st and (not per or per[-1] != st):
+                per.append(st)
+    known = [w for w in per if w]
+    if not known:
+        return "unknown", False, per
+    clean = [w for n, w in enumerate(per, 1) if w and n not in set(dropped)] or known
+    top = max(sorted(set(clean)), key=clean.count)
+    return top, len(set(known)) > 1, per
 
 
 def run_rows(rec, race_id=""):
@@ -172,7 +213,6 @@ def run_rows(rec, race_id=""):
     rs = PTL.racers(rec)
     names = [r["name"] for r in rs]
     per = [clean([row[i] for row in L["times"]]) for i in range(len(names))]
-    weather, changed = weather_of(rec)
     res = {r["Racer"]: r for r in PTL.results(rec, names)}
     h = rec.get("hello") or {}
     track = str((h.get("track") or {}).get("name") or (h.get("track") or {}).get("id") or h.get("trackSlug") or "")
@@ -188,13 +228,14 @@ def run_rows(rec, race_id=""):
         others = [per[j]["median"] for j in range(len(names)) if j != i and per[j]["median"]]
         other = round(ST.median(others), 3) if others else None
         c = per[i]
+        weather, changed, wx_laps = weather_of(rec, i, L["length"], L["laps"], c["dropped"])
         stops = (res.get(names[i]) or {}).get("Stops")
         pitted = "yes" if (isinstance(stops, (int, float)) and stops > 0) or any(d > 1 for d in c["dropped"]) else "no"
         setup = setup_of(p.get("youStats"))
         tac = tactics_of(rec, i)
         nit_n, nit_where = nitro_uses(rec, i)
         full = setup + [tac["car"], tac["strategy"], tac["mode"], tac["defend"]]
-        raw = {"race": race_id, "track": track, "laps": L["laps"], "driver": names[i], "weather": weather, "weatherChanged": changed, "setup": dict(zip(SETUP_COLS + EXTRA_COLS, full)), "nitro": {"uses": nit_n, "where": nit_where},
+        raw = {"race": race_id, "track": track, "laps": L["laps"], "driver": names[i], "weather": weather, "weatherChanged": changed, "weatherByLap": wx_laps, "setup": dict(zip(SETUP_COLS + EXTRA_COLS, full)), "nitro": {"uses": nit_n, "where": nit_where},
                "times": times, "dropped": c["dropped"], "others": {names[j]: [row[j] for row in L["times"]] for j in range(len(names)) if j != i},
                "result": res.get(names[i]) or {}}
         text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)

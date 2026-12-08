@@ -407,3 +407,19 @@ def test_testloop_tactics_nitro():
     assert T.keys_match(plan_key, blank) and not T.keys_match(plan_key, plan_key.replace("|Attack|", "|Safe|"))
     nb = [w for _, w in T.neighbours(plan_key)]
     assert "Strategy Attack to Safe" in nb and "Pace mode Push to Conserve" in nb and "Defend On to Off" in nb and any(x.startswith("Tire Compound") for x in nb)
+
+
+def test_weather_per_lap():
+    import pll_testloop as T
+    rec = _fake_race([12, 10, 10.1, 9.9, 10, 10], [12.5, 10.6, 10.5, 10.7, 10.6, 10.5], weather=("dry", "dry", "dry", "rain", "rain", "rain"))
+    L = PTL.laps(rec)
+    w, changed, per = T.weather_of(rec, 0, L["length"], L["laps"], [1])
+    assert changed and len(per) == 6 and per[0] == "dry" and per[-1] == "rain" and w in ("dry", "rain")
+    none = _fake_race([12, 10, 10], [12.5, 10.6, 10.5], weather=("dry",))
+    for sn in none["snapshots"]:
+        sn.pop("wx", None)
+    assert T.weather_of(none, 0, 1000.0, 3)[0] == "unknown"
+    late = _fake_race([12, 10, 10, 10], [12.5, 10.6, 10.5, 10.4], weather=("Wet ",))
+    for sn in late["snapshots"][:60]:
+        sn.pop("wx", None)
+    assert T.weather_of(late, 0, 1000.0, 4)[0] == "wet"                # a late first reading is trimmed and lower-cased, earlier laps are not guessed

@@ -1,9 +1,14 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.42"
+BETA_VERSION = "1.0-alpha.43"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.43", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Test loop: weather and values read properly",
+         fixed=["Weather was usually recorded as 'unknown': the recorder only kept a weather reading when it arrived in the same message as a sampled snapshot. Recorder 2.4 keeps every weather change and carries the latest reading onto each sampled snapshot.",
+                "Run # on the test tabs showed dates (12/31, 1/1): the column was date-formatted. It is now a plain number."],
+         better=["A run's weather is now read lap by lap (stored in Raw as weatherByLap): the state most clean laps ran in, and 'Weather changed?' says yes only when two real states appeared. Readings are trimmed and lower-cased, and laps before the first reading are left blank, not guessed.",
+                 "Test tabs: Top 10 board, filter on the header, Raw column collapsed, and the Findings formulas no longer stop at row 300."]),
     dict(v="1.0-alpha.42", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Ranked: Basic knowledge removed",
          better=["The Basic knowledge page (tire duration, run modes, pit and nitro guide) is gone from the Ranked tab. Maps and Strategy remain. The team notes it displayed are still stored in the sheet."]),
     dict(v="1.0-alpha.41", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Simpler Telemetry screen",
