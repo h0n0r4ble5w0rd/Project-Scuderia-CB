@@ -3122,56 +3122,31 @@ def testloop_plan(maps=None, force=False, budget=10):
 
 
 def testloop_panel():
-    """Admin: link the recorder to the test workbook. Every finished upload there becomes map intel and run rows on that map's own tab; the planner writes the next round."""
-    with st.expander("Test loop (data collection)", expanded=False):
-        st.caption("The recorder's receiver (tools/pll_upload.gs) is installed in the test workbook itself, so its 'PLL Race Uploads' tab holds the test races and PLLStats is not involved. "
-                   "Import notes what each race says about its map (Map intel tab), makes a tab for any new map, adds the run rows to that map's tab, and ticks off the plan rows they answer. "
-                   "The workbook must be shared with the app's service account.")
+    """Admin: one button that syncs the test workbook. Imports every new test race (map intel, the map's own tab, run rows, plan rows ticked off), then plans the next round."""
+    if st.button("Sync test races", key="tl_sync", type="primary", help="Adds every new race in the PLLRanked uploads to its map's tab, then plans the next round for each map."):
         try:
-            maps = [w.title for w in book_by_id(testloop_id()).worksheets() if TL.is_map_tab(w.title)]
+            with st.spinner("Syncing test races"):
+                r = testloop_import()
+                n, notes = testloop_plan()
+            st.success(f"{r['added']} run(s) added" + (f", new map tab(s): {', '.join(r['maps'])}" if r["maps"] else "") + f"; {n} test(s) planned.")
+            for x in (r["skipped"] + notes)[:12]:
+                st.caption(x)
         except Exception as e:
-            st.error(f"Could not open the test workbook: {why(e, 160)}")
-            return
-        word = st.text_input("Only uploads whose label contains (optional)", value="", key="tl_word", help="Leave empty to import every upload in the test workbook. Use it only if more than one recorder sends to it.")
-        pick = st.multiselect("Plan for these maps (empty = every map with runs)", maps, key="tl_maps")
-        force = st.checkbox("Plan even if the last round is open", key="tl_force")
-        b1, b2 = st.columns(2)
-        if b1.button("Import new test races", key="tl_import", type="primary"):
-            try:
-                r = testloop_import(word.strip())
-                st.success(f"Added {r['added']} run(s); {r['done']} plan row(s) ticked off; {r['intel']} map(s) updated on Map intel."
-                           + (f" New map tab(s): {', '.join(r['maps'])}." if r["maps"] else ""))
-                for x in r["skipped"][:10]:
-                    st.caption(x)
-            except Exception as e:
-                st.error(f"Import failed: {why(e, 160)}")
-        if b2.button("Plan the next round", key="tl_plan"):
-            try:
-                n, notes = testloop_plan(pick, force)
-                (st.success if n else st.info)(f"Wrote {n} planned test(s)." if n else "Nothing planned.")
-                for x in notes:
-                    st.caption(x)
-            except Exception as e:
-                st.error(f"Planning failed: {why(e, 160)}")
+            st.error(f"Sync failed: {why(e, 160)}")
 
 
 def tab_telemetry(d):
     st.subheader("Telemetry")
-    st.caption("Lap times, lap gains, running order, speeds, events and every racer's build, from a race your own browser recorded. "
-               "The game streams the race to your browser about 30 times a second; the recorder only copies what your browser already receives and never sends anything back.")
-    with st.expander("How to record a race", expanded=not st.session_state.get("tel_raw")):
-        st.markdown("1. Install the **Tampermonkey** extension in Chrome (or any browser that supports user scripts).  \n"
-                    "2. Download the recorder below and open it with Tampermonkey to install it.  \n"
-                    "3. To send races to your sheet: set up `tools/pll_upload.gs` in the PLLStats sheet (steps are at the top of that file), then paste the web app URL and key into the two `UPLOAD_URL` / `UPLOAD_KEY` lines at the top of the recorder (or use Tampermonkey's menu → **Configure PLL app upload**).  \n"
-                    "4. Race as normal on the game's Ranked page. A small **PLL telemetry** button and an advisory panel appear in the corner.  \n"
-                    "5. When the race ends it sends itself (or click the button). Open it from the list below. Without the upload set up, the button saves a file to upload here instead.")
+    st.caption("Lap times, gains, running order, speeds, events and every racer's build, from a race your browser recorded. The recorder only listens; it never sends anything to the game.")
+    with st.expander("Record a race", expanded=False):
+        st.markdown("Install **Tampermonkey**, install the recorder below, set its `UPLOAD_URL` and `UPLOAD_KEY` (steps are at the top of `tools/pll_upload.gs`), then race on the game's Ranked page. "
+                    "The race sends itself when it ends. Without the upload set up, the corner button saves a file you can upload here.")
         try:
-            st.download_button("Download the recorder (pll_recorder.user.js)", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "pll_recorder.user.js"), "rb").read(),
+            st.download_button("Download the recorder", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "pll_recorder.user.js"), "rb").read(),
                                file_name="pll_recorder.user.js", mime="text/javascript", key="tel_dl")
         except Exception:
-            st.caption("The recorder file is in the app's tools folder (tools/pll_recorder.user.js).")
+            st.caption("The recorder is in the app's tools folder (tools/pll_recorder.user.js).")
     with st.expander("Races sent from the recorder (no download needed)", expanded=not st.session_state.get("tel_raw")):
-        st.caption("If the recorder is set up to send races to your sheet (see tools/pll_upload.gs), they show here a few seconds after a race ends.")
         if st.button("Refresh list", key="tel_up_refresh") or "tel_up_idx" not in st.session_state:
             try:
                 ws = book("PLLSTATS_ID").worksheet("PLL Race Uploads")
