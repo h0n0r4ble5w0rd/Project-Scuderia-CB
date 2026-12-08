@@ -433,3 +433,11 @@ def test_fuel_use():
     assert f["start"] == 20 and f["used"] == 8.0 and f["added"] == 5.0 and f["per_lap"] == 4.0 and f["by_lap"].startswith("L1 ")
     assert T.fuel_use({"snapshots": []}, 0)["used"] is None
     assert len(T.tail_cells({"race_id": "R", "car": "", "strategy": "", "mode": "", "defend": "", "nitro_n": 0, "nitro_where": "", "fuel": f})) == len(T.TAIL_HEADER) == 13
+
+
+def test_run_sig_same_race_twice():
+    import json, pll_testloop as T
+    a = json.dumps({"driver": "Nothing", "times": [30.782, 29.78, 29.669, 29.969], "race": "R0012"})
+    b = json.dumps({"driver": "nothing", "times": [30.7820001, 29.78, 29.669, 29.969], "race": "R0013"})
+    c = json.dumps({"driver": "nothing", "times": [30.0, 29.78, 29.669, 29.969]})
+    assert T.run_sig(a) == T.run_sig(b) and T.run_sig(a) != T.run_sig(c) and T.run_sig("not json") is None

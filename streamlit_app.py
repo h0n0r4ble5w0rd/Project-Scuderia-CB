@@ -3033,13 +3033,14 @@ def testloop_import(label_part=""):
     idx = read_upload_index(up)
     marked = {i + 1: (r[0] if r else "") for i, r in enumerate(_with_retry(lambda: up.get("H1:H3000")))}
     tabs = {w.title.lower(): w for w in sh.worksheets() if TL.is_map_tab(w.title)}
-    have, count = set(), {}
+    have, count, seen_runs, dupes = set(), {}, set(), 0
     for t, w in list(tabs.items()):
-        v = _with_retry(lambda w=w: w.get_values("A1:AO300"))
+        v = _with_retry(lambda w=w: w.get_values("A1:AU2000"))
         have |= {str(r[34]).strip() for r in v[1:] if len(r) > 34 and str(r[34]).strip()}
+        seen_runs |= {x for x in (TL.run_sig(r[23]) for r in v[1:] if len(r) > 23 and str(r[23]).strip()) if x}
         count[t] = len([r for r in v[1:] if r and str(r[0]).strip()])
     first = TL.PLAN_HEADER_ROW + 1
-    plan = [list(r) + [""] * (7 - len(r)) for r in _with_retry(lambda: plan_ws.get_values(f"A{first}:G300"))]
+    plan = [list(r) + [""] * (7 - len(r)) for r in _with_retry(lambda: plan_ws.get_values(f"A{first}:G1000"))]
     iv = _with_retry(lambda: intel_ws.get_values("A2:K300"))
     intel_rows = {str(r[0]).strip().lower(): (n + 2, list(r)) for n, r in enumerate(iv) if r and str(r[0]).strip()}
     intel_next = len(iv) + 2
@@ -3066,6 +3067,12 @@ def testloop_import(label_part=""):
         intel_rows[k] = (row_no, merged)
         intel_writes = [w for w in intel_writes if w["range"] != f"A{row_no}:K{row_no}"] + [{"range": f"A{row_no}:K{row_no}", "values": [merged]}]
         for r in runs:
+            sig = TL.run_sig(r["raw"])
+            if sig and sig in seen_runs:   # the same race sent by another player's recorder: already on the sheet
+                dupes += 1
+                continue
+            if sig:
+                seen_runs.add(sig)
             ws, made = ensure_map_tab(sh, r["track"], tabs)
             title = ws.title
             if made:
@@ -3092,6 +3099,8 @@ def testloop_import(label_part=""):
         _with_retry(lambda: intel_ws.batch_update(intel_writes, value_input_option="RAW"))
     if plan_writes:
         _with_retry(lambda: plan_ws.batch_update(plan_writes, value_input_option="RAW"))
+    if dupes:
+        skipped.append(f"{dupes} run(s) were copies of races already on the sheet (the same race sent by another recorder) and were not added again.")
     return {"added": added, "maps": new_tabs, "intel": len(intel_writes), "done": len(plan_writes), "skipped": skipped}
 
 
@@ -3100,12 +3109,12 @@ def testloop_plan(maps=None, force=False, budget=10):
     sh = book_by_id(testloop_id())
     plan_ws = sh.worksheet("Plan")
     first = TL.PLAN_HEADER_ROW + 1
-    raw = _with_retry(lambda: plan_ws.get_values(f"A{first}:G300"))
+    raw = _with_retry(lambda: plan_ws.get_values(f"A{first}:G1000"))
     total, notes = 0, []
     for ws in sh.worksheets():
         if not TL.is_map_tab(ws.title) or (maps and ws.title not in maps):
             continue
-        runs = TL.runs_from_sheet(_with_retry(lambda ws=ws: ws.get_values("A1:AO300")))
+        runs = TL.runs_from_sheet(_with_retry(lambda ws=ws: ws.get_values("A1:AU2000")))
         if not runs and not force:
             continue
         rows = TL.plan_round(runs, raw, budget=budget, force=force, map_name=ws.title)

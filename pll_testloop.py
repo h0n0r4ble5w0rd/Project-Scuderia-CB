@@ -285,6 +285,17 @@ def run_rows(rec, race_id=""):
     return out
 
 
+def run_sig(raw):
+    """(driver, lap times) of one run, from its Raw JSON text or dict. The same race uploaded twice (each player's recorder sends its own copy, under a different race id)
+    gives the same signature, so the second copy is not added again. None when it cannot be read."""
+    try:
+        j = json.loads(raw) if isinstance(raw, str) else dict(raw)
+        times = tuple(round(float(t), 3) if t is not None else None for t in (j.get("times") or []))
+        return (str(j.get("driver", "")).strip().lower(), times) if times else None
+    except Exception:
+        return None
+
+
 def sheet_cells(run, number, round_no="", plan_id=""):
     """-> the 32 cells for columns A to AF of one run row. (Race ID goes in AI separately; AG and AH are formulas.)"""
     return [number, *run["setup"], run["fastest"], run["slowest"], run["average"], run["total"], run["laps"], run["pitted"], run["raw"],

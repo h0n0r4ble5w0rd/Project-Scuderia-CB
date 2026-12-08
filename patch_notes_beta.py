@@ -1,9 +1,13 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.46"
+BETA_VERSION = "1.0-alpha.47"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.47", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Test loop: duplicate races and tidier views",
+         fixed=["The same race sent by two players' recorders (same driver, same lap times, different race id) was added twice. The import now adds it once and reports how many copies it skipped.",
+                "The import read only 300 rows of a track tab and the planner 300 plan rows; both now read 2,000 and 1,000."],
+         better=["Findings tabs: one ranked list (best first) with spread, status and median fuel per lap; the working columns moved out of the way to U:AB. New maps get the same layout."]),
     dict(v="1.0-alpha.46", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Bring earlier tracked players into Build",
          added=["Players who were synced before registration existed only had a page in PLLDrivers, so they never appeared in Build, the planner or the assistant. Admins get 'Add every connected account to Build' (every connected game account, no earlier full sync needed). Personal logins get 'Add my game accounts to Build'. Each non-roster player becomes a driver of the login that connected it (listed as Independent), then its car, stats, stash and loadout are written. Roster drivers and players already added are left alone."]),
     dict(v="1.0-alpha.45", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="More room for individual players",
