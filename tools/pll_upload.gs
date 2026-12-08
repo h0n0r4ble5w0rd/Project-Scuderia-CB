@@ -20,6 +20,7 @@ function doPost(e) {
     var key = PropertiesService.getScriptProperties().getProperty("UPLOAD_KEY");
     if (!key || body.key !== key) return out_({ ok: false, error: "bad key" });
     if (body.action === "guidance") return out_(guidance_(body));   // read-only: summaries for the recorder's panel
+    if (body.action === "next") { lock.waitLock(30000); return out_(nextItem_(body)); }   // PLLRanked only: the next test the runner should set up
     if (body.action === "runs") {   // PLLRanked only: finished test runs written straight into the map tabs (see writeRuns_ below)
       lock.waitLock(30000);
       return out_(writeRuns_(body));
@@ -326,6 +327,34 @@ function planMaps_(ss, titles) {   // plan the next round for the given maps and
     total += rows.length;
   });
   return total;
+}
+
+// The runner asks for its next test: the oldest Pending row for the map (planning a round first when there is none). Waiting rows (weather) are skipped.
+function nextItem_(b) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), planSh = ss.getSheetByName("Plan"), map = String(b.map || "").trim();
+  if (!planSh || !map) return { ok: false, error: "no Plan tab or no map" };
+  var read = function () { var l = planSh.getLastRow(); return l >= PLAN_FIRST ? planSh.getRange(PLAN_FIRST, 1, l - PLAN_FIRST + 1, 7).getValues() : []; };
+  var find = function (rows) {
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i], pm = String(r[6] || "").trim();
+      if ((pm === "" || pm.toLowerCase() === map.toLowerCase()) && String(r[5]).trim().toLowerCase().indexOf("pending") === 0) return { row: PLAN_FIRST + i, r: r };
+    }
+    return null;
+  };
+  var hit = find(read());
+  if (!hit) { try { planMaps_(ss, [mapTabName_(map)]); } catch (e) {} hit = find(read()); }
+  if (!hit) {   // a brand-new map has no runs to plan from: start with calibration on the key the runner was given
+    var start = String(b.startKey || "");
+    if (!start || start.split("|").length < 16) return { ok: true, none: true, reason: "nothing pending and no runs to plan from; set START_KEY in the recorder" };
+    var rows0 = []; for (var k = 0; k < CAL_NEEDED; k++) rows0.push([1, "CAL", start, "none", "Calibration: the same setup in both cars measures the noise floor", "Pending", map]);
+    planSh.getRange(Math.max(planSh.getLastRow(), PLAN_FIRST - 1) + 1, 1, rows0.length, 7).setValues(rows0);
+    hit = find(read());
+  }
+  var intel = ss.getSheetByName("Map intel"), laps = "";
+  if (intel && intel.getLastRow() >= 2) intel.getRange(2, 1, intel.getLastRow() - 1, 4).getValues().forEach(function (r) { if (String(r[0]).trim().toLowerCase() === map.toLowerCase()) laps = r[3]; });
+  var key = String(hit.r[2]);
+  if (key.indexOf("(") === 0) key = String(b.startKey || key);   // calibration with no leader yet
+  return { ok: true, item: { round: hit.r[0], planId: String(hit.r[1]), key: key, why: String(hit.r[4]), map: map }, laps: laps };
 }
 
 function doGet() { return out_({ ok: true, hello: "PLL race upload is running" }); }

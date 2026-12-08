@@ -23,6 +23,7 @@ def main():
         print("node missing, skipped"); return
     core = open("tools/pll_ranked_core.js").read().strip()
     assert core in open("tools/pll_recorder.user.js").read(), "recorder's embedded core differs from tools/pll_ranked_core.js"
+    assert open("tools/pll_runner_core.js").read().strip() in open("tools/pll_recorder.user.js").read(), "recorder's embedded runner core differs from tools/pll_runner_core.js"
     rs = recs()
     exp = [[{k: v for k, v in r.items()} for r in T.run_rows(x, "R1")] for x in rs]
     exp_i = [T.map_intel(x) for x in rs]

@@ -1,0 +1,83 @@
+// ==RUNNER CORE START==
+// Test-runner page helpers: read a plan row's setup key, and drive the game's room form and lobby by their visible labels (the game's own buttons, clicked one at a time).
+// Pasted unchanged into tools/pll_recorder.user.js; tests/runner_dom_test.js runs it against a mock of the lobby.
+var RUN = (function () {
+  var GROUPS = { car: ["engine", "handling", "aero", "reliability"], driver: ["pace", "focus", "control", "racecraft", "intellect", "nerve"], crew: ["tyre gun", "fuel rig", "mechanics", "calm"] };
+  var COMP = { soft: "SOFT", medium: "MED", med: "MED", hard: "HARD" };
+  function n_(x) { var v = parseInt(String(x).trim(), 10); return isNaN(v) ? null : v; }
+  // "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||" -> targets per stat, tyre, fuel and the point budgets the room needs (stats start at 1; budget = sum - count)
+  function parseKey(key) {
+    var p = String(key || "").split("|");
+    if (p.length < 16) return null;
+    var car = p.slice(0, 4).map(n_), drv = p.slice(4, 10).map(n_), crew = p.slice(12, 16).map(n_);
+    if (car.concat(drv, crew).some(function (v) { return v === null || v < 1 || v > 10; })) return null;
+    var sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
+    return { stats: { car: car, driver: drv, crew: crew }, comp: COMP[String(p[10]).trim().toLowerCase()] || "", fuel: n_(p[11]),
+             budgets: { car: sum(car) - 4, driver: sum(drv) - 6, crew: sum(crew) - 4 } };
+  }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function txt(el) { return (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim(); }
+  function buttons(doc) { return Array.prototype.slice.call((doc || document).querySelectorAll("button")); }
+  function findBtn(re, doc) { var all = buttons(doc).filter(function (b) { return re.test(txt(b)) && !b.disabled; }); return all.length ? all[all.length - 1] : null; }
+  function setNative(el, value) {
+    var proto = el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype, d = Object.getOwnPropertyDescriptor(proto, "value");
+    d.set.call(el, String(value));
+    el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  function rangeBy(re, doc) {
+    var all = Array.prototype.slice.call((doc || document).querySelectorAll('input[type="range"]'));
+    for (var i = 0; i < all.length; i++) {
+      var l = all[i].closest("label"), t = l ? l.textContent : (all[i].parentElement ? all[i].parentElement.textContent : "");
+      if (re.test(t)) return all[i];
+    }
+    return null;
+  }
+  function state(doc) {   // which screen the game is showing
+    doc = doc || document;
+    if (findBtn(/^ready up$/i, doc) || findBtn(/^(un)?ready$/i, doc) || findBtn(/^start$/i, doc)) return "lobby";
+    if (rangeBy(/bots/i, doc)) return "dialog";
+    if (findBtn(/create room/i, doc)) return "live";
+    return "other";
+  }
+  function pointsLeft(doc) {   // [car, driver, crew] "N points left" in page order, or null
+    var out = [], els = Array.prototype.slice.call((doc || document).querySelectorAll("*")).filter(function (e) { return !e.children.length && /^\d+ points? left$/i.test(e.textContent.trim()); });
+    els.forEach(function (e) { out.push(parseInt(e.textContent, 10)); });
+    return out.length >= 3 ? out.slice(0, 3) : null;
+  }
+  async function fillDialog(plan, track, laps, doc, pause) {   // the Create room form: bots, laps, track, pit racing and the three point budgets
+    doc = doc || document; pause = pause === undefined ? 120 : pause;
+    var set = function (re, v) { var r = rangeBy(re, doc); if (r) { setNative(r, Math.max(Number(r.min || 0), Math.min(Number(r.max || v), v))); } return !!r; };
+    var ok = set(/car setup points/i, plan.budgets.car) & set(/driver setup points/i, plan.budgets.driver) & set(/pit crew points/i, plan.budgets.crew);
+    if (laps) set(/laps/i, laps);
+    var sel = Array.prototype.slice.call(doc.querySelectorAll("select")).filter(function (s) { return Array.prototype.some.call(s.options, function (o) { return /pit lane|circuit|park/i.test(o.text); }); })[0];
+    if (sel && track) {
+      var opt = Array.prototype.filter.call(sel.options, function (o) { return o.text.toLowerCase().indexOf(track.toLowerCase()) === 0; })[0];
+      if (!opt) return "track not in the list: " + track;
+      setNative(sel, opt.value);
+    }
+    var pit = Array.prototype.slice.call(doc.querySelectorAll('input[type="checkbox"]')).filter(function (c) { return /pit racing/i.test((c.closest("label") || c.parentElement || {}).textContent || ""); })[0];
+    if (pit && !pit.checked) pit.click();
+    await sleep(pause);
+    return ok ? "" : "the room form's point sliders were not found";
+  }
+  async function applyLobby(plan, doc, pause) {   // tyre, fuel and every stat: reset to 1, then add up to the target. Returns "" when all three budgets end at 0 left.
+    doc = doc || document; pause = pause === undefined ? 40 : pause;
+    if (plan.comp) { var tb = buttons(doc).filter(function (b) { return txt(b).toUpperCase() === plan.comp; })[0]; if (tb) tb.click(); await sleep(pause); }
+    if (plan.fuel) { var fr = rangeBy(/fuel load/i, doc); if (fr) setNative(fr, Math.max(Number(fr.min || 0), Math.min(Number(fr.max || plan.fuel), plan.fuel))); }
+    var errs = [];
+    for (var g in GROUPS) for (var i = 0; i < GROUPS[g].length; i++) {
+      var name = GROUPS[g][i], rem = findBtnAny("remove point from " + name, doc), add = findBtnAny("add point to " + name, doc);
+      if (!rem || !add) { errs.push("no buttons for " + name); continue; }
+      for (var k = 0; k < 9; k++) { rem.click(); await sleep(pause); }
+      for (k = 1; k < plan.stats[g][i]; k++) { add.click(); await sleep(pause); }
+    }
+    await sleep(200);
+    var left = pointsLeft(doc);
+    if (!left) errs.push("could not read 'points left'");
+    else if (left.some(function (v) { return v !== 0; })) errs.push("points left " + left.join("/") + " (expected 0/0/0)");
+    return errs.join("; ");
+  }
+  function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
+  return { parseKey: parseKey, state: state, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+})();
+// ==RUNNER CORE END==
