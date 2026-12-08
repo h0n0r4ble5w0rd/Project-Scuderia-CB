@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      2.7
+// @version      2.8
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens; it never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -500,7 +500,7 @@ var RK = (function () {
     appStatus = "Run upload: sending";
     post(c.url, payload, function (r, resp) {
       if (r && r.ok) { lastSentId = id; appStatus = "Run upload: " + r.added + " run(s) written" + (r.duplicates ? ", " + r.duplicates + " already there" : "") + (r.newMaps && r.newMaps.length ? ", new map tab: " + r.newMaps.join(", ") : "") + (r.planTicked ? ", plan ticked" : ""); }
-      else if (r && r.error) appStatus = "Run upload rejected: " + r.error + (r.error === "bad key" ? " (check the key)" : "");
+      else if (r && r.error) appStatus = "Run upload rejected: " + (r.error === "no id" ? "the PLLRanked script is out of date (paste the latest pll_upload.gs and deploy a new version)" : r.error) + (r.error === "bad key" ? " (check the key)" : "");
       else retry("HTTP " + (resp && resp.status));
     }, function (why) { retry(why); }, 120000);
     function retry(why) { appStatus = "Run upload failed (" + why + ")."; if (attempt < 3) setTimeout(function () { sendRuns(race, attempt + 1); }, 30000); }
@@ -577,7 +577,7 @@ var RK = (function () {
   }
   function nextItem(cb) {
     var c = cfg();
-    post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY }, function (r) { cb(r && r.ok ? r : null, r && r.error); }, function (why) { cb(null, why); }, 60000);
+    post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY }, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
   }
   async function runnerTick() {
     var r = rget();
