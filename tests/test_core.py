@@ -441,3 +441,18 @@ def test_run_sig_same_race_twice():
     b = json.dumps({"driver": "nothing", "times": [30.7820001, 29.78, 29.669, 29.969], "race": "R0013"})
     c = json.dumps({"driver": "nothing", "times": [30.0, 29.78, 29.669, 29.969]})
     assert T.run_sig(a) == T.run_sig(b) and T.run_sig(a) != T.run_sig(c) and T.run_sig("not json") is None
+
+
+def test_request_governor_waits_instead_of_failing():
+    import pll_ratelimit as RL
+    t = {"now": 0.0, "slept": 0.0}
+    def sleep(x):
+        t["now"] += x; t["slept"] += x
+    g = RL.Governor(limit=3, window=60.0, clock=lambda: t["now"], sleep=sleep)
+    for _ in range(3):
+        assert g.acquire() == 0
+    assert g.acquire() > 0 and 59 < t["slept"] < 61     # the 4th call waits for the oldest slot to expire
+    class Fake:
+        def request(self, *a): return "ok"
+    f = Fake()
+    assert RL.wrap(f, "request", g) and not RL.wrap(f, "request", g) and f.request() == "ok"

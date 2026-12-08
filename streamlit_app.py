@@ -41,6 +41,7 @@ import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
 import pll_throttle as PT
+import pll_ratelimit as RL
 import pll_discord as PD
 import pll_telemetry as PTL
 import pll_build as PB
@@ -871,6 +872,12 @@ def login():
 
 # ---------------------------------------------------------------- data
 @st.cache_resource
+def sheets_governor():
+    """One shared request counter for the whole server process (Google allows about 60 reads a minute); see pll_ratelimit."""
+    return RL.Governor(limit=48, window=60.0)
+
+
+@st.cache_resource
 def client():
     import gspread
 
@@ -878,7 +885,12 @@ def client():
         info = json.loads(st.secrets["gcp_service_account_json"])
     else:
         info = dict(st.secrets["gcp_service_account"])
-    return gspread.service_account_from_dict(info)
+    gc = gspread.service_account_from_dict(info)
+    gov = sheets_governor()
+    for target, name in ((getattr(gc, "http_client", None), "request"), (gc, "request")):   # gspread 6 keeps it on http_client, older versions on the client
+        if target is not None:
+            RL.wrap(target, name, gov)
+    return gc
 
 
 @st.cache_resource(ttl=3600)
