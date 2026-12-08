@@ -362,3 +362,23 @@ def test_testloop_plan():
     assert i is not None and plan[i][2] == key("Soft", 20)
     assert T.match_plan([["1", "CAL", "(your usual setup, the same in both cars)", "", "", "Pending"]], "anything") == 0
     assert T.runs_from_sheet([["Run #"] + ["x"] * 15 + ["a"], []]) == []
+
+
+def test_testloop_maps_and_intel():
+    import pll_testloop as T
+    assert T.map_tab_name("Albert Park [GP]") == "Albert Park GP" and T.map_tab_name("Plan") == "Plan (map)" and T.map_tab_name("") == "Unknown map"
+    assert T.map_tab_name("It's a map") == "Its a map" and T.is_map_tab("Albert park") and not T.is_map_tab("Albert park Findings") and not T.is_map_tab("Template") and not T.is_map_tab("Map intel")
+    rec = _fake_race([12, 10, 10.1, 9.9, 10], [12.5, 10.6, 10.5, 10.7, 10.6], weather=("dry", "wet"))
+    rec["hello"]["track"].update({"id": "albert-park", "corners": 14})
+    i = T.map_intel(rec)
+    assert i["map"] == "Albert Park" and i["id"] == "albert-park" and i["length"] == 1000.0 and i["laps"] == 5 and i["fastest"] is not None and abs(i["fastest"] - 9.9) < 0.05 and i["by"] == "Me"
+    assert i["weather"] == ["dry", "wet"] and '"corners":14' in i["data"]
+    row = T.merge_intel(None, i, "R0001")
+    assert row[0] == "Albert Park" and row[4] == 1 and row[5] == "R0001" and row[8] == "dry, wet"
+    again = T.merge_intel(row, dict(i, fastest=10.5, by="Other", weather=["dry", "fog"]), "R0002")
+    assert again[4] == 2 and again[5] == "R0002" and again[6] == row[6] and again[7] == "Me" and again[8] == "dry, wet, fog"       # a slower race keeps the old record
+    # plan rows belong to a map: a row for another map is never matched, and a new round is planned per map
+    plan = [["1", "R1-1", "13|15|10|10|10|10|10|10|10|10|Soft|20|10|10|10|10", "none", "x", "Pending", "Albert Park"]]
+    assert T.match_plan(plan, plan[0][2], "dry", "Albert Park") == 0 and T.match_plan(plan, plan[0][2], "dry", "Monza") is None
+    assert T.plan_round([], plan, map_name="Monza")[0][6] == "Monza"                           # Monza has no open round, so it gets its own
+    assert T.plan_round([], plan, map_name="Albert Park") == []

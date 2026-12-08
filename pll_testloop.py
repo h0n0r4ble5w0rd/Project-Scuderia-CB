@@ -196,13 +196,14 @@ def neighbours(key, compounds=("Soft", "Medium", "Hard"), fuel_step=2):
     return out
 
 
-def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", "Medium", "Hard"), fuel_step=2, force=False):
+def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", "Medium", "Hard"), fuel_step=2, force=False, map_name=""):
     """The next round of tests -> list of [Round, Plan ID, Setup key, Input changed, Why, Status]. Empty while the last round is unfinished (unless force).
     1. Until CAL_NEEDED calibration runs exist (the same setup in both cars), only calibration runs are planned.
     2. Then about leader_share of the budget repeats the leader and the rest tests setups one input away from it, fewest runs first.
        A challenger with 3 or more runs that is clearly behind the leader (by more than the noise floor) is not tested again.
     3. A weather state seen before but never run with the leader is queued as a run that waits for that weather."""
-    rows = [list(r) + [""] * (6 - len(r)) for r in plan_rows or [] if r and any(str(c).strip() for c in r)]
+    rows = [list(r) + [""] * (7 - len(r)) for r in plan_rows or [] if r and any(str(c).strip() for c in r)]
+    rows = [r for r in rows if str(r[6]).strip() in ("", map_name)]   # only this map's queue (rows with no map belong to whichever map asks)
     pending = [r for r in rows if str(r[5]).lower().startswith(("pending", "waiting"))]
     if pending and not force:
         return []
@@ -213,12 +214,12 @@ def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", 
     cal = sum(1 for r in runs if r["plan_id"] == "CAL")
     if cal < CAL_NEEDED:
         base = lead or (runs[-1]["key"] if runs else "")
-        return [[rnd, "CAL", base or "(your usual setup, the same in both cars)", "none", "Calibration: the same setup in both cars measures the noise floor", "Pending"] for _ in range(CAL_NEEDED - cal)]
+        return [[rnd, "CAL", base or "(your usual setup, the same in both cars)", "none", "Calibration: the same setup in both cars measures the noise floor", "Pending", map_name] for _ in range(CAL_NEEDED - cal)]
     out, n = [], 0
     nl = max(1, round(budget * leader_share))
     for _ in range(nl):
         n += 1
-        out.append([rnd, f"R{rnd}-{n}", lead, "none (leader)", f"Repeat the leader (median {st[lead]['median']:.3f} s, {st[lead]['n']} run(s))", "Pending"])
+        out.append([rnd, f"R{rnd}-{n}", lead, "none (leader)", f"Repeat the leader (median {st[lead]['median']:.3f} s, {st[lead]['n']} run(s))", "Pending", map_name])
     cands = []
     for k, what in neighbours(lead, compounds, fuel_step):
         s = st.get(k)
@@ -232,7 +233,7 @@ def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", 
         n_runs, k, what = cands[i % len(cands)]
         n += 1
         left -= 1
-        out.append([rnd, f"R{rnd}-{n}", k, what, f"Challenger: {what}" + (f" ({n_runs} run(s) so far)" if n_runs else " (untested)"), "Pending"])
+        out.append([rnd, f"R{rnd}-{n}", k, what, f"Challenger: {what}" + (f" ({n_runs} run(s) so far)" if n_runs else " (untested)"), "Pending", map_name])
         i += 1
         if i >= len(cands) * 3:
             break
@@ -240,15 +241,17 @@ def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", 
     have = {r["weather"] for r in runs if r["key"] == lead}
     for w in sorted(seen - have):
         n += 1
-        out.append([rnd, f"R{rnd}-{n}", lead, "none (leader)", f"Run the leader when the weather is {w}", f"Waiting: weather {w}"])
+        out.append([rnd, f"R{rnd}-{n}", lead, "none (leader)", f"Run the leader when the weather is {w}", f"Waiting: weather {w}", map_name])
     return out
 
 
-def match_plan(plan_rows, key, weather=""):
+def match_plan(plan_rows, key, weather="", map_name=""):
     """Index of the oldest open plan row this run answers: same setup key, and for a weather row the same weather. A calibration row with no fixed setup matches any run.
     None when the run was not planned (it is still stored, with no Plan ID)."""
     for i, r in enumerate(plan_rows):
-        r = list(r) + [""] * (6 - len(r))
+        r = list(r) + [""] * (7 - len(r))
+        if str(r[6]).strip() and str(r[6]).strip().lower() != map_name.strip().lower():
+            continue
         status = str(r[5]).strip()
         if not status.lower().startswith(("pending", "waiting")):
             continue
@@ -257,3 +260,56 @@ def match_plan(plan_rows, key, weather=""):
         if str(r[2]).strip() == key or (str(r[1]).strip() == "CAL" and str(r[2]).startswith("(")):
             return i
     return None
+
+
+# ---------------------------------------------------------------- maps: one tab per map, and what the uploads tell us about each map
+INTEL_HEADER = ["Map", "Track id", "Length", "Laps (latest)", "Races seen", "Last race", "Fastest lap seen (s)", "Set by", "Weather seen", "Ranked seen", "Track data (everything the game sent about the map)"]
+RESERVED = {"findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads"}
+
+
+def map_tab_name(name):
+    """A safe tab name for a map: no characters Sheets or the formulas dislike, at most 90 characters, never one of the workbook's own tabs."""
+    n = "".join(c for c in str(name or "") if c not in "[]:*?/\\'\"").strip()[:90].strip()
+    n = n or "Unknown map"
+    return f"{n} (map)" if n.lower() in RESERVED or n.lower().endswith(" findings") else n
+
+
+def is_map_tab(title):
+    t = str(title).strip().lower()
+    return t not in RESERVED and not t.endswith(" findings")
+
+
+def map_intel(rec):
+    """What one recording says about its map: name, id, length, laps, every field the game sent about the track, weather seen, fastest lap by any car, and who set it."""
+    h = rec.get("hello") or {}
+    t = h.get("track") or {}
+    name = str(t.get("name") or t.get("id") or h.get("trackSlug") or "").strip()
+    fastest, who = None, ""
+    L = PTL.laps(rec)
+    names = [r["name"] for r in PTL.racers(rec)]
+    if L:
+        for row in L["times"]:
+            for i, x in enumerate(row):
+                if x and x > 0 and (fastest is None or x < fastest):
+                    fastest, who = round(x, 3), names[i] if i < len(names) else ""
+    seen = []
+    for s in rec.get("snapshots") or []:
+        now = (((s or {}).get("wx") or {}).get("out") or {}).get("now")
+        if isinstance(now, str) and now and now not in seen:
+            seen.append(now)
+    return {"map": name, "id": str(t.get("id") or h.get("trackSlug") or ""), "length": t.get("length") or "", "laps": h.get("laps") or "", "fastest": fastest, "by": who,
+            "weather": seen, "ranked": bool(h.get("ranked")), "data": json.dumps(PTL._flat(t), ensure_ascii=False, separators=(",", ":"))[:3000]}
+
+
+def merge_intel(row, intel, race_id):
+    """Fold one race into the map's row of the Map intel tab (list of 11 cells, or None for a new map) -> the new row."""
+    row = list(row or []) + [""] * (len(INTEL_HEADER) - len(row or []))
+    best = _f(row[6])
+    new_best = intel["fastest"] if intel["fastest"] is not None and (best is None or intel["fastest"] < best) else None
+    weather = [w for w in str(row[8]).split(", ") if w]
+    for w in intel["weather"]:
+        if w not in weather:
+            weather.append(w)
+    return [intel["map"], intel["id"] or row[1], intel["length"] or row[2], intel["laps"] or row[3], int(_f(row[4]) or 0) + 1, race_id,
+            new_best if new_best is not None else row[6], intel["by"] if new_best is not None else row[7], ", ".join(weather),
+            "yes" if intel["ranked"] or str(row[9]) == "yes" else "", intel["data"] or row[10]]

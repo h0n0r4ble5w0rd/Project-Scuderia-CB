@@ -3002,95 +3002,154 @@ def read_upload_merged(ws, idx, e):
     return rec
 
 
-def testloop_import(tab, label_part=""):
-    """Add every new finished test race to the track tab as run rows and tick off the plan rows they answer. Writes only columns A to AF and AI; the formula columns are left alone.
-    -> {"added": n, "skipped": [text], "done": n}"""
+def ensure_map_tab(sh, name, tabs):
+    """The run tab for a map, made the first time a run on that map arrives: a copy of the hidden Template tab, plus a '<map> Findings' tab copied from the
+    hidden Findings template with its formulas pointed at the new run tab. -> (worksheet, created?)"""
+    title = TL.map_tab_name(name)
+    if title.lower() in tabs:
+        return tabs[title.lower()], False
+    ws = sh.worksheet("Template").duplicate(new_sheet_name=title)
+    try:
+        ws.show()
+    except Exception:
+        pass
+    f = sh.worksheet("Findings template").duplicate(new_sheet_name=f"{title} Findings")
+    try:
+        f.show()
+    except Exception:
+        pass
+    sh.batch_update({"requests": [{"findReplace": {"find": "Albert park", "replacement": title, "sheetId": f.id, "matchCase": True, "includeFormulas": True}}]})
+    tabs[title.lower()] = ws
+    return ws, True
+
+
+def testloop_import(label_part=""):
+    """Read every new finished upload in the test workbook. For each: record what it says about its map on the Map intel tab, make the map's own tabs if they do not exist yet,
+    add the run rows to that map's tab, tick off the plan rows they answer, and write the map name next to the upload (column H) so it is only handled once.
+    Writes only columns A to AF and AI of a run tab; the formula columns are left alone. -> {"added", "maps": [new map tabs], "intel": n, "done": n, "skipped": [text]}"""
     sh = book_by_id(testloop_id())
-    ws, plan_ws = sh.worksheet(tab), sh.worksheet("Plan")
     up = sh.worksheet("PLL Race Uploads")   # the recorder's receiver is installed in this same workbook, so test races never touch PLLStats
+    plan_ws, intel_ws = sh.worksheet("Plan"), sh.worksheet("Map intel")
     idx = read_upload_index(up)
-    vals = _with_retry(lambda: ws.get_values("A1:AI300"))
-    have = {str(r[34]).strip() for r in vals[1:] if len(r) > 34 and str(r[34]).strip()}
+    marked = {i + 1: (r[0] if r else "") for i, r in enumerate(_with_retry(lambda: up.get("H1:H3000")))}
+    tabs = {w.title.lower(): w for w in sh.worksheets() if TL.is_map_tab(w.title)}
+    have, count = set(), {}
+    for t, w in list(tabs.items()):
+        v = _with_retry(lambda w=w: w.get_values("A1:AI300"))
+        have |= {str(r[34]).strip() for r in v[1:] if len(r) > 34 and str(r[34]).strip()}
+        count[t] = len([r for r in v[1:] if r and str(r[0]).strip()])
     first = TL.PLAN_HEADER_ROW + 1
-    plan = [list(r) + [""] * (6 - len(r)) for r in _with_retry(lambda: plan_ws.get_values(f"A{first}:F300"))]
-    n = len([r for r in vals[1:] if r and str(r[0]).strip()]) + 1       # runs already in the tab
-    writes, plan_writes, skipped, added = [], [], [], 0
+    plan = [list(r) + [""] * (7 - len(r)) for r in _with_retry(lambda: plan_ws.get_values(f"A{first}:G300"))]
+    iv = _with_retry(lambda: intel_ws.get_values("A2:K300"))
+    intel_rows = {str(r[0]).strip().lower(): (n + 2, list(r)) for n, r in enumerate(iv) if r and str(r[0]).strip()}
+    intel_next = len(iv) + 2
+    writes, plan_writes, intel_writes, new_tabs, skipped, added = {}, [], [], [], [], 0
     for e in idx:
         rid = e.get("short") or e["id"]
-        if not e["complete"] or (label_part and label_part.lower() not in (e["label"] or "").lower()) or rid in have:
+        if not e["complete"] or (label_part and label_part.lower() not in (e["label"] or "").lower()) or rid in have or marked.get(e["first"]):
             continue
         try:
-            runs = TL.run_rows(read_upload_merged(up, idx, e), rid)
+            rec = read_upload_merged(up, idx, e)
+            intel = TL.map_intel(rec)
+            runs = TL.run_rows(rec, rid)
         except Exception as ex:
             skipped.append(f"{rid}: could not be read ({why(ex, 80)})")
             continue
+        if not intel["map"]:
+            skipped.append(f"{rid}: the recording names no map")
+            continue
+        k = intel["map"].strip().lower()
+        row_no, old = intel_rows.get(k, (None, None))
+        merged = TL.merge_intel(old, intel, rid)
+        if row_no is None:
+            row_no, intel_next = intel_next, intel_next + 1
+        intel_rows[k] = (row_no, merged)
+        intel_writes = [w for w in intel_writes if w["range"] != f"A{row_no}:K{row_no}"] + [{"range": f"A{row_no}:K{row_no}", "values": [merged]}]
         for r in runs:
-            if r["track"].strip().lower() != tab.strip().lower():
-                skipped.append(f"{rid}: track {r['track'] or '?'} is not {tab}")
-                continue
-            i = TL.match_plan(plan, r["key"], r["weather"])
+            ws, made = ensure_map_tab(sh, r["track"], tabs)
+            title = ws.title
+            if made:
+                new_tabs.append(title)
+                count[title.lower()] = 0
+                writes[title] = [{"range": "AI1", "values": [["Race ID"]]}]
+            i = TL.match_plan(plan, r["key"], r["weather"], title)
             rnd, pid = (plan[i][0], plan[i][1]) if i is not None else ("", "")
             if i is not None:
                 plan[i][5] = f"Done ({rid})"
                 plan_writes.append({"range": f"F{first + i}", "values": [[plan[i][5]]]})
-            n += 1
-            row = n + 1
-            writes.append({"range": f"A{row}:AF{row}", "values": [TL.sheet_cells(r, n, rnd, pid)]})
-            writes.append({"range": f"AI{row}", "values": [[rid]]})
+            count[title.lower()] += 1
+            n = count[title.lower()]
+            writes.setdefault(title, []).extend([{"range": f"A{n + 1}:AF{n + 1}", "values": [TL.sheet_cells(r, n, rnd, pid)]}, {"range": f"AI{n + 1}", "values": [[rid]]}])
             added += 1
+        writes.setdefault("__uploads__", []).append({"range": f"H{e['first']}", "values": [[intel["map"]]]})
         have.add(rid)
-    if writes:
-        writes.append({"range": "AI1", "values": [["Race ID"]]})
-        _with_retry(lambda: ws.batch_update(writes, value_input_option="RAW"))
+    if writes.get("__uploads__"):
+        writes["__uploads__"].append({"range": "H1", "values": [["Map"]]})
+    for title, w in writes.items():
+        target = up if title == "__uploads__" else tabs[title.lower()]
+        _with_retry(lambda target=target, w=w: target.batch_update(w, value_input_option="RAW"))
+    if intel_writes:
+        _with_retry(lambda: intel_ws.batch_update(intel_writes, value_input_option="RAW"))
     if plan_writes:
         _with_retry(lambda: plan_ws.batch_update(plan_writes, value_input_option="RAW"))
-    return {"added": added, "skipped": skipped, "done": len(plan_writes)}
+    return {"added": added, "maps": new_tabs, "intel": len(intel_writes), "done": len(plan_writes), "skipped": skipped}
 
 
-def testloop_plan(tab, force=False, budget=10):
-    """Read the track tab's runs and write the next round's tests under the Plan tab's table. -> (rows written, notes)."""
+def testloop_plan(maps=None, force=False, budget=10):
+    """Plan the next round for each map (all map tabs when `maps` is empty): read that map's runs and write the tests under the Plan tab's table. -> (rows written, notes)."""
     sh = book_by_id(testloop_id())
-    ws, plan_ws = sh.worksheet(tab), sh.worksheet("Plan")
-    runs = TL.runs_from_sheet(_with_retry(lambda: ws.get_values("A1:AI300")))
+    plan_ws = sh.worksheet("Plan")
     first = TL.PLAN_HEADER_ROW + 1
-    raw = _with_retry(lambda: plan_ws.get_values(f"A{first}:F300"))
-    rows = TL.plan_round(runs, raw, budget=budget, force=force)
-    if not rows:
-        return 0, ["The last round is not finished yet (rows are still Pending or Waiting). Tick 'Plan even if the last round is open' to add a new round anyway."]
-    start = first + len(raw)
-    _with_retry(lambda: plan_ws.update(range_name=f"A{start}:F{start + len(rows) - 1}", values=rows, value_input_option="RAW"))
-    noise = TL.noise_floor(runs)
-    return len(rows), [f"Noise floor: {noise:.3f} s" if noise is not None else "Calibration is not finished, so only calibration runs were planned."]
+    raw = _with_retry(lambda: plan_ws.get_values(f"A{first}:G300"))
+    total, notes = 0, []
+    for ws in sh.worksheets():
+        if not TL.is_map_tab(ws.title) or (maps and ws.title not in maps):
+            continue
+        runs = TL.runs_from_sheet(_with_retry(lambda ws=ws: ws.get_values("A1:AI300")))
+        if not runs and not force:
+            continue
+        rows = TL.plan_round(runs, raw, budget=budget, force=force, map_name=ws.title)
+        if not rows:
+            notes.append(f"{ws.title}: the last round is not finished yet (rows still Pending or Waiting).")
+            continue
+        start = first + len(raw)
+        _with_retry(lambda: plan_ws.update(range_name=f"A{start}:G{start + len(rows) - 1}", values=rows, value_input_option="RAW"))
+        raw = raw + rows
+        total += len(rows)
+        noise = TL.noise_floor(runs)
+        notes.append(f"{ws.title}: {len(rows)} test(s); " + (f"noise floor {noise:.3f} s" if noise is not None else "calibration first"))
+    return total, notes
 
 
 def testloop_panel():
-    """Admin: link the recorder to the test workbook. Test races (upload label contains the word below) become run rows; the planner writes the next round."""
+    """Admin: link the recorder to the test workbook. Every finished upload there becomes map intel and run rows on that map's own tab; the planner writes the next round."""
     with st.expander("Test loop (data collection)", expanded=False):
         st.caption("The recorder's receiver (tools/pll_upload.gs) is installed in the test workbook itself, so its 'PLL Race Uploads' tab holds the test races and PLLStats is not involved. "
-                   "This adds each finished race as run rows in the track tab, ticks off the plan rows they answer, and plans the next round. The workbook must be shared with the app's service account.")
+                   "Import notes what each race says about its map (Map intel tab), makes a tab for any new map, adds the run rows to that map's tab, and ticks off the plan rows they answer. "
+                   "The workbook must be shared with the app's service account.")
         try:
-            tabs = [w.title for w in book_by_id(testloop_id()).worksheets() if w.title not in ("Findings", "Plan", "How it works")]
+            maps = [w.title for w in book_by_id(testloop_id()).worksheets() if TL.is_map_tab(w.title)]
         except Exception as e:
             st.error(f"Could not open the test workbook: {why(e, 160)}")
             return
-        c1, c2 = st.columns(2)
-        tab = c1.selectbox("Track tab", tabs, key="tl_tab") if tabs else None
-        word = c2.text_input("Only uploads whose label contains (optional)", value="", key="tl_word", help="Leave empty to import every upload in the test workbook. Use it only if more than one recorder sends to it.")
+        word = st.text_input("Only uploads whose label contains (optional)", value="", key="tl_word", help="Leave empty to import every upload in the test workbook. Use it only if more than one recorder sends to it.")
+        pick = st.multiselect("Plan for these maps (empty = every map with runs)", maps, key="tl_maps")
         force = st.checkbox("Plan even if the last round is open", key="tl_force")
         b1, b2 = st.columns(2)
-        if tab and b1.button("Import new test races", key="tl_import", type="primary"):
+        if b1.button("Import new test races", key="tl_import", type="primary"):
             try:
-                r = testloop_import(tab, word.strip())
-                st.success(f"Added {r['added']} run(s); {r['done']} plan row(s) ticked off.")
+                r = testloop_import(word.strip())
+                st.success(f"Added {r['added']} run(s); {r['done']} plan row(s) ticked off; {r['intel']} map(s) updated on Map intel."
+                           + (f" New map tab(s): {', '.join(r['maps'])}." if r["maps"] else ""))
                 for x in r["skipped"][:10]:
                     st.caption(x)
             except Exception as e:
                 st.error(f"Import failed: {why(e, 160)}")
-        if tab and b2.button("Plan the next round", key="tl_plan"):
+        if b2.button("Plan the next round", key="tl_plan"):
             try:
-                n, notes = testloop_plan(tab, force)
-                (st.success if n else st.info)(f"Wrote {n} planned test(s)." if n else notes[0])
-                for x in notes[(1 if not n else 0):]:
+                n, notes = testloop_plan(pick, force)
+                (st.success if n else st.info)(f"Wrote {n} planned test(s)." if n else "Nothing planned.")
+                for x in notes:
                     st.caption(x)
             except Exception as e:
                 st.error(f"Planning failed: {why(e, 160)}")

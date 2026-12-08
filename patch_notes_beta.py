@@ -1,9 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.38"
+BETA_VERSION = "1.0-alpha.39"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.39", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Map intel and a tab for every map",
+         added=[
+             "**Map intel from the uploads:** importing a race records what it says about its map (name, id, length, laps, every field the game sent about the track, weather seen, the fastest lap by any car and who set it) on a new Map intel tab, one row per map. The upload row gets the map name in column H so it is only handled once.",
+             "**A tab for every map:** the first run on a new map makes that map's own run tab (a copy of the hidden Template) and a '<map> Findings' tab, with the Findings formulas pointed at the new run tab. Runs are sorted into their map's tab automatically.",
+             "**Plan queue per map:** the Plan tab has a Map column; each map gets its own calibration and rounds, and a run only ticks off plan rows for its own map. The planner can plan every map at once or the maps you pick.",
+         ]),
     dict(v="1.0-alpha.38", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Test races stay in PLLRanked",
          better=["**One home for test data:** the test loop now reads the recorder's uploads from the PLLRanked workbook itself (install tools/pll_upload.gs there), so test races no longer pass through PLLStats and nothing is stored twice. The label filter is optional.",
                  "The upload script's notes now say it can be installed in either workbook."]),
