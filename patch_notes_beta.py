@@ -1,9 +1,12 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.37"
+BETA_VERSION = "1.0-alpha.38"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.38", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Test races stay in PLLRanked",
+         better=["**One home for test data:** the test loop now reads the recorder's uploads from the PLLRanked workbook itself (install tools/pll_upload.gs there), so test races no longer pass through PLLStats and nothing is stored twice. The label filter is optional.",
+                 "The upload script's notes now say it can be installed in either workbook."]),
     dict(v="1.0-alpha.37", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Test loop: recorder to test workbook to next round",
          added=[
              "**Test loop (admins, Telemetry tab):** finished races uploaded by the recorder whose label contains a chosen word (default 'test') are added to the test workbook's track tab as run rows: setup, lap results, weather, the other car's pace, clean laps, clean median and lap slope, with everything collected kept in Raw. Only data is written; nothing in the app changes.",

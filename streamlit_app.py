@@ -3002,12 +3002,12 @@ def read_upload_merged(ws, idx, e):
     return rec
 
 
-def testloop_import(tab, label_part):
+def testloop_import(tab, label_part=""):
     """Add every new finished test race to the track tab as run rows and tick off the plan rows they answer. Writes only columns A to AF and AI; the formula columns are left alone.
     -> {"added": n, "skipped": [text], "done": n}"""
     sh = book_by_id(testloop_id())
     ws, plan_ws = sh.worksheet(tab), sh.worksheet("Plan")
-    up = book("PLLSTATS_ID").worksheet("PLL Race Uploads")
+    up = sh.worksheet("PLL Race Uploads")   # the recorder's receiver is installed in this same workbook, so test races never touch PLLStats
     idx = read_upload_index(up)
     vals = _with_retry(lambda: ws.get_values("A1:AI300"))
     have = {str(r[34]).strip() for r in vals[1:] if len(r) > 34 and str(r[34]).strip()}
@@ -3017,7 +3017,7 @@ def testloop_import(tab, label_part):
     writes, plan_writes, skipped, added = [], [], [], 0
     for e in idx:
         rid = e.get("short") or e["id"]
-        if not e["complete"] or label_part.lower() not in (e["label"] or "").lower() or rid in have:
+        if not e["complete"] or (label_part and label_part.lower() not in (e["label"] or "").lower()) or rid in have:
             continue
         try:
             runs = TL.run_rows(read_upload_merged(up, idx, e), rid)
@@ -3066,8 +3066,8 @@ def testloop_plan(tab, force=False, budget=10):
 def testloop_panel():
     """Admin: link the recorder to the test workbook. Test races (upload label contains the word below) become run rows; the planner writes the next round."""
     with st.expander("Test loop (data collection)", expanded=False):
-        st.caption("Reads finished races from the recorder's uploads whose label contains the word below, adds each as a run row in the test workbook's track tab, "
-                   "ticks off the plan rows they answer, and plans the next round from the results. The workbook must be shared with the app's service account.")
+        st.caption("The recorder's receiver (tools/pll_upload.gs) is installed in the test workbook itself, so its 'PLL Race Uploads' tab holds the test races and PLLStats is not involved. "
+                   "This adds each finished race as run rows in the track tab, ticks off the plan rows they answer, and plans the next round. The workbook must be shared with the app's service account.")
         try:
             tabs = [w.title for w in book_by_id(testloop_id()).worksheets() if w.title not in ("Findings", "Plan", "How it works")]
         except Exception as e:
@@ -3075,7 +3075,7 @@ def testloop_panel():
             return
         c1, c2 = st.columns(2)
         tab = c1.selectbox("Track tab", tabs, key="tl_tab") if tabs else None
-        word = c2.text_input("Upload label contains", value="test", key="tl_word", help="Set UPLOAD_LABEL in the test rig's recorder to this word. Races from other labels are never imported.")
+        word = c2.text_input("Only uploads whose label contains (optional)", value="", key="tl_word", help="Leave empty to import every upload in the test workbook. Use it only if more than one recorder sends to it.")
         force = st.checkbox("Plan even if the last round is open", key="tl_force")
         b1, b2 = st.columns(2)
         if tab and b1.button("Import new test races", key="tl_import", type="primary"):

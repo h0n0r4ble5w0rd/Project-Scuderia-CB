@@ -1,7 +1,8 @@
 /**
- * PLL race upload: receives a recorded race from the PLL Telemetry Recorder and stores it in the "PLL Race Uploads" tab of PLLStats.
+ * PLL race upload: receives a recorded race from the PLL Telemetry Recorder and stores it in the "PLL Race Uploads" tab of the workbook it is installed in.
+ * Install it in PLLStats for league races, and in PLLRanked for the automated test rig (each workbook keeps its own uploads, so test races never reach PLLStats).
  * Setup (once, about 3 minutes):
- *  1. Open the PLLStats sheet, then Extensions > Apps Script. Paste this whole file over the sample code and save.
+ *  1. Open the workbook (PLLStats or PLLRanked), then Extensions > Apps Script. Paste this whole file over the sample code and save.
  *  2. Project Settings (gear) > Script properties > Add: name  UPLOAD_KEY  value  a long random password (20+ characters). Keep it private.
  *  3. Deploy > New deployment > type Web app. Execute as: Me. Who has access: Anyone. Deploy and approve the permissions.
  *  4. Copy the Web app URL. In the Tampermonkey script, set UPLOAD_URL to it and UPLOAD_KEY to the same password.
