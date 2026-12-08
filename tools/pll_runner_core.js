@@ -32,6 +32,15 @@ var RUN = (function () {
     }
     return null;
   }
+  function dialogSubmit(doc) {   // the form's own Create room button (the page also has a Create room button that opens the form)
+    var r = rangeBy(/bots/i, doc), el = r;
+    while (el && el.parentElement) {
+      el = el.parentElement;
+      var bs = Array.prototype.slice.call(el.querySelectorAll("button")).filter(function (b) { return /create room/i.test(txt(b)) && !b.disabled; });
+      if (bs.length) return bs[bs.length - 1];
+    }
+    return null;
+  }
   function state(doc) {   // which screen the game is showing
     doc = doc || document;
     if (findBtn(/^ready up$/i, doc) || findBtn(/^(un)?ready$/i, doc) || findBtn(/^start$/i, doc)) return "lobby";
@@ -78,6 +87,6 @@ var RUN = (function () {
     return errs.join("; ");
   }
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { parseKey: parseKey, state: state, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+  return { parseKey: parseKey, dialogSubmit: dialogSubmit, state: state, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==

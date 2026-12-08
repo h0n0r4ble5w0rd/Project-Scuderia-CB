@@ -479,3 +479,9 @@ def test_governor_backs_off_on_429():
         b.request(); assert False
     except RuntimeError:
         pass
+
+
+def test_keys_match_ignores_missing_tactics_and_case():
+    import pll_testloop as T
+    assert T.keys_match("9|5|1|1|10|1|1|1|1|10|Hard||6|4|1|1", "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||")
+    assert not T.keys_match("9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1", "9|4|1|1|10|1|1|1|1|10|hard||6|4|1|1||||")

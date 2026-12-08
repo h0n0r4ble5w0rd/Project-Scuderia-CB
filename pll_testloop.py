@@ -455,7 +455,9 @@ def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", 
 def keys_match(plan_key, run_key):
     """A run answers a plan row when every part of its setup key equals the plan's, except that a part the recorder could not read (blank in the run) matches anything."""
     a, b = plan_key.split("|"), run_key.split("|")
-    return len(a) == len(b) and all(y == "" or x == y for x, y in zip(a, b))
+    n = max(len(a), len(b), 20)   # a 16-part key (no tactics) and a 20-part key with blank tactics are the same setup
+    a, b = [x.strip().lower() for x in a + [""] * (n - len(a))], [y.strip().lower() for y in b + [""] * (n - len(b))]
+    return all(y == "" or x == y for x, y in zip(a, b))
 
 
 def match_plan(plan_rows, key, weather="", map_name=""):

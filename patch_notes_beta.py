@@ -1,9 +1,12 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.53"
+BETA_VERSION = "1.0-alpha.54"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.54", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Plan rows now tick off and the runner finds the right button",
+         fixed=["A finished test never ticked its Plan row when the plan's setup key had 16 parts and the run's had 20 (blank tactics), or when tyre was spelt 'Hard' in one and 'hard' in the other. The row stayed Pending, so no new round was planned and the runner would have repeated the same test. Keys now compare as the same setup in both cases (app and script).",
+                "The runner clicks the room form's own Create room button, not the button that opens the form."]),
     dict(v="1.0-alpha.53", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Test runner: the recorder builds and starts the tests itself",
          added=["Recorder 2.6 has a Test runner (Tampermonkey menu: dry run, start, stop). It asks the PLLRanked script for the next Pending test, makes a private room on the map with the point budgets that setup needs, sets tyre, fuel and every car, driver and pit-crew stat in the lobby, readies up and starts. When the race ends the recorder writes the run to the sheet, which ticks the plan and plans the next round, and the runner goes on to the next test.",
                 "Safety: it stops by itself after RUNNER_MAX_RACES races (6), when the lobby's points do not come out as the plan says, when the sheet rejects a race, or when a race has not saved in 20 minutes. The dry run sets up one lobby and starts nothing. It only clicks the game's room and lobby buttons by their labels; it never touches the shop, coins or cards."],

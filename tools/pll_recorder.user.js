@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      2.6
+// @version      2.7
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens; it never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -59,6 +59,15 @@ var RUN = (function () {
     }
     return null;
   }
+  function dialogSubmit(doc) {   // the form's own Create room button (the page also has a Create room button that opens the form)
+    var r = rangeBy(/bots/i, doc), el = r;
+    while (el && el.parentElement) {
+      el = el.parentElement;
+      var bs = Array.prototype.slice.call(el.querySelectorAll("button")).filter(function (b) { return /create room/i.test(txt(b)) && !b.disabled; });
+      if (bs.length) return bs[bs.length - 1];
+    }
+    return null;
+  }
   function state(doc) {   // which screen the game is showing
     doc = doc || document;
     if (findBtn(/^ready up$/i, doc) || findBtn(/^(un)?ready$/i, doc) || findBtn(/^start$/i, doc)) return "lobby";
@@ -105,7 +114,7 @@ var RUN = (function () {
     return errs.join("; ");
   }
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { parseKey: parseKey, state: state, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+  return { parseKey: parseKey, dialogSubmit: dialogSubmit, state: state, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==
 
@@ -606,7 +615,7 @@ var RK = (function () {
         runnerStatus = "creating room for " + r.item.planId;
         var why = await RUN.fillDialog(r.plan, RUNNER_MAP, r.laps);
         if (why) { rstop(why); return; }
-        var cb = RUN.findBtn(/create room/i); if (!cb) { rstop("no Create room button"); return; }
+        var cb = RUN.dialogSubmit() || RUN.findBtn(/create room/i); if (!cb) { rstop("no Create room button"); return; }
         r.stage = "lobby"; r.t = Date.now(); rput(r); cb.click();
         return;
       }

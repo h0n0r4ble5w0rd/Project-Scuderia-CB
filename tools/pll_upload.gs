@@ -147,9 +147,8 @@ function sig_(raw) {   // the same race sent by two players' recorders: same dri
   } catch (e) { return ""; }
 }
 function keysMatch_(plan, run) {
-  var a = plan.split("|"), b = run.split("|");
-  if (a.length !== b.length) return false;
-  for (var i = 0; i < a.length; i++) if (b[i] !== "" && a[i] !== b[i]) return false;
+  var a = plan.split("|"), b = run.split("|"), n = Math.max(a.length, b.length, 20);   // 16-part and 20-part (blank tactics) keys are the same setup
+  for (var i = 0; i < n; i++) { var x = String(a[i] || "").trim().toLowerCase(), y = String(b[i] || "").trim().toLowerCase(); if (y !== "" && x !== y) return false; }
   return true;
 }
 function matchPlan_(rows, key, weather, mapName) {
