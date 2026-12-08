@@ -4,6 +4,7 @@ AB Weather changed?, AC Other car avg lap, AD Clean laps, AE Clean median, AF La
 The Plan tab holds the queue the test runner follows: Round, Plan ID, Setup key to run, Input changed from leader, Why, Status."""
 import json
 import math
+import re
 import statistics as ST
 
 import pll_telemetry as PTL
@@ -38,6 +39,92 @@ def setup_of(you):
 def key_of(setup):
     """The Setup key as the sheet's own formula writes it: every input joined with |."""
     return "|".join("" if v is None else str(_num(v)) if not isinstance(v, str) else v for v in setup)
+
+
+STRATEGIES = ("Safe", "Balanced", "Attack")
+MODES = ("Conserve", "Balanced", "Push")
+DEFEND = ("On", "Off")
+EXTRA_COLS = ["Car type", "Strategy", "Pace mode", "Defend"]   # parts 17 to 20 of the setup key, after the 16 setup inputs
+
+
+def _nk(k):
+    return re.sub(r"[^a-z0-9]", "", str(k).lower())
+
+
+def _vocab(v, words):
+    t = str(v).strip().lower()
+    for w in words:
+        if w.lower() in t:
+            return w
+    return ""
+
+
+def tactics_of(rec, idx):
+    """Car type, strategy, pace mode and defend setting for racer `idx`, found by field name in what the recording holds about that racer (the racer entry, the driver's own
+    setup block and the race header). Anything not found stays blank. The names the game uses were not known when this was written, so the match is by meaning of the name
+    (a name containing 'strateg', ending in 'mode', containing 'defend', or a car type name) and by the value (Safe/Balanced/Attack, Conserve/Balanced/Push, on/off)."""
+    h = rec.get("hello") or {}
+    flats = []
+    rs = PTL.racers(rec)
+    if 0 <= idx < len(rs):
+        flats.append(rs[idx])
+    for p in PM.perspectives(rec):
+        if p["idx"] == idx and isinstance(p.get("youStats"), dict):
+            flats.append(PTL._flat(p["youStats"]))
+    if h.get("myIdx") == idx and isinstance(h.get("youStats"), dict):
+        flats.append(PTL._flat(h["youStats"]))
+    out = {"car": "", "strategy": "", "mode": "", "defend": ""}
+    for f in flats:
+        for k, v in f.items():
+            n = _nk(k)
+            if v is None or isinstance(v, (dict, list)):
+                continue
+            if not out["strategy"] and "strateg" in n:
+                out["strategy"] = _vocab(v, STRATEGIES)
+            elif not out["mode"] and (n.endswith("mode") or "stance" in n or "pacing" in n) and "weather" not in n and "wx" not in n:
+                out["mode"] = _vocab(v, MODES)
+            elif not out["defend"] and ("defend" in n or "defens" in n):
+                t = str(v).strip().lower()
+                out["defend"] = "On" if t in ("on", "true", "1", "yes", "active", "defend") else "Off" if t in ("off", "false", "0", "no", "none") else ""
+            elif not out["car"] and (n.endswith("cartype") or n in ("cartypeid", "cartypename", "carclass", "carmodel", "carname", "chassistype")):
+                out["car"] = str(v).strip()[:40]
+    return out
+
+
+def nitro_uses(rec, idx):
+    """How many times racer `idx` used nitro and where. Uses nitro events for that racer when the game sends them; otherwise a use is a run of falling readings in the
+    snapshots' nitro value (the recorder keeps about every sixth snapshot). -> (count, "L2 41%; L3 8%"), where each place is the lap and how far round the lap the car was."""
+    h = rec.get("hello") or {}
+    length = float((h.get("track") or {}).get("length") or 0)
+    snaps = sorted((x for x in rec.get("snapshots") or [] if isinstance(x, dict) and "tick" in x), key=lambda x: x["tick"])
+    ticks = [x["tick"] for x in snaps]
+
+    def place(tick):
+        if not length or not ticks:
+            return ""
+        j = min(range(len(ticks)), key=lambda i: abs(ticks[i] - tick)) if len(ticks) < 4000 else next((i for i, t in enumerate(ticks) if t >= tick), len(ticks) - 1)
+        s_ = (snaps[j].get("s") or [])
+        if not (0 <= idx < len(s_)) or s_[idx] is None:
+            return ""
+        d = float(s_[idx])
+        return f"L{int(d // length) + 1} {round(100 * (d % length) / length)}%"
+    ev = [e for e in rec.get("events") or [] if isinstance(e, dict) and "nitro" in str(e.get("type", "")).lower() and e.get("racerIdx") in (idx, None)]
+    if ev:
+        return len(ev), "; ".join(p for p in (place(e.get("t", 0)) for e in ev) if p)
+    uses, last, falling = [], None, False
+    for x in snaps:
+        v = x.get("nitro")
+        if not isinstance(v, list) or not (0 <= idx < len(v)) or not isinstance(v[idx], (int, float)):
+            continue
+        cur = float(v[idx])
+        if last is not None:
+            if cur < last - 1e-6 and not falling:
+                falling = True
+                uses.append(place(x["tick"]))
+            elif cur >= last - 1e-6:
+                falling = False
+        last = cur
+    return len(uses), "; ".join(u for u in uses if u)
 
 
 def clean(times):
@@ -104,14 +191,17 @@ def run_rows(rec, race_id=""):
         stops = (res.get(names[i]) or {}).get("Stops")
         pitted = "yes" if (isinstance(stops, (int, float)) and stops > 0) or any(d > 1 for d in c["dropped"]) else "no"
         setup = setup_of(p.get("youStats"))
-        raw = {"race": race_id, "track": track, "laps": L["laps"], "driver": names[i], "weather": weather, "weatherChanged": changed, "setup": dict(zip(SETUP_COLS, setup)),
+        tac = tactics_of(rec, i)
+        nit_n, nit_where = nitro_uses(rec, i)
+        full = setup + [tac["car"], tac["strategy"], tac["mode"], tac["defend"]]
+        raw = {"race": race_id, "track": track, "laps": L["laps"], "driver": names[i], "weather": weather, "weatherChanged": changed, "setup": dict(zip(SETUP_COLS + EXTRA_COLS, full)), "nitro": {"uses": nit_n, "where": nit_where},
                "times": times, "dropped": c["dropped"], "others": {names[j]: [row[j] for row in L["times"]] for j in range(len(names)) if j != i},
                "result": res.get(names[i]) or {}}
         text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
         if len(text) > 45000:
             raw.pop("others")
             text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
-        out.append({"driver": names[i], "track": track, "setup": setup, "key": key_of(setup), "fastest": round(min(valid), 3), "slowest": round(max(valid), 3),
+        out.append({"driver": names[i], "track": track, "setup": setup, "key": key_of(full), "car": tac["car"], "strategy": tac["strategy"], "mode": tac["mode"], "defend": tac["defend"], "nitro_n": nit_n, "nitro_where": nit_where, "fastest": round(min(valid), 3), "slowest": round(max(valid), 3),
                     "average": round(sum(valid) / len(valid), 3), "total": round(sum(valid), 3), "laps": len(valid), "pitted": pitted, "raw": text,
                     "weather": weather, "changed": "yes" if changed else "no", "other": other, "clean_n": c["n"], "clean_median": c["median"], "slope": c["slope"], "race_id": race_id})
     return out
@@ -122,6 +212,14 @@ def sheet_cells(run, number, round_no="", plan_id=""):
     return [number, *run["setup"], run["fastest"], run["slowest"], run["average"], run["total"], run["laps"], run["pitted"], run["raw"],
             round_no, plan_id, run["weather"], run["changed"], "" if run["other"] is None else run["other"], run["clean_n"],
             "" if run["clean_median"] is None else run["clean_median"], "" if run["slope"] is None else run["slope"]]
+
+
+def tail_cells(run):
+    """The 7 cells for columns AI to AO: Race ID, Car type, Strategy, Pace mode, Defend, Nitro uses, Nitro where."""
+    return [run["race_id"], run["car"], run["strategy"], run["mode"], run["defend"], run["nitro_n"], run["nitro_where"]]
+
+
+TAIL_HEADER = ["Race ID", "Car type", "Strategy (Safe/Balanced/Attack)", "Pace mode (Conserve/Balanced/Push)", "Defend (On/Off)", "Nitro uses", "Nitro where (lap, % of lap)"]
 
 
 # ---------------------------------------------------------------- reading the sheet back, and planning
@@ -143,7 +241,7 @@ def runs_from_sheet(values):
     for r in values[1:]:
         if not r or not get(r, "Run #"):
             continue
-        key = "|".join(str(r[i]).strip() if i < len(r) else "" for i in range(1, 17))
+        key = get(r, "Setup key") or "|".join(str(r[i]).strip() if i < len(r) else "" for i in range(1, 17))
         out.append({"key": key, "comp": str(r[11]).strip() if len(r) > 11 else "", "fuel": _f(r[12]) if len(r) > 12 else None, "median": _f(get(r, "Clean median")),
                     "delta": (_f(get(r, "Clean median")) - _f(get(r, "Other car avg lap"))) if _f(get(r, "Clean median")) is not None and _f(get(r, "Other car avg lap")) is not None else None,
                     "weather": get(r, "Weather"), "round": _f(get(r, "Round")), "plan_id": get(r, "Plan ID"), "race": get(r, "Race ID")})
@@ -178,7 +276,7 @@ def leader(st):
 def neighbours(key, compounds=("Soft", "Medium", "Hard"), fuel_step=2):
     """Setups one input away from `key`: another tyre compound, or fuel laps one step up or down. -> [(key, input changed)]."""
     p = key.split("|")
-    if len(p) != 16:
+    if len(p) not in (16, 20):
         return []
     out = []
     for c in compounds:
@@ -193,6 +291,13 @@ def neighbours(key, compounds=("Soft", "Medium", "Hard"), fuel_step=2):
                 q = list(p)
                 q[11] = str(int(f + d)) if float(f + d).is_integer() else str(f + d)
                 out.append(("|".join(q), f"Fuel Laps {p[11]} to {q[11]}"))
+    if len(p) == 20:   # tactics: one thing at a time, from where the leader is
+        for idx, opts, name in ((17, STRATEGIES, "Strategy"), (18, MODES, "Pace mode"), (19, DEFEND, "Defend")):
+            for o in opts:
+                if o != p[idx]:
+                    q = list(p)
+                    q[idx] = o
+                    out.append(("|".join(q), f"{name} {p[idx] or '?'} to {o}"))
     return out
 
 
@@ -245,6 +350,12 @@ def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", 
     return out
 
 
+def keys_match(plan_key, run_key):
+    """A run answers a plan row when every part of its setup key equals the plan's, except that a part the recorder could not read (blank in the run) matches anything."""
+    a, b = plan_key.split("|"), run_key.split("|")
+    return len(a) == len(b) and all(y == "" or x == y for x, y in zip(a, b))
+
+
 def match_plan(plan_rows, key, weather="", map_name=""):
     """Index of the oldest open plan row this run answers: same setup key, and for a weather row the same weather. A calibration row with no fixed setup matches any run.
     None when the run was not planned (it is still stored, with no Plan ID)."""
@@ -257,7 +368,7 @@ def match_plan(plan_rows, key, weather="", map_name=""):
             continue
         if status.lower().startswith("waiting") and weather and weather.lower() not in status.lower():
             continue
-        if str(r[2]).strip() == key or (str(r[1]).strip() == "CAL" and str(r[2]).startswith("(")):
+        if keys_match(str(r[2]).strip(), key) or (str(r[1]).strip() == "CAL" and str(r[2]).startswith("(")):
             return i
     return None
 

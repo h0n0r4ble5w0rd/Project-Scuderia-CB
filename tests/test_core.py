@@ -382,3 +382,28 @@ def test_testloop_maps_and_intel():
     assert T.match_plan(plan, plan[0][2], "dry", "Albert Park") == 0 and T.match_plan(plan, plan[0][2], "dry", "Monza") is None
     assert T.plan_round([], plan, map_name="Monza")[0][6] == "Monza"                           # Monza has no open round, so it gets its own
     assert T.plan_round([], plan, map_name="Albert Park") == []
+
+
+def test_testloop_tactics_nitro():
+    import pll_testloop as T
+    rec = _fake_race([12, 10, 10, 10, 10, 10], [12.5, 10.6, 10.6, 10.6, 10.6, 10.6])
+    rec["hello"]["racers"][0].update({"strategy": "Attack", "paceMode": "push", "defend": True, "carType": "GT Coupe", "wxMode": "dry"})
+    for s in rec["snapshots"]:                       # nitro falls between 14 s and 15 s and between 33 s and 34 s for car 0; car 1 never uses it
+        t = s["tick"] / 30
+        if s["tick"] % 6 == 1:
+            n0 = 1.0 - (t - 14) if 14 <= t < 15 else 0.0 if 15 <= t < 33 else 1.0 - (t - 33) if 33 <= t < 34 else 1.0 if t < 14 else 0.0
+            s["nitro"] = [round(n0, 3), 1.0]
+    tac = T.tactics_of(rec, 0)
+    assert tac == {"car": "GT Coupe", "strategy": "Attack", "mode": "Push", "defend": "On"}        # the weather 'mode' field is not mistaken for a pace mode
+    assert T.tactics_of(rec, 1) == {"car": "", "strategy": "", "mode": "", "defend": ""}
+    n, where = T.nitro_uses(rec, 0)
+    assert n == 2 and where.startswith("L2 ") and "; L4 " in where and T.nitro_uses(rec, 1) == (0, "")
+    r = T.run_rows(rec, "R9")[0]
+    assert r["key"].split("|")[16:] == ["GT Coupe", "Attack", "Push", "On"] and r["nitro_n"] == 2
+    assert len(T.tail_cells(r)) == 7 and T.tail_cells(r)[0] == "R9" and len(T.TAIL_HEADER) == 7
+    # a run whose tactics could not be read still answers a plan row; one whose tactics differ does not
+    plan_key = r["key"]
+    blank = "|".join(plan_key.split("|")[:16] + ["", "", "", ""])
+    assert T.keys_match(plan_key, blank) and not T.keys_match(plan_key, plan_key.replace("|Attack|", "|Safe|"))
+    nb = [w for _, w in T.neighbours(plan_key)]
+    assert "Strategy Attack to Safe" in nb and "Pace mode Push to Conserve" in nb and "Defend On to Off" in nb and any(x.startswith("Tire Compound") for x in nb)

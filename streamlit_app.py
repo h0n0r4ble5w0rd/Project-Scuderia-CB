@@ -3035,7 +3035,7 @@ def testloop_import(label_part=""):
     tabs = {w.title.lower(): w for w in sh.worksheets() if TL.is_map_tab(w.title)}
     have, count = set(), {}
     for t, w in list(tabs.items()):
-        v = _with_retry(lambda w=w: w.get_values("A1:AI300"))
+        v = _with_retry(lambda w=w: w.get_values("A1:AO300"))
         have |= {str(r[34]).strip() for r in v[1:] if len(r) > 34 and str(r[34]).strip()}
         count[t] = len([r for r in v[1:] if r and str(r[0]).strip()])
     first = TL.PLAN_HEADER_ROW + 1
@@ -3071,7 +3071,7 @@ def testloop_import(label_part=""):
             if made:
                 new_tabs.append(title)
                 count[title.lower()] = 0
-                writes[title] = [{"range": "AI1", "values": [["Race ID"]]}]
+                writes[title] = [{"range": "AI1:AO1", "values": [TL.TAIL_HEADER]}]
             i = TL.match_plan(plan, r["key"], r["weather"], title)
             rnd, pid = (plan[i][0], plan[i][1]) if i is not None else ("", "")
             if i is not None:
@@ -3079,7 +3079,7 @@ def testloop_import(label_part=""):
                 plan_writes.append({"range": f"F{first + i}", "values": [[plan[i][5]]]})
             count[title.lower()] += 1
             n = count[title.lower()]
-            writes.setdefault(title, []).extend([{"range": f"A{n + 1}:AF{n + 1}", "values": [TL.sheet_cells(r, n, rnd, pid)]}, {"range": f"AI{n + 1}", "values": [[rid]]}])
+            writes.setdefault(title, []).extend([{"range": f"A{n + 1}:AF{n + 1}", "values": [TL.sheet_cells(r, n, rnd, pid)]}, {"range": f"AI{n + 1}:AO{n + 1}", "values": [TL.tail_cells(r)]}])
             added += 1
         writes.setdefault("__uploads__", []).append({"range": f"H{e['first']}", "values": [[intel["map"]]]})
         have.add(rid)
@@ -3105,7 +3105,7 @@ def testloop_plan(maps=None, force=False, budget=10):
     for ws in sh.worksheets():
         if not TL.is_map_tab(ws.title) or (maps and ws.title not in maps):
             continue
-        runs = TL.runs_from_sheet(_with_retry(lambda ws=ws: ws.get_values("A1:AI300")))
+        runs = TL.runs_from_sheet(_with_retry(lambda ws=ws: ws.get_values("A1:AO300")))
         if not runs and not force:
             continue
         rows = TL.plan_round(runs, raw, budget=budget, force=force, map_name=ws.title)

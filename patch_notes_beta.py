@@ -1,9 +1,14 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.39"
+BETA_VERSION = "1.0-alpha.40"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.40", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Tactics and nitro in the test loop",
+         added=[
+             "**New run columns:** Car type, Strategy (Safe / Balanced / Attack), Pace mode (Conserve / Balanced / Push), Defend (On / Off), Nitro uses and Nitro where (lap and how far round the lap each use started). The import fills them from the recording; anything it cannot find stays blank to be typed in.",
+             "**Tactics are part of the setup key,** so each combination is compared on its own. The planner now also tests one tactic change at a time from the leader (strategy, pace mode, defend), and a run whose tactics could not be read still answers the plan row it matches on everything else.",
+         ]),
     dict(v="1.0-alpha.39", tag="ALPHA", date="Dec 7", series="1.0 Alpha", title="Map intel and a tab for every map",
          added=[
              "**Map intel from the uploads:** importing a race records what it says about its map (name, id, length, laps, every field the game sent about the track, weather seen, the fastest lap by any car and who set it) on a new Map intel tab, one row per map. The upload row gets the map name in column H so it is only handled once.",
