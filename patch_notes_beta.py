@@ -12,6 +12,7 @@ BETA_PATCHES = [
                 "**Standings and Teams:** new tables with medal chips, team colours, small bars where lower is better, your drivers marked and sticky headings."],
          fixed=["**Macro:** after a race the runner went back to the Ranked menu and lost its room. It now presses the results screen's Back to lobby button, sets up the next test in the same lobby and starts it, and only makes a new room when it has to. Checked by running it live in the game.",
                 "The runner counted the next race in a room as finished at once, because the last race's recording was still held.",
+                "Setting up the next test in a reused lobby could run out of points and stop the run when points had to move between stats.",
                 "Scanning every driver at once is now done in batches.",
                 "**Backend fixes:** sync and sheet handling brought up to date."],
          improved=["Recorder 3.6. The advice code now has one purpose per function and tests that check the order of the list."]),
