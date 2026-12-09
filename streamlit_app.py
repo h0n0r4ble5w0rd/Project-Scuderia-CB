@@ -1556,7 +1556,7 @@ def patch_notes_page():
 
 
 def _render_patches(patches, current, series_of):
-    from patch_notes import SECTIONS
+    from patch_notes import SECTIONS, section_items
     st.subheader("Patch notes")
     st.caption(f"You are on {current}. Newest first.")
     groups = {}
@@ -1570,7 +1570,7 @@ def _render_patches(patches, current, series_of):
                         + f'<span class="pn-date">{pt["date"]}</span></div>', unsafe_allow_html=True)
             st.markdown(f'**{pt["title"]}**')
             for key, label in SECTIONS:
-                items = pt.get(key) or []
+                items = section_items(pt, key)
                 if items:
                     st.markdown(f"_{label}_\n" + "\n".join(f"- {i}" for i in items))
 

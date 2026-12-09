@@ -14,7 +14,7 @@ PATCHES = [
     # ------------------------------------------------------------ 2.x
     dict(v="2.0.1", tag="HOTFIX", date="Dec 5", title="Snow joins the league",
          new=[
-             "**The Snow Show:** all 8 players are in Daily, Vej, Ladder and Standings, with short names like the other teams.",
+             "**The Snow Show:** the fifth team is added across Daily, Vej, Ladder and Standings (backend data updates).",
              "**Snow team page:** its own login, a sky blue header on black, and pairs like every other team.",
              "**Team ranking:** Standings now ranks the teams by median composite, best first.",
              "**Patch notes tab:** every patch since the first build, in one place.",
@@ -93,7 +93,7 @@ PATCHES = [
          ],
          better=[
              "**Stash is just card counts.** Loadout and Stash menus are simpler.",
-             "**Sheets tidied:** fewer tabs, same data.",
+             "**Backend tidy-up:** fewer tabs in the sheets.",
          ]),
     dict(v="1.4", tag="UPDATE", date="Dec 4", title="Edit loadouts, combos tab",
          new=[
@@ -168,6 +168,12 @@ PATCHES = [
 ]
 
 SECTIONS = (("new", "New"), ("better", "Better"), ("fixed", "Fixed"))
+ALIASES = {"new": ("new", "added"), "better": ("better", "improved", "changed"), "fixed": ("fixed",)}   # newer notes use added / improved / changed
+
+
+def section_items(patch, key):
+    """The lines of one section (New / Better / Fixed) of a patch, whichever of the names its notes use."""
+    return [i for k in ALIASES.get(key, (key,)) for i in (patch.get(k) or [])]
 
 
 def series_of(version):

@@ -638,3 +638,21 @@ def test_with_redirects():
     rows = [dict(team="Snow", driver="N", old="a", new="", status="Unresolved", why=""), dict(team="Snow", driver="M", old="b", new="", status="Unresolved", why="")]
     out = S.with_redirects(rows, redirect=lambda h: "z" if h == "a" else "")
     assert out[0]["status"] == "Rename" and out[0]["new"] == "z" and out[1]["status"] == "Unresolved"
+
+
+def test_every_patch_note_shows_its_lines():
+    import patch_notes as L, patch_notes_beta as B
+    for pt in B.BETA_PATCHES + L.PATCHES:
+        shown = sum(len(L.section_items(pt, k)) for k, _ in L.SECTIONS)
+        listed = sum(len(v) for k, v in pt.items() if isinstance(v, list))
+        assert shown == listed and shown > 0, pt["v"]   # a list under an unknown name would never reach the page
+
+
+def test_pb_advice_survives_odd_values():
+    import pll_spend as SP
+    for v in [None, "", "abc", " ", "1,250", "52", 52.9, -3, [1], {"a": 1}, 10 ** 30, float("inf"), float("nan")]:
+        a = SP.pb_advice(v, "A")
+        assert isinstance(a["chests"], int) and a["left"] >= 0
+    assert SP.pb_advice("1,250")["chests"] == 12 and SP.pb_advice("52.9")["need"] == 48
+    rows = SP.pb_rows({"x#2": "120", "x": None, "x#bad": "abc"})
+    assert [r["Account"] for r in rows] == ["1", "1", "2"] and rows[-1]["Legendary chests"] == 1
