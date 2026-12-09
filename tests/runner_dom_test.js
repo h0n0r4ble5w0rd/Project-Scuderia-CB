@@ -62,11 +62,17 @@ const dialog = `<button id=trig>Create room</button><div id=dlg><button id=open>
   assert.deepStrictEqual(tm.e, []);
   const bk = await p.evaluate(() => {
     const now = Date.now(), r = { back: true, room: "ABC123", roomLaps: 6, t: now };
-    return { room: RUN.roomOf("?room=Q9N2HG&x=1"), none: RUN.roomOf("?foo=1"), off: RUN.backStep({ back: false }, "lobby", "?room=ABC123", "", now),
-      reuse: RUN.backStep(r, "lobby", "?room=ABC123", "", now), other: RUN.backStep(r, "lobby", "?room=ZZZ999", "", now), wait: RUN.backStep(r, "live", "?room=ABC123", "", now),
-      gone: RUN.backStep(r, "live", "", "That room no longer exists, check the code", now), late: RUN.backStep({ ...r, t: now - 30000 }, "other", "", "", now),
+    const rm = "?room=ABC123", rs = (o) => ({ ...r, ...o });
+    return { room: RUN.roomOf("?room=Q9N2HG&x=1"), none: RUN.roomOf("?foo=1"), off: RUN.backStep({ back: false }, "lobby", rm, "", now),
+      reuse: RUN.backStep(r, "lobby", rm, "", now), otherRoom: RUN.backStep(r, "lobby", "?room=ZZZ999", "", now),
+      early: RUN.backStep(r, "other", rm, "", now), click: RUN.backStep(rs({ t: now - 3000 }), "other", rm, "", now),
+      justClicked: RUN.backStep(rs({ t: now - 10000, tc: now - 1000 }), "other", rm, "", now), clickAgain: RUN.backStep(rs({ t: now - 10000, tc: now - 4000 }), "other", rm, "", now),
+      rankedScreen: RUN.backStep(r, "live", "", "", now), goneText: RUN.backStep(r, "other", rm, "That room no longer exists, check the code", now),
+      finishedText: RUN.backStep(r, "other", "", "The race just finished", now), late: RUN.backStep(rs({ t: now - 61000 }), "other", rm, "", now),
+      pt: RUN.lobbyPoint(1071, 1904), ptSmall: RUN.lobbyPoint(500, 900),
       same: RUN.sameRoom(r, 6), diff: RUN.sameRoom(r, 8), unknown: RUN.sameRoom({ room: "A1B2C3" }, 6) };
   });
-  assert.deepStrictEqual(bk, { room: "Q9N2HG", none: "", off: "none", reuse: "reuse", other: "wait", wait: "wait", gone: "gone", late: "gone", same: true, diff: false, unknown: false });
+  assert.deepStrictEqual(bk, { room: "Q9N2HG", none: "", off: "none", reuse: "reuse", otherRoom: "wait", early: "wait", click: "click", justClicked: "wait", clickAgain: "click", rankedScreen: "gone", goneText: "gone", finishedText: "gone", late: "gone",
+    pt: { x: 308.5, y: 1796.5 }, ptSmall: { x: 139, y: 792.5 }, same: true, diff: false, unknown: false });
   console.log("runner DOM test ok"); await b.close();
 })().catch(e => { console.error(e); process.exit(1); });

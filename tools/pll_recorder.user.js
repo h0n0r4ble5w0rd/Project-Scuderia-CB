@@ -184,16 +184,30 @@ var RUN = (function () {
   }
   // ---- after a race: the game's results screen is drawn on a canvas whose only button ("< Back") closes the room and lands on the Ranked menu; opening the room's own link instead returns to the same lobby
   function roomOf(search) { var m = /[?&]room=([A-Za-z0-9]{4,12})/.exec(String(search || "")); return m ? m[1] : ""; }
-  // r = {back, room, t}. -> "none" (not returning to a room) | "reuse" (the room's lobby is open: carry on in it) | "wait" | "gone" (the room closed or did not open in time: carry on from the Ranked screen)
+  // r = {back, room, t, tc}. -> "none" (not returning to a room) | "reuse" (the room's lobby is open: carry on in it) | "click" (the results screen is up: press its Back to lobby button) | "wait" | "gone" (the room closed or did not come back in time: carry on from the Ranked screen)
+  // A room that has finished its race is dropped by the game when the page is opened again by its link, so the way back is the results screen's own button, pressed without leaving the page.
   function backStep(r, st, search, text, now) {
     if (!r || !r.back) return "none";
     if (st === "lobby" && r.room && roomOf(search) === r.room) return "reuse";
-    if (/room no longer exists/i.test(String(text || "")) || now - (r.t || 0) > 25000) return "gone";
+    if (/room no longer exists|race just finished/i.test(String(text || "")) || now - (r.t || 0) > 60000 || st === "live" || st === "dialog") return "gone";
+    if (st === "other" && now - (r.t || 0) >= 2500 && now - (r.tc || 0) >= 3000) return "click";
     return "wait";
+  }
+  // The results screen is drawn on the game's canvas. Back to lobby is the green button left of Leave in the bottom control strip: the pair is centred, each min(430, (W-104)/2) wide and 88 high, the strip is 215 high for a driver. Canvas pixels.
+  function lobbyPoint(w, h) { var a = Math.min(430, (w - 104) / 2); return { x: w / 2 - a / 2 - 12, y: h - 107.5 }; }
+  function clickToLobby(doc) {   // press and release on the canvas at that point; resolves false when there is no canvas to press
+    doc = doc || document;
+    var c = doc.querySelector("canvas"); if (!c || !c.width || !c.height) return Promise.resolve(false);
+    var r = c.getBoundingClientRect(); if (!r.width || !r.height) return Promise.resolve(false);
+    var p = lobbyPoint(c.width, c.height), x = r.left + p.x * r.width / c.width, y = r.top + p.y * r.height / c.height;
+    var win = doc.defaultView || window, PE = win.PointerEvent || win.MouseEvent;
+    function ev(t, down) { return new PE(t, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, buttons: down ? 1 : 0 }); }
+    c.dispatchEvent(ev("pointermove", false)); c.dispatchEvent(ev("pointerdown", true));
+    return new Promise(function (res) { setTimeout(function () { c.dispatchEvent(ev("pointerup", false)); res(true); }, 120); });
   }
   function sameRoom(r, laps) { return !!(r && r.room && r.roomLaps && laps && Number(laps) === Number(r.roomLaps)); }   // the lap count is fixed when a room is created
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+  return { parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, lobbyPoint: lobbyPoint, clickToLobby: clickToLobby, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==
 
@@ -816,12 +830,11 @@ var RK = (function () {
       if (r.stage === "racing") {
         if (done && rec && lastSentId === raceId(rec) && /Run upload: \d+ run/.test(appStatus)) {
           r.count = (r.count || 0) + 1; r.stage = "idle"; r.item = null; r.t = Date.now();
-          // The results screen's own "< Back" closes the room and lands on the Ranked menu, so go back to the room by its link instead: that is the lobby the race started from
-          r.back = !!r.room; r.closing = r.count >= RUNNER_MAX_RACES; rput(r);
+          // The results screen's "< Back" and Leave close the room, and opening the room's link after its race is over is refused. Its green "Back to lobby" button is the way back to the lobby the race started from (the loadout is kept), pressed from here without leaving the page
+          r.back = !!r.room; r.tc = 0; r.closing = r.count >= RUNNER_MAX_RACES; rput(r);
           if (!r.room && r.closing) { rstop(r.count + " races done"); return; }
           runnerStatus = "race " + r.count + " saved; " + (r.room ? "back to the lobby" : "next one") + " in a few seconds";
-          var room = r.room;
-          setTimeout(function () { location.href = room ? "/live?room=" + encodeURIComponent(room) : "/live"; }, 5000);
+          if (!r.room) setTimeout(function () { location.href = "/live"; }, 5000);
         } else if (done && /no lap times|could not read/.test(appStatus)) rstop("the race could not be turned into a run: " + appStatus);
         else if (/rejected/.test(appStatus)) rstop("the sheet script rejected the race: " + appStatus);
         else if ((!rec || !rec.n) && Date.now() - r.t > 90000) rstop("the race started but this script heard nothing from it (the page opened its race connection before the script ran). Reload the game page so the script loads first; in Tampermonkey set Settings > Config mode > Advanced > Inject mode to Instant");
@@ -832,6 +845,7 @@ var RK = (function () {
       if (r.stage === "idle") {
         var bs = RUN.backStep(r, st, location.search, document.body ? document.body.innerText : "", Date.now());
         if (bs === "wait") { runnerStatus = "going back to the lobby"; return; }
+        if (bs === "click") { r.tc = Date.now(); rput(r); runnerStatus = "pressing Back to lobby"; await RUN.clickToLobby(document); return; }
         if (bs === "gone") {   // the room closed (or never reopened): finish, or carry on from the Ranked screen with a new room
           if (r.closing) { rstop(r.count + " races done"); return; }
           r.back = false; r.room = ""; r.t = Date.now(); rput(r);
