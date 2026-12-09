@@ -28,11 +28,6 @@ def read(values):
     return base
 
 
-def _med(v):
-    v = [x for x in v if x is not None]
-    return ST.median(v) if v else None
-
-
 def _rank(v):
     order = sorted(range(len(v)), key=lambda i: v[i])
     out, i = [0.0] * len(v), 0

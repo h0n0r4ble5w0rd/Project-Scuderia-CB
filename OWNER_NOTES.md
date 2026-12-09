@@ -1,6 +1,8 @@
 # PLL Assistant: Version 1 (owner notes, not for drivers)
 
 Release log for the password-locked Streamlit site on top of the PLLTrack and PLLStats Google Sheets.
+> Older than the current layout: the pages and tabs below were reorganised later (see README.md for the current map, AUDIT_NOTES.md for the cleanup list).
+
 Status: **paused**. The AI features are built but hidden (see "Paused" at the end).
 
 ## Access and security

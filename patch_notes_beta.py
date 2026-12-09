@@ -1,9 +1,19 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.66"
+BETA_VERSION = "1.0-alpha.67"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.67", tag="ALPHA", date="Dec 9", series="1.0 Alpha", title="Charts you can read, and a full cleanup",
+         added=["**Charts:** every chart now has axis titles, a legend, a tooltip that lists every series at the point you hover, and colours that stay with a driver when you change the selection.",
+                "**Trends:** the league-by-day chart shows each day's range as a band, puts 1 at the top and marks days with few entries. Compare drivers adds the league median as a reference line and takes up to eight drivers.",
+                "**Standings (admin):** the composite chart is coloured by team, prints each value, stars your drivers, and its tooltip lists the parts of the composite.",
+                "**Telemetry:** new Lap time and Running order charts (pick the racers, optionally leave out the standing start), a Lap gains chart showing the running gap and each lap's gain, and a Speed chart on a real time axis."],
+         fixed=["The Car Planner read the saved plans from Google on every click, which could run into Google's request limit when several people planned at once. It is now read at most every two minutes and refreshed when you save.",
+                "Two search boxes on the Ranked page shared one internal name.",
+                "**Backend fixes:** sheet guides and notes brought up to date."],
+         improved=["Code and menu items nothing used were removed, including an old Ranked notes editor, two duplicate settings prompts in the recorder (Settings in its panel does both) and an unused link to a local helper. Recorder 3.5.",
+                   "README, the dependency list and the project name were brought up to date. AUDIT_NOTES.md lists every finding and what was done about it."]),
     dict(v="1.0-alpha.66", tag="ALPHA", date="Dec 9", series="1.0 Alpha", title="Recorder 3.4: a race on a new map now updates the sheet by itself",
          fixed=["A race run by hand on a map the sheet had not seen yet was uploaded but never reached the map's tabs: only the test runner wrote straight into the sheet, and everything else waited for the app's Sync button. The recorder now also writes the race's runs into the sheet whenever the sheet script says it belongs to a test workbook, whatever map the race was on, and the script makes the new map's two tabs, its Map intel row and its first plan rows.",
                 "A map tab could be made without its Findings tab if the second copy failed, and was then never repaired. The Findings tab is now made on the map's next run, and a failed copy leaves no stray tab behind.",

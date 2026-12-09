@@ -4,7 +4,6 @@ slower tyre, fuel, damage and nitro readings, race events, and a result list at 
 lap gains, positions, speeds, events and builds. It reads the recording tolerantly: anything missing is simply left out."""
 import gzip
 import json
-import math
 
 import pll_build as PB
 

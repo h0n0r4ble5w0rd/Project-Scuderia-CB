@@ -92,3 +92,8 @@ Recorder 2.6: set `DIRECT_RUNS = true`, `RUNNER_MAP` (the map tab name), `RUNNER
 - Tests: `tests/recorder_deliver_test.js` (test workbook, league workbook, older script, refused runs, runner mode), `tests/gs_mock_test.js` (new map end to end, repeat, failed Findings copy, no stray copy, rig flag), `tests/test_core.py::test_new_map_race_end_to_end_through_the_core`.
 - Redeploy: paste `tools/pll_upload.gs` into the PLLRanked Apps Script and Deploy > Manage deployments > edit > New version; install `PLL Recorder 3.4.user.js`.
 
+
+## Charts and cleanup (alpha.67)
+- Every chart is now drawn by `pll_charts.py`: axis titles, legend, hover tooltip for every series, colours that stay with a driver. Trends, the Standings composite bars (admin) and Telemetry use it; Telemetry gains Lap time and Running order charts.
+- The Car Planner reads saved plans at most every two minutes instead of on every click.
+- Dead code, unused recorder menu items and the old Ranked notes editor are gone (recorder 3.5). Full list: `AUDIT_NOTES.md`.

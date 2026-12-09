@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      3.4
+// @version      3.5
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -299,7 +299,6 @@ var RK = (function () {
     });
     return rows.sort(function (a, b) { var an = a.Pos === null, bn = b.Pos === null; return an !== bn ? (an ? 1 : -1) : (a.Pos || 0) - (b.Pos || 0); });
   }
-  function num(x) { return x; }
   function setupOf(you) {
     you = you || {};
     var car = you.stats || {}, drv = you.driver || {}, crew = you.crew || {}, t = you.tyres, comp;
@@ -549,9 +548,9 @@ var RK = (function () {
   var NativeWS = page.WebSocket;
   if (!NativeWS || page.__pllRec || page.__pllAdvisoryInstalled) return;
   page.__pllAdvisoryInstalled = true;
-  var rec = null, button = null, panel = null, latest = {}, lastMessage = 0, sending = false, done = false, lastSentId = "";
+  var rec = null, button = null, panel = null, latest = {}, lastMessage = 0, done = false, lastSentId = "";
   var warnCache = [], warnAt = 0, retries = 0;
-  var syncStatus = "", appStatus = "App upload: not configured", runStatus = "", rigKnown = null, appSending = false, guide = null, guideStatus = "";
+  var appStatus = "App upload: not configured", runStatus = "", rigKnown = null, appSending = false, guide = null, guideStatus = "";
   var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit"];
   var tyreNames = { 0: "Soft", 1: "Medium", 2: "Hard", 3: "Intermediate", 4: "Wet" };
 
@@ -610,7 +609,6 @@ var RK = (function () {
     if (done || !rec) return;
     done = true;
     showButton("Race finished. " + (appConfigured() ? "Click to send again." : "Click to save the file."), true);
-    queueRace(rec);
     deliver(rec, false);
   }
   // Where a finished race goes. The recording always goes to the uploads tab (the app's Telemetry). When the receiving workbook is a test workbook (it has the hidden Template tabs) the run rows
@@ -940,33 +938,6 @@ var RK = (function () {
   GM_registerMenuCommand("Test runner: dry run (set up the lobby, do not start)", function () { runnerStart(true); });
   GM_registerMenuCommand("Test runner: start", function () { runnerStart(false); });
   GM_registerMenuCommand("Test runner: stop", function () { rstop("stopped by you"); });
-  GM_registerMenuCommand("Configure test runner", function () {   // works for anyone: the settings are stored in Tampermonkey, nothing in the script file changes
-    var ask = function (q, d) { var v = prompt(q, d); return v === null ? null : v.trim(); };
-    var map = ask("Map to test, exactly as its tab is named in PLLRanked (blank turns the test runner off):", RUNNER_MAP); if (map === null) return;
-    if (!map) { GM_setValue("pll_run_direct", false); GM_setValue("pll_run_map", ""); DIRECT_RUNS = false; RUNNER_MAP = ""; alert("Test runner turned off."); return; }
-    var sk = ask("Setup key to calibrate on when the map has no runs yet (optional):", RUNNER_START_KEY); if (sk === null) return;
-    var ch = ask("Chassis when the plan row does not say: formula or v1 capsule:", RUNNER_CHASSIS); if (ch === null) return;
-    var chg = ask("Changes during the race (optional), e.g. 3:pace=push;4:defend=on:", RUNNER_CHANGES); if (chg === null) return;
-    var seats = ask("Player seats in the test room (1 = only this account):", String(RUNNER_SEATS)); if (seats === null) return;
-    var max = ask("Stop by itself after this many races:", String(RUNNER_MAX_RACES)); if (max === null) return;
-    GM_setValue("pll_run_map", map); GM_setValue("pll_run_startkey", sk); GM_setValue("pll_run_chassis", ch || "formula"); GM_setValue("pll_run_changes", chg);
-    GM_setValue("pll_run_seats", Number(seats) || 1); GM_setValue("pll_run_max", Number(max) || 6); GM_setValue("pll_run_direct", true);
-    DIRECT_RUNS = true; RUNNER_MAP = map; RUNNER_START_KEY = sk; RUNNER_CHASSIS = ch || "formula"; RUNNER_CHANGES = chg; RUNNER_SEATS = Number(seats) || 1; RUNNER_MAX_RACES = Number(max) || 6;
-    alert("Saved. Test runner is ready for " + map + (appConfigured() ? "." : ", but the upload URL and key are not set yet (menu: Configure PLL app upload)."));
-  });
-
-  GM_registerMenuCommand("Configure PLL app upload", function () {
-    var url = prompt("Paste your Google Apps Script web app URL:", GM_getValue("pll_app_url", ""));
-    if (url === null) return;
-    url = url.trim();
-    if (!URL_OK.test(url)) { alert("Use the HTTPS Apps Script deployment URL ending in /exec."); return; }
-    var key = prompt("Enter your Apps Script upload key:", "");
-    if (key === null || !key.trim()) return;
-    var label = prompt("Optional recorder name (for example your driver name):", GM_getValue("pll_app_label", ""));
-    if (label === null) return;
-    GM_setValue("pll_app_url", url); GM_setValue("pll_app_key", key.trim()); GM_setValue("pll_app_label", label.trim());
-    resetAppStatus();
-  });
   GM_registerMenuCommand("Send current race to PLL app", function () {
     if (rec) deliver(rec, true); else alert("No race is currently recorded.");
   });
@@ -974,41 +945,6 @@ var RK = (function () {
   GM_registerMenuCommand("Disable PLL app upload", function () {
     GM_setValue("pll_app_url", ""); GM_setValue("pll_app_key", ""); GM_setValue("pll_app_label", "");
     resetAppStatus();
-  });
-  // Optional local spreadsheet helper. Races are only queued once a connection code has been set, so nothing piles up when there is no helper.
-  function queueRace(race) {
-    if (!GM_getValue("pll_sync_token", "")) return;
-    var queue = GM_getValue("pll_pending_races", []);
-    var id = race.recordedAt + "|" + (race.hello.room || "") + "|" + race.hello.myIdx;
-    if (!queue.some(function (item) { return item.id === id; })) queue.push({ id: id, race: race });
-    try { GM_setValue("pll_pending_races", queue.slice(-3)); syncStatus = "Race queued for local helper"; }
-    catch (_) { syncStatus = "Could not queue race for local helper"; return; }
-    flushQueue();
-  }
-  function flushQueue() {
-    var token = GM_getValue("pll_sync_token", ""), queue = GM_getValue("pll_pending_races", []);
-    if (sending || !queue.length || !token) return;
-    sending = true;
-    GM_xmlhttpRequest({ method: "POST", url: "http://127.0.0.1:38764/race", timeout: 120000,
-      headers: { "Content-Type": "application/json", "X-PLL-Token": token }, data: JSON.stringify(queue[0].race),
-      onload: function (response) {
-        sending = false;
-        if (response.status === 200) {
-          var current = GM_getValue("pll_pending_races", []);
-          GM_setValue("pll_pending_races", current.filter(function (item) { return item.id !== queue[0].id; }));
-          syncStatus = "Race added by local helper";
-          flushQueue();
-        } else syncStatus = "Local helper failed; race queued (" + response.status + ")";
-      },
-      onerror: function () { sending = false; syncStatus = "Local helper offline; race queued for retry"; },
-      ontimeout: function () { sending = false; syncStatus = "Local helper timed out; race queued for retry"; }
-    });
-  }
-  GM_registerMenuCommand("Set local helper connection code (optional)", function () {
-    var code = prompt("Paste the connection code shown by the local spreadsheet helper (leave empty to turn it off):", "");
-    if (code === null) return;
-    GM_setValue("pll_sync_token", code.trim());
-    if (!code.trim()) { GM_setValue("pll_pending_races", []); syncStatus = ""; } else { syncStatus = "Connection code saved"; flushQueue(); }
   });
   function save() {
     if (!rec) return;
@@ -1161,7 +1097,6 @@ var RK = (function () {
     row("App",appStatus);
     if(runStatus) row("Runs",runStatus);
     if(runnerAvailable()) row("Runner",runnerStatus);
-    if(syncStatus) row("Local",syncStatus);
     element(panel,"div","Advisory only. You control the car.","color:#a4a7b0;margin-top:10px");
   }
   var gameWs = null;
@@ -1194,9 +1129,7 @@ var RK = (function () {
   ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach(function (key) { PLLWS[key] = NativeWS[key]; });
   page.WebSocket = PLLWS;
   setInterval(updatePanel, 750);
-  setInterval(flushQueue, 15000);
   // A stalled stream remains paused. Use the menu to save a partial recording.
-  flushQueue();
 })(
   // The script keeps working when a userscript manager (or a reformatted copy) does not provide a GM_ function: settings fall back to the page's own storage, the menu to nothing, requests to fetch.
   typeof GM_getValue === "function" ? GM_getValue : function (k, d) { try { var v = localStorage.getItem("pll_gm_" + k); return v === null ? d : JSON.parse(v); } catch (_) { return d; } },

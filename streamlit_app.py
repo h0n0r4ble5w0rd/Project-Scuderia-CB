@@ -66,6 +66,7 @@ import pll_garage as PLG
 import pll_sync as PSY
 import pll_driver_page as DP
 import pll_advice as AD
+import pll_charts as CH
 if not (hasattr(L, "parse_effect_map") and hasattr(L, "want_level")):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
@@ -103,15 +104,6 @@ def lbl(emoji, text):
     return text if menu_on() else f"{emoji} {text}"
 
 
-def hico(name, text, level=3):
-    """A heading with a team-coloured icon in the beta; the old emoji heading elsewhere."""
-    if beta_on():
-        acc = THEMES.get(tk(st.session_state.get("role")), THEMES["admin"])["accent"] if "THEMES" in globals() else "currentColor"
-        st.markdown(f'<h{level} style="margin:.6rem 0 .2rem">{ART.inline_icon(name, 20 if level < 4 else 17, acc)}{html_mod.escape(text)}</h{level}>', unsafe_allow_html=True)
-    else:
-        st.markdown("#" * level + f" {EMOJI_FOR.get(name, '')} {text}")
-
-
 EMOJI_FOR = {"Tires": "🛞", "Systems": "⚙️", "Nitro": "⚡", "Notes": "📝", "Push": "⏩", "Attack": "🎯", "Fuel": "⛽", "Pit": "🔧"}
 
 
@@ -140,6 +132,26 @@ NUM_CFG = {
 }
 NUM_FMT = {"Composite": "{:.2f}", "Avg composite": "{:.2f}", "Daily AVG": "{:.1f}", "Ballast": "{:.2f}", "Daily Skill": "{:.1f}", "Ladder Skill": "{:.2f}", "Vej": "{:.1f}",
            "Spread": "{:.2f}", "Median composite": "{:.2f}", "Median Daily average": "{:.1f}", "Best Daily average": "{:.1f}", "Tier gap": "{:.0f}"}
+
+
+def _tel_default(lap_df, names, me, extra=3):
+    """The racers a telemetry chart starts with: you, plus the fastest few by best lap (so the chart opens on a useful comparison, not twenty lines)."""
+    mine = names[me] if names and 0 <= me < len(names) else None
+    best = sorted((n for n in names if n != mine and n in lap_df.columns and not lap_df[n].dropna().empty), key=lambda n: lap_df[n].min())[:extra]
+    return ([mine] if mine else []) + best
+
+
+def show_chart(built):
+    """Draw a chart from pll_charts (a (html, height) pair). The chart builds itself in the browser at its real width."""
+    import streamlit.components.v1 as components
+    html, height = built
+    components.html(html, height=height)
+
+
+def _slots(key, picks):
+    """Each picked name keeps its colour while the selection changes (a new pick takes the lowest free colour)."""
+    st.session_state[key] = CH.assign_slots(st.session_state.get(key), list(picks))
+    return st.session_state[key]
 
 
 def show_table(df, **kw):
@@ -1348,12 +1360,18 @@ def write_driver(name, stats, level):
     load.clear()
 
 
-def plans_for(name):
-    """Saved plans for a driver as (sheet row number, dict) pairs, newest last."""
+@st.cache_data(ttl=120, show_spinner=False)
+def _plans_grid():
+    """The Car Plans tab, read at most every two minutes (the planner reruns on every click, so reading it each time used up the quota)."""
     try:
-        grid = book("PLLSTATS_ID").worksheet("Car Plans").get_values("A1:K1000")
+        return book("PLLSTATS_ID").worksheet("Car Plans").get_values("A1:K1000")
     except Exception:
         return []
+
+
+def plans_for(name):
+    """Saved plans for a driver as (sheet row number, dict) pairs, newest last."""
+    grid = _plans_grid()
     out = []
     for i, r in enumerate(grid[1:], start=2):
         r = list(r) + [""] * (11 - len(r))
@@ -1368,12 +1386,16 @@ def save_plan(name, team, pname, total, pts, levels_txt, active, notes, status):
     ws = book("PLLSTATS_ID").worksheet("Car Plans")
     today = str(dt.date.today())
     row = [today, team, name, pname, total, pts, levels_txt, active, notes, status, today]
+    _plans_grid.clear()  # decide from the sheet as it is now, not from the cached copy
     match = [r for r, pl in plans_for(name) if pl["Plan name"] == pname]
-    if match:
-        ws.update(range_name=f"A{match[-1]}:K{match[-1]}", values=[row], value_input_option="USER_ENTERED")
-        return "updated"
-    ws.append_row(row, value_input_option="USER_ENTERED")
-    return "added"
+    try:
+        if match:
+            ws.update(range_name=f"A{match[-1]}:K{match[-1]}", values=[row], value_input_option="USER_ENTERED")
+            return "updated"
+        ws.append_row(row, value_input_option="USER_ENTERED")
+        return "added"
+    finally:
+        _plans_grid.clear()
 
 
 def combo_board(d, levels, compare=None, title=None):
@@ -3429,6 +3451,15 @@ def tab_telemetry(d):
             st.dataframe(lt, hide_index=True, width="stretch")
             st.caption(f"Lap 1 includes the standing start. Track length {L['length']:g}, {L['rate']:g} readings a second. Best laps: " +
                        ", ".join(f"{n} {min(x for x in lt[n].dropna()):.3f}s" for n in names if not lt[n].dropna().empty))
+            pick_l = st.multiselect("Racers on the chart", names, default=_tel_default(lt, names, me), key="tel_lap_pick", max_selections=CH.MAX_SERIES)
+            skip1 = st.checkbox("Leave out lap 1 (the standing start)", value=len(lt) > 3, key="tel_lap_skip1", help="Lap 1 is much slower than the rest, so it squashes the other laps together.")
+            if pick_l:
+                sl = _slots("tel_lap_slots", pick_l)
+                body = lt.iloc[1:] if skip1 and len(lt) > 3 else lt
+                best_note = ", ".join(f"{n} {body[n].min():.3f}s (lap {int(body.loc[body[n].idxmin(), 'Lap'])})" for n in pick_l if not body[n].dropna().empty)
+                show_chart(CH.line_chart([{"name": n, "values": body[n].tolist(), "slot": sl[n]} for n in pick_l], [str(int(x)) for x in body["Lap"]], title="Lap time by lap",
+                                         subtitle="Lower is faster. Hover a lap to compare everyone picked.", x_title="Lap", y_title="Lap time (seconds)", y_fmt={"dec": 1},
+                                         note=("Best lap shown: " + best_note) if best_note else ""))
         else:
             st.info("No lap data could be worked out (the recording has no track length or distance readings). See the Raw tab.")
     with t_gain:
@@ -3439,13 +3470,22 @@ def tab_telemetry(d):
             g = pd.DataFrame(PTL.gains(L, names.index(m), names.index(r)))
             st.dataframe(g, hide_index=True, width="stretch")
             st.caption("Lap gain: seconds faster (+) or slower (-) than the other racer on that lap. Gap after lap: positive means you are ahead.")
-            st.line_chart(g.set_index("Lap")[["Gap after lap"]])
+            show_chart(CH.line_chart([{"name": "Gap after lap", "values": g["Gap after lap"].tolist(), "slot": 0, "area": True}, {"name": "Lap gain", "values": g["Lap gain"].tolist(), "slot": 1}],
+                                     [str(int(x)) for x in g["Lap"]], title=f"{m} against {r}", subtitle="Above the line you are ahead. Lap gain is what that lap won or lost; the gap is the running total.",
+                                     x_title="Lap", y_title="Seconds", zero_line=True, ann_top=f"{m} ahead", ann_bottom=f"{r} ahead", y_fmt={"dec": 2}))
         else:
             st.info("Needs lap data and at least two racers.")
     with t_pos:
         if L:
-            st.dataframe(pd.DataFrame(PTL.positions(L, names)), hide_index=True, width="stretch")
+            pos = pd.DataFrame(PTL.positions(L, names))
+            st.dataframe(pos, hide_index=True, width="stretch")
             st.caption("Running order at the end of each lap.")
+            pick_p = st.multiselect("Racers on the chart", names, default=_tel_default(pd.DataFrame(PTL.lap_table(L, names)), names, me), key="tel_pos_pick", max_selections=CH.MAX_SERIES)
+            if pick_p:
+                sp_ = _slots("tel_pos_slots", pick_p)
+                show_chart(CH.line_chart([{"name": n, "values": pos[n].tolist(), "slot": sp_[n]} for n in pick_p], [str(int(x)) for x in pos["Lap"]], title="Running order",
+                                         subtitle="First place is at the top. Hover a lap to see who was where.", x_title="Lap", y_title="Position", invert_y=True, y_int=True, y_min=1,
+                                         y_max=max(2, len(names)), y_fmt={"dec": 0}))
     with t_spd:
         sp = PTL.speeds(rec, names)
         if sp:
@@ -3453,7 +3493,12 @@ def tab_telemetry(d):
             pick = st.multiselect("Speed trace", names, default=[names[me]] if names else [], key="tel_tr")
             tr = PTL.speed_trace(rec, [names.index(n) for n in pick])
             if tr:
-                st.line_chart(pd.DataFrame(tr).set_index("Time"))
+                tdf = pd.DataFrame(tr)
+                cols = [c for c in tdf.columns if c != "Time"]
+                sl_ = _slots("tel_spd_slots", cols)
+                show_chart(CH.line_chart([{"name": c, "values": tdf[c].tolist(), "slot": sl_[c], "markers": False, "width": 1.6} for c in cols], [f"{t:g}" for t in tdf["Time"]], x_values=tdf["Time"].tolist(),
+                                         title="Speed through the race", subtitle="Hover the chart to read each racer's speed at that moment.", x_title="Time into the recording (seconds)",
+                                         y_title="Speed", y_fmt={"dec": 0}, end_labels=len(cols) <= 4))
             st.caption("Speed is in the game's own unit.")
     with t_build:
         bl = PTL.builds(rec)
@@ -4268,24 +4313,6 @@ def _link_one(d, owner):
                 st.rerun()
 
 
-def last_full_sync_owners(res=None):
-    """The game accounts of the last full sync: the results kept in this session when there are some, otherwise every connected account whose
-    last sync falls in the newest batch (within 90 minutes of the most recent one) on the PLL Links tab."""
-    if res:
-        return [r["Game account"] for r in res if r.get("Game account")]
-    rows = [r + [""] * (5 - len(r)) for i, r in enumerate(_link_rows() or []) if i and r and r[0] and len(r) > 4 and r[4] == "connected"]
-    stamps = []
-    for r in rows:
-        try:
-            stamps.append((dt.datetime.strptime(r[3], "%Y-%m-%d %H:%M"), r[0]))
-        except Exception:
-            pass
-    if not stamps:
-        return []
-    newest = max(t for t, _ in stamps)
-    return [o for t, o in sorted(stamps) if (newest - t).total_seconds() <= 90 * 60]
-
-
 def link_used(owner):
     """The slot ids this profile already has saved: its own name, then name#2, name#3 ..."""
     ws = link_ws()
@@ -4639,9 +4666,13 @@ def _trend_block(series, what, key):
     c2.metric("Days of data", len(days))
     c3.metric("Drivers", len(sm))
     st.markdown("**League by day**")
-    st.line_chart(days.set_index("Day")[["Median", "Best", "Worst"]] if what == "Vej" else days.set_index("Day")[["Median"]])
-    if (days["Entries"] < days["Entries"].max() * 0.6).any():
-        st.caption("A day with few entries (still filling in) is not comparable with full days.")
+    thin = days["Entries"] < days["Entries"].max() * 0.6
+    show_chart(CH.line_chart([{"name": f"Median {what} placement", "values": days["Median"].tolist(), "slot": 0}], days["Day"].tolist(),
+                             title=f"{what} placement by day", subtitle="Lower is better, so 1 is at the top." + (" The band runs from each day's best to its worst result." if what == "Vej" else ""),
+                             x_title="Day", y_title="Placement (1 = best)", invert_y=True, y_int=True, y_min=1, y_fmt={"dec": 0},
+                             band={"name": "Best to worst", "lo": days["Best"].tolist(), "hi": days["Worst"].tolist()} if what == "Vej" else None,
+                             hollow=[i for i, t in enumerate(thin.tolist()) if t], extra=[f"{int(n)} entries" for n in days["Entries"]],
+                             note="Hollow points are days with few entries (still filling in), so they are not comparable with full days." if thin.any() else ""))
     st.markdown("**Team medians**")
     tm = sm.groupby("Team")["Median"].median().sort_values().round(1).rename("Median of driver medians").reset_index()
     st.dataframe(tm, hide_index=True, width="stretch")
@@ -4658,10 +4689,16 @@ def _trend_block(series, what, key):
         st.caption("Usual = the median of that driver's other results. Needs 3+ results per driver; with only 3, treat it as a hint.")
     st.markdown("**Compare drivers**")
     names = [s["driver"] for s in series]
-    pick = st.multiselect("Drivers", names, default=[n for n in ["H0n0r", "Precise", "Riley"] if n in names][:3], key=f"tr_pick_{key}")
+    pick = st.multiselect("Drivers", names, default=[n for n in ["H0n0r", "Precise", "Riley"] if n in names][:3], key=f"tr_pick_{key}", max_selections=CH.MAX_SERIES,
+                          help="Up to eight drivers. Each keeps its colour while you add or remove others.")
     if pick:
         ser = {s["driver"]: {lab: v for lab, v, _ in s["days"]} for s in series if s["driver"] in pick}
-        st.line_chart(pd.DataFrame(ser).reindex([x for x in days["Day"]]))
+        slots = _slots(f"tr_slots_{key}", pick)
+        frame = pd.DataFrame(ser).reindex([x for x in days["Day"]])
+        show_chart(CH.line_chart([{"name": n, "values": frame[n].tolist(), "slot": slots[n]} for n in pick if n in frame.columns], days["Day"].tolist(),
+                                 title=f"{what}: driver by driver", subtitle="Lower is better. The dashed line is the league median for the day; a gap means the driver did not play.",
+                                 x_title="Day", y_title="Placement (1 = best)", invert_y=True, y_int=True, y_min=1, y_fmt={"dec": 0},
+                                 ref={"name": "League median", "values": days["Median"].tolist()}, extra=[f"{int(n)} entries in the league" for n in days["Entries"]]))
 
 
 def _trend_builds(d, vej, lad):
@@ -4702,15 +4739,6 @@ def empty_state(kind, text):
         st.info(text)
         return
     st.markdown(f'<div style="text-align:center;padding:18px 0;opacity:.9">{ART.empty_svg(kind, acc)}<div style="margin-top:6px">{html_mod.escape(text)}</div></div>', unsafe_allow_html=True)
-
-
-@st.cache_data(ttl=300, show_spinner=False)
-def ranked_notes():
-    """Optional 'Ranked Basics' tab (Topic, Text) for team notes under each basic-knowledge block. Missing tab = no notes."""
-    try:
-        return RK.notes_by_topic(book("PLLSTATS_ID").worksheet("Ranked Basics").get_all_values())
-    except Exception:
-        return {}
 
 
 def _ranked_maps(d):
@@ -4767,34 +4795,6 @@ def ranked_publish_best(map_name, values, laps=6):
     return f"Published the best build ({ent['n']} runs) to the Ranked row for {map_name}."
 
 
-def ranked_notes_rows():
-    """The Ranked Basics tab as [Topic, Text] rows (no header), read fresh. [] when the tab does not exist yet."""
-    try:
-        g = book("PLLSTATS_ID").worksheet("Ranked Basics").get_all_values()
-    except Exception:
-        return []
-    return [[(r[0] if r else "").strip(), (r[1] if len(r) > 1 else "").strip()] for r in g[1:] if r and (r[0].strip() or (len(r) > 1 and r[1].strip()))]
-
-
-def ranked_notes_save(rows):
-    """Admin: rewrite the Ranked Basics tab with these [Topic, Text] rows. Creates the tab when missing."""
-    if not is_admin():
-        raise PermissionError("Only admins can change the Ranked Basics tab.")
-    import gspread
-    sh = book("PLLSTATS_ID")
-    try:
-        ws = sh.worksheet("Ranked Basics")
-    except gspread.exceptions.WorksheetNotFound:
-        ws = sh.add_worksheet("Ranked Basics", rows=300, cols=2)
-    clean = [[t.strip(), x.strip()] for t, x in rows if t.strip() and x.strip()]
-    _with_retry(lambda: ws.batch_clear(["A1:B1000"]))
-    if ws.row_count < len(clean) + 5:
-        ws.add_rows(len(clean) + 5 - ws.row_count)
-    _with_retry(lambda: ws.update(range_name="A1", values=[["Topic", "Text"]] + clean, value_input_option="RAW"))
-    ranked_notes.clear()
-    return len(clean)
-
-
 def _strategy_editor(d):
     """Admin: edit one map's tire plans, pits, priority and notes straight into the Ranked tab."""
     rk = d["ranked"]
@@ -4831,27 +4831,6 @@ def _strategy_editor(d):
                 save_error(e)
 
 
-def _notes_editor():
-    """Admin: add, change and remove team notes on the Ranked Basics tab."""
-    with st.expander("✏️ Edit team notes (admin)"):
-        st.caption("Each note is a Topic and some Text. Topics Tire duration, Systems and Nitro usage show under their blocks; push, attack, fuel, pit and nitro replace that system's tip; "
-                   "any other topic shows under More notes. Add rows at the bottom, delete rows with the row menu, then press Save.")
-        cur = ranked_notes_rows()
-        base = pd.DataFrame(cur or [["", ""]], columns=["Topic", "Text"])
-        ed = st.data_editor(base, num_rows="dynamic", hide_index=True, width="stretch", key=f"rk_notes_ed_{len(cur)}",
-                            column_config={"Topic": st.column_config.TextColumn(width="small"), "Text": st.column_config.TextColumn(width="large")})
-        new = [[str(a or ""), str(b or "")] for a, b in zip(ed["Topic"], ed["Text"])]
-        keep = [r for r in new if r[0].strip() and r[1].strip()]
-        st.caption(f"{len(keep)} note(s) will be saved." + (" Rows missing a topic or text are dropped." if len(keep) != len([r for r in new if r[0].strip() or r[1].strip()]) else ""))
-        if st.button("Save team notes", key="rk_notes_save", type="primary"):
-            try:
-                n = ranked_notes_save(keep)
-                st.success(f"{n} note(s) saved to Ranked Basics.")
-                st.rerun()
-            except Exception as e:
-                save_error(e)
-
-
 def _ranked_strategy(d):
     rk = d["ranked"]
     st.caption("Tire and fuel plans tested per map, for each run length. A plan reads as the team logged it.")
@@ -4874,13 +4853,34 @@ def tab_ranked(d, section=None):
     elif section == "Strategy":
         _ranked_strategy(d)
     else:  # the old tab layout
-        q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search")
+        q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search_all")
         rk = d["ranked"]
         if q.strip():
             rk = rk[rk["Map"].astype(str).str.contains(q.strip(), case=False, regex=False)]
         st.dataframe(rk, hide_index=True, width="stretch")
         if rk.empty:
             st.caption("No maps match.")
+
+
+def composite_chart(ovr, n=15):
+    """The best composites as bars: coloured by team (named next to each driver too), your drivers starred, every component in the tooltip."""
+    def f(v, dec):
+        v = pd.to_numeric(v, errors="coerce")
+        return "-" if pd.isna(v) else f"{v:.{dec}f}"
+    top = ovr.dropna(subset=["Composite"]).nsmallest(n, "Composite")
+    rows, teams = [], []
+    for _, r in top.iterrows():
+        name = str(r["Driver"]).replace(" ⭐", "")
+        team = str(r.get("Team", "") or "").strip() or "Independent"
+        if team not in teams:
+            teams.append(team)
+        tip = [("League rank", f(r.get("Rank"), 0)), ("Tier", f(r.get("Tier"), 0)), ("Daily average", f(r.get("Daily AVG"), 1)), ("Ballast", f(r.get("Ballast"), 2)),
+               ("Daily skill", f(r.get("Daily Skill"), 1)), ("Ladder skill", f(r.get("Ladder Skill"), 2)), ("Vej", f(r.get("Vej"), 1))]
+        if str(r.get("Partner", "") or "").strip():
+            tip.append(("Partner", str(r["Partner"])))
+        rows.append({"label": name, "sub": team, "value": r["Composite"], "color": CH.team_color(team), "tip": tip, "mark": "⭐" if str(r["Driver"]).endswith("⭐") else ""})
+    return CH.bar_chart(rows, title=f"Best {len(rows)} composites", subtitle="Lower is better: the shortest bar is the best composite. Hover a bar for its parts.", x_title="Composite",
+                        legend=[(t, CH.team_color(t)) for t in teams], value_fmt={"dec": 2})
 
 
 def tab_standings(d, pairs, admin, role):
@@ -4898,11 +4898,7 @@ def tab_standings(d, pairs, admin, role):
         ovr = mark(ovr)
         st.caption("Lower is better. Pair rank orders the CURRENT pairs by their average composite (a pair waiting on a first result is listed last)." + star)
         show_table(by_rank(ovr))
-        top = ovr.dropna(subset=["Composite"]).nsmallest(15, "Composite")[["Driver", "Composite"]]
-        try:
-            st.bar_chart(top, x="Driver", y="Composite", sort="Composite", color=THEMES["admin"]["accent"])  # best (lowest) first, not alphabetical
-        except TypeError:
-            st.bar_chart(top.set_index("Driver")["Composite"], color=THEMES["admin"]["accent"])
+        show_chart(composite_chart(ovr))
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]
     else:
         # A team sees its own leaderboard first: ranked within the team, with the league rank alongside.

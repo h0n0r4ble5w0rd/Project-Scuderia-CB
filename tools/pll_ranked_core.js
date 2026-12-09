@@ -110,7 +110,6 @@ var RK = (function () {
     });
     return rows.sort(function (a, b) { var an = a.Pos === null, bn = b.Pos === null; return an !== bn ? (an ? 1 : -1) : (a.Pos || 0) - (b.Pos || 0); });
   }
-  function num(x) { return x; }
   function setupOf(you) {
     you = you || {};
     var car = you.stats || {}, drv = you.driver || {}, crew = you.crew || {}, t = you.tyres, comp;

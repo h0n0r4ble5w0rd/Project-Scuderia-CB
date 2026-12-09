@@ -1,7 +1,7 @@
 [project]
-name = "blank-app-template"
+name = "pll-assistant"
 version = "0.1.0"
-description = "A simple Streamlit app template."
+description = "PLL Assistant: Streamlit app for the Pit Lane Legends league (standings, car planner, ranked maps, telemetry)."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [

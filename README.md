@@ -1,19 +1,40 @@
 # PLL Assistant
 
-Password-locked Streamlit app for Pit Lane Legends teams. Reads PLLTrack and PLLStats (Google Sheets).
+Streamlit app for the Pit Lane Legends league (teams Edge, BMW, Carbon, Ferrari, Snow). It reads PLLTrack and PLLStats (Google Sheets) through a service account, with one login per team and an admin login. Team logins see their own team; admin sees everything. Live at https://scuderia-charred-beamers.streamlit.app (reboot it from Manage app after a push).
 
-Tabs: Profile, Knowledge, Ranked, Standings (admin: Teams, Synergy). See RELEASE_NOTES.md.
+## Pages
+- **Home**: Standings (league and team leaderboards, medals, pair table, composite chart) and Teams.
+- **Build**: Car Planner (prices target part levels, shows the combos they unlock, saves plans), Driver Skills, Loadout (log a skill and sponsor with placement), Stash (card counts and loadout recommendations), plus the driver account views.
+- **Knowledge**: Cards, Combos (interactive map of parts to combos), Prices (upgrade price tables).
+- **Ranked**: Maps (cards per map with the best known setup) and Strategy (what has been tested per run length).
+- **Trends**: Vej, Ladder and Builds vs results, with league and per-driver charts.
+- **Patch notes**, **Feedback**.
+- **Admin only**: Announce, Synergy, Telemetry (recorded races: lap times, gaps, positions, speed, builds), Accounts, and the ranked test loop (plan, import, publish).
 
-- **Car Planner** prices a set of target part levels from the Car tab of PLLStats and shows which car combos it unlocks. Plans save to the `Car Plans` tab.
-- **Combos** ranks skill + sponsor pairs by logged placements. Entries save to the `Loadout Log` tab.
-- **Prices** shows the upgrade price tables from the Car tab.
-- Team logins see their own team; admin sees everything.
+## The rest of the system
+| Piece | Where | What it does |
+|---|---|---|
+| Recorder | `tools/pll_recorder.user.js` (Tampermonkey) | Records a race in the browser and uploads it. Also drives the optional test runner. Configure it from **Settings** in its panel. |
+| Receiver | `tools/pll_upload.gs` (Apps Script) | Receives uploads into the **PLL Race Uploads** tab. In a test workbook (one that has the hidden `Template` tabs) it also writes run rows into per-map tabs and publishes a map to Ranked after 3 runs of the same setup. |
+| Test loop | `pll_testloop.py`, `pll_rounds.py`, `pll_insights.py` | Plans the next setups to try per map and merges what the runs showed. |
+| Discord bot | `discord-bot/` | Serverless slash commands (`/standings`, `/rank`, `/next-race`, `/link`). |
+| Discord setup | `DISCORD.md`, `tools/discord_setup.py`, `tools/discord_alerts.py` | Server layout, how the app posts to it. |
+
+The sheet to code map and the list of things that were cleaned up are in `AUDIT_NOTES.md`.
 
 ## Setup
-See secrets format in `secrets_simple.toml` (not in this repo). The Google service account needs **Editor** access on PLLStats (to save plans and loadouts) and **Viewer** on PLLTrack.
+See the secrets format in `secrets_simple.toml` (not in this repo). The service account needs **Editor** on PLLStats, PLLTrack and PLLDrivers (the app writes plans, loadouts, stash, handles and driver tabs). Python 3.14 and the packages in `requirements.txt`.
 
+## Tests
+```
+cd tests && python3 -m pytest -q          # core modules
+python3 tests/node_parity.py              # JS and Python agree (also node_plan_parity.py, publish_parity.py)
+node tests/gs_mock_test.js                # the Apps Script, against a mock workbook
+node tests/recorder_deliver_test.js       # recorder delivery paths (also recorder_connect_test.js)
+node tests/runner_loop_test.js            # test runner (also runner_dom_test.js, runner_tactics_test.js)
+```
 
 ## More docs
-- `RELEASES.md`: release stages (Alpha, Public beta, Release candidate, 1.0) and the checklist.
-- `DISCORD.md`: Discord server layout, how the app posts to it, and setup steps (`tools/discord_setup.py`, `tools/discord_alerts.py`).
-- `tests/test_core.py`: pure-module tests (`python tests/test_core.py`).
+- `RELEASES.md`: release stages and checklist. `RELEASE_NOTES.md`, `BETA_NOTES.md`, `patch_notes.py`: what changed.
+- `OWNER_NOTES.md`: early owner notes (older than the current page layout).
+- `AUDIT_NOTES.md`: the full audit and cleanup list.
