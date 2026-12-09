@@ -400,7 +400,7 @@ def test_testloop_tactics_nitro():
     assert n == 2 and where.startswith("L2 ") and "; L4 " in where and T.nitro_uses(rec, 1) == (0, "")
     r = T.run_rows(rec, "R9")[0]
     assert r["key"].split("|")[16:] == ["GT Coupe", "Attack", "Push", "On"] and r["nitro_n"] == 2
-    assert len(T.tail_cells(r)) == 13 and T.tail_cells(r)[0] == "R9" and len(T.TAIL_HEADER) == 13
+    assert len(T.tail_cells(r)) == 35 and T.tail_cells(r)[0] == "R9" and len(T.TAIL_HEADER) == 35
     # a run whose tactics could not be read still answers a plan row; one whose tactics differ does not
     plan_key = r["key"]
     blank = "|".join(plan_key.split("|")[:16] + ["", "", "", ""])
@@ -432,7 +432,7 @@ def test_fuel_use():
     f = T.fuel_use(rec, 0, 400.0, 2, 20)
     assert f["start"] == 20 and f["used"] == 8.0 and f["added"] == 5.0 and f["per_lap"] == 4.0 and f["by_lap"].startswith("L1 ")
     assert T.fuel_use({"snapshots": []}, 0)["used"] is None
-    assert len(T.tail_cells({"race_id": "R", "car": "", "strategy": "", "mode": "", "defend": "", "nitro_n": 0, "nitro_where": "", "fuel": f})) == len(T.TAIL_HEADER) == 13
+    assert len(T.tail_cells({"race_id": "R", "car": "", "strategy": "", "mode": "", "defend": "", "nitro_n": 0, "nitro_where": "", "fuel": f})) == len(T.TAIL_HEADER) == 35
 
 
 def test_run_sig_same_race_twice():
@@ -514,3 +514,16 @@ def test_changes_diff():
     d = C.diff(old, new)
     assert ("Boost|Gold", "Changed", "Top Speed: 5 to 6") in d and ("Grip|Silver", "Removed", "") in d and ("Nitro|Bronze", "Added", "") in d and len(d) == 3
     assert C.diff(None, new) == [] and C.diff(old, old) == [] and C.loads(C.dumps(new)) == new and C.loads("not json") is None
+
+
+def test_extras_of():
+    import pll_testloop as T
+    snaps = [{"tick": k, "s": [k * 100.0], "wear": [k * 10.0], "hp": [100 - k], "dmg": [k], "press": [30 + k], "v": [100 + k]} for k in range(1, 5)]
+    rec = {"hello": {"racers": [{"model": "formula"}], "kind": "match", "visibility": "private", "carSource": "setup", "pit": {"wearX": 1.5, "tank": 6}},
+           "snapshots": snaps, "events": [{"type": "mistake", "racerIdx": 0}, {"type": "contact", "racerIdx": 1, "racerIdx2": 0}, {"type": "slingshot", "racerIdx": 0, "dur": 1.5}],
+           "finish": {"results": [{"racerIdx": 0, "finishPos": 1, "gapToWinner": 0, "dnf": False}]}}
+    x = dict(zip(T.EXTRA_HEADER, T.extras_of(rec, 0, {"nitro": 3}, 200.0, 2)))
+    assert x["Car model"] == "formula" and x["Nitro charges"] == 3 and x["Start fuel setting"] == "auto" and x["Tyre wear end %"] == 40
+    assert x["Tyre wear by lap %"] == "L1 20; L2 40" and x["Min health"] == 96 and x["Max damage"] == 4 and x["Mistakes"] == 1 and x["Contacts"] == 1
+    assert x["Slipstreams"] == 1 and x["Slipstream seconds"] == 1.5 and x["Finish pos"] == 1 and x["DNF"] == "no" and x["Room (kind/visibility/car source)"] == "match/private/setup"
+    assert len(T.extras_of({}, 0, None)) == len(T.EXTRA_HEADER)

@@ -131,7 +131,7 @@ function prune_(sh) {
 var RESERVED = ["findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs"];
 var PLAN_FIRST = 11;   // the Plan tab's queue starts under its header row 10
 var INTEL_COLS = 11;
-var TAIL_HEADER = ["Race ID", "Car type", "Strategy (Safe/Balanced/Attack)", "Pace mode (Conserve/Balanced/Push)", "Defend (On/Off)", "Nitro uses", "Nitro where (lap, % of lap)", "Fuel at start", "Fuel at end", "Fuel used", "Fuel per lap", "Fuel added (pit)", "Fuel left by lap", "Game build"];
+var TAIL_HEADER = ["Race ID", "Car type", "Strategy (Safe/Balanced/Attack)", "Pace mode (Conserve/Balanced/Push)", "Defend (On/Off)", "Nitro uses", "Nitro where (lap, % of lap)", "Fuel at start", "Fuel at end", "Fuel used", "Fuel per lap", "Fuel added (pit)", "Fuel left by lap", "Car model", "Nitro charges", "Start fuel setting", "Tyre wear end %", "Tyre wear by lap %", "Min health", "Max damage", "Max pressure", "Top speed", "Mistakes", "Contacts", "Slipstreams", "Slipstream seconds", "Battles", "Overtakes", "Finish pos", "Gap to winner (s)", "DNF", "Field size", "Room (kind/visibility/car source)", "Pit wear multiplier", "Tank (laps)", "Game build"];
 
 function mapTabName_(name) {
   var n = String(name || "").replace(/[\[\]:*?\/\\'"]/g, "").trim().slice(0, 90).trim() || "Unknown map";
@@ -227,7 +227,7 @@ function writeRuns_(b) {
         var pos = nextRunNo_(ws), cells = [pos.no].concat(r.cells);   // r.cells = columns B..AF
         cells[24] = rnd; cells[25] = pid;   // Y Round, Z Plan ID
         ensureRows_(ws, pos.row + 5);
-        if (ws.getMaxColumns() < 48) ws.insertColumnsAfter(ws.getMaxColumns(), 48 - ws.getMaxColumns());
+        var needCols = 35 + r.tail.length + 1; if (ws.getMaxColumns() < needCols) ws.insertColumnsAfter(ws.getMaxColumns(), needCols - ws.getMaxColumns());
         ws.getRange(pos.row, 1, 1, 32).setValues([cells]);
         ws.getRange(pos.row, 35, 1, r.tail.length).setValues([r.tail]);
         if (build) ws.getRange(pos.row, 35 + r.tail.length).setValue(build);

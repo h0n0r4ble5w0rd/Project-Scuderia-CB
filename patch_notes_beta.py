@@ -1,9 +1,13 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.56"
+BETA_VERSION = "1.0-alpha.57"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.57", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Third audit: every run now records 22 more facts",
+         fixed=["Car type was always blank in the sheets; it now comes from the car model the game reports."],
+         added=["Each run row now also stores nitro charges, start fuel setting, tyre wear (end and by lap), lowest health, highest damage and tyre pressure, top speed, mistakes, contacts, slipstreams (count and seconds), battles, overtakes, finish position, gap to winner, DNF, field size, room kind, and the pit wear multiplier and tank size. Game build stays the last column."],
+         improved=["Recorder 3.1 and the Apps Script add the new columns on their own; the Albert Park and Template tabs already have the headers."]),
     dict(v="1.0-alpha.56", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Second audit: runner checked against the live game, weather-proof ranking, safer queue",
          fixed=["The test runner would have stopped at the first step: the real Create room form has PRIVATE and SETUP POINTS tiles (and a seats slider) that the runner never clicked, and the point sliders only appear after SETUP POINTS is chosen. It now clicks both, sets seats (RUNNER_SEATS, default 1) and bots (RUNNER_BOTS, default the game's), and picks the track by its real list entry. The lobby (tyre buttons, Fuel load slider, add/remove point buttons, points left, Ready up, Start, Leave the room) was checked on the live game.",
                 "Findings ranked setups by raw lap time, so weather (30 s dry, 47 s heavy rain) decided the leader. Setups are now ranked on the paired delta against the other car, which moves with the weather; the noise floor is the larger of the calibration spread and the pooled spread of every setup with 3+ runs (it read 0.13 s, the real figure is about 0.95 s). The script's planner, the app's planner and the Findings tabs use the same rule, checked by a test. The Findings template had stale column references, so new maps would have shown empty Findings; it is now a copy of the working tab.",

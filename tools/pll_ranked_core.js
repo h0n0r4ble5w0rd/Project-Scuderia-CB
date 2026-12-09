@@ -251,6 +251,33 @@ var RK = (function () {
     }
     return out;
   }
+  function extrasOf(rec, idx, you, length, total) {   // 22 more facts about one racer's race (mirror of pll_testloop.extras_of)
+    var h = rec.hello || {}; you = you || {};
+    var rs = h.racers || [], me = idx >= 0 && idx < rs.length && isObj(rs[idx]) ? rs[idx] : {}, snaps = sortedSnaps(rec);
+    var series = function (key) {
+      var out = [];
+      snaps.forEach(function (x) { var v = x[key]; if (Array.isArray(v) && idx >= 0 && idx < v.length && isNum(v[idx])) { var s_ = x.s || []; out.push([Number(v[idx]), idx < s_.length && isNum(s_[idx]) ? Number(s_[idx]) : null]); } });
+      return out;
+    };
+    var bl = function (v) { return v === null || v === undefined ? "" : v; }, first = function (v) { return v ? v : null; };
+    var wear = series("wear"), hp = series("hp"), dmg = series("dmg"), press = series("press"), speed = series("v"), byLap = "";
+    var mx = function (a) { return Math.max.apply(null, a.map(function (p) { return p[0]; })); }, mn = function (a) { return Math.min.apply(null, a.map(function (p) { return p[0]; })); };
+    var rnd = function (v) { return Math.floor(v + 0.5); };   // python round() is banker's; recorded values here are whole numbers or .x so half-up matches
+    if (wear.length && length && total) {
+      var marks = [];
+      for (var lap = 1; lap <= Math.max(1, parseInt(total, 10)); lap++) { var seen = wear.filter(function (p) { return p[1] !== null && p[1] <= lap * length; }); if (seen.length) marks.push("L" + lap + " " + rnd(seen[seen.length - 1][0])); }
+      byLap = marks.join("; ");
+    }
+    var ev = (rec.events || []).filter(isObj), mine = function (e) { return e.racerIdx === idx; }, both = function (e) { return e.racerIdx === idx || e.racerIdx2 === idx; };
+    var count = function (t, f) { return ev.filter(function (e) { return e.type === t && f(e); }).length; };
+    var sling = ev.filter(function (e) { return e.type === "slingshot" && mine(e); });
+    var fin = ((rec.finish || {}).results || []).filter(function (r) { return isObj(r) && r.racerIdx === idx; })[0] || null;
+    var kind = [h.kind, h.visibility, h.carSource].map(function (x) { return x || ""; }).join("/").replace(/^\/+|\/+$/g, ""), pit = h.pit || {};
+    var secs = sling.reduce(function (a, e) { return a + Number(e.dur || 0); }, 0);
+    return [bl(first(you.model) || me.model), bl(you.nitro), you.fuelStart === null || you.fuelStart === undefined ? "auto" : you.fuelStart, wear.length ? rnd(wear[wear.length - 1][0]) : "", byLap,
+      hp.length ? rnd(mn(hp)) : "", dmg.length ? rnd(mx(dmg)) : "", press.length ? rnd(mx(press)) : "", speed.length ? Math.round(mx(speed) * 10) / 10 : "", count("mistake", mine), count("contact", both),
+      sling.length, Math.round(secs * 100) / 100, count("battle", both), count("overtake", mine), fin ? bl(fin.finishPos) : "", fin ? bl(fin.gapToWinner) : "", fin ? (fin.dnf ? "yes" : "no") : "", rs.length || "", kind, bl(pit.wearX), bl(pit.tank)];
+  }
   function runRows(rec, raceId) {
     var L = laps(rec);
     if (!L) return [];
@@ -269,7 +296,7 @@ var RK = (function () {
       var wx = weatherOf(rec, i, L.length, L.laps, c.dropped), weather = wx[0], changed = wx[1], wxl = wx[2];
       var stops = (res[names[i]] || {}).Stops;
       var pitted = (isNum(stops) && stops > 0) || c.dropped.some(function (d) { return d > 1; }) ? "yes" : "no";
-      var setup = setupOf(p.youStats), tac = tacticsOf(rec, i), nit = nitroUses(rec, i), fuel = fuelUse(rec, i, L.length, L.laps, (p.youStats || {}).fuelStart);
+      var setup = setupOf(p.youStats), tac = tacticsOf(rec, i), nit = nitroUses(rec, i), fuel = fuelUse(rec, i, L.length, L.laps, (p.youStats || {}).fuelStart), extra = extrasOf(rec, i, p.youStats, L.length, L.laps);
       var full = setup.concat([tac.car, tac.strategy, tac.mode, tac.defend]), setupObj = {};
       SETUP_COLS.concat(EXTRA_COLS).forEach(function (k, n) { setupObj[k] = full[n]; });
       var raw = { race: raceId, track: track, laps: L.laps, driver: names[i], weather: weather, weatherChanged: changed, weatherByLap: wxl, setup: setupObj, nitro: { uses: nit[0], where: nit[1] }, fuel: fuel, times: times, dropped: c.dropped, others: {}, result: res[names[i]] || {} };
@@ -277,7 +304,7 @@ var RK = (function () {
       var text = JSON.stringify(raw);
       if (text.length > 45000) { delete raw.others; text = JSON.stringify(raw); }
       var sum = valid.reduce(function (a, b) { return a + b; }, 0);
-      out.push({ driver: names[i], track: track, setup: setup, key: keyOf(full), car: tac.car, strategy: tac.strategy, mode: tac.mode, defend: tac.defend, nitro_n: nit[0], nitro_where: nit[1], fuel: fuel,
+      out.push({ driver: names[i], track: track, setup: setup, key: keyOf(full), car: tac.car, strategy: tac.strategy, mode: tac.mode, defend: tac.defend, nitro_n: nit[0], nitro_where: nit[1], fuel: fuel, extra: extra,
         fastest: r3(Math.min.apply(null, valid)), slowest: r3(Math.max.apply(null, valid)), average: r3(sum / valid.length), total: r3(sum), laps: valid.length, pitted: pitted, raw: text,
         weather: weather, changed: changed ? "yes" : "no", other: other, clean_n: c.n, clean_median: c.median, slope: c.slope, race_id: raceId });
     });
@@ -288,7 +315,7 @@ var RK = (function () {
   }
   function tailCells(run) {
     var f = run.fuel || {}, bl = function (v) { return v === null || v === undefined ? "" : v; };
-    return [run.race_id, run.car, run.strategy, run.mode, run.defend, run.nitro_n, run.nitro_where, bl(f.start), bl(f.end), bl(f.used), bl(f.per_lap), bl(f.added), f.by_lap || ""];
+    return [run.race_id, run.car, run.strategy, run.mode, run.defend, run.nitro_n, run.nitro_where, bl(f.start), bl(f.end), bl(f.used), bl(f.per_lap), bl(f.added), f.by_lap || ""].concat(run.extra || []);
   }
   function mapIntel(rec) {
     var h = rec.hello || {}, t = h.track || {}, name = String(t.name || t.id || h.trackSlug || "").trim(), fastest = null, who = "", L = laps(rec), names = racers(rec).map(function (r) { return r.name; });

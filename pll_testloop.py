@@ -91,6 +91,52 @@ def tactics_of(rec, idx):
     return out
 
 
+EXTRA_HEADER = ["Car model", "Nitro charges", "Start fuel setting", "Tyre wear end %", "Tyre wear by lap %", "Min health", "Max damage", "Max pressure", "Top speed", "Mistakes", "Contacts",
+                "Slipstreams", "Slipstream seconds", "Battles", "Overtakes", "Finish pos", "Gap to winner (s)", "DNF", "Field size", "Room (kind/visibility/car source)", "Pit wear multiplier", "Tank (laps)"]
+
+
+def extras_of(rec, idx, you, length=0.0, total=0):
+    """22 more facts about one racer's race, for the columns after the fuel columns: car model, nitro charges owned, start fuel setting, tyre wear (end and by lap), health, damage,
+    pressure, top speed, event counts (mistakes, contacts, slipstreams, battles, overtakes), the finish, the field size, the room kind and the pit rules. Blank when the recording lacks it."""
+    h = rec.get("hello") or {}
+    you = you or {}
+    rs = h.get("racers") or []
+    me = rs[idx] if 0 <= idx < len(rs) and isinstance(rs[idx], dict) else {}
+    snaps = sorted((x for x in rec.get("snapshots") or [] if isinstance(x, dict) and "tick" in x), key=lambda x: x["tick"])
+
+    def series(key):
+        out = []
+        for x in snaps:
+            v = x.get(key)
+            if isinstance(v, list) and 0 <= idx < len(v) and isinstance(v[idx], (int, float)) and not isinstance(v[idx], bool):
+                s_ = x.get("s") or []
+                out.append((float(v[idx]), float(s_[idx]) if 0 <= idx < len(s_) and isinstance(s_[idx], (int, float)) else None))
+        return out
+
+    blank = lambda v: "" if v is None else v
+    wear, hp, dmg, press, speed = series("wear"), series("hp"), series("dmg"), series("press"), series("v")
+    by_lap = ""
+    if wear and length and total:
+        marks = []
+        for lap in range(1, max(1, int(total)) + 1):
+            seen = [v for v, d in wear if d is not None and d <= lap * length]
+            if seen:
+                marks.append(f"L{lap} {round(seen[-1])}")
+        by_lap = "; ".join(marks)
+    ev = [e for e in rec.get("events") or [] if isinstance(e, dict)]
+    mine = lambda e: e.get("racerIdx") == idx
+    both = lambda e: e.get("racerIdx") == idx or e.get("racerIdx2") == idx
+    sling = [e for e in ev if e.get("type") == "slingshot" and mine(e)]
+    fin = next((r for r in ((rec.get("finish") or {}).get("results") or []) if isinstance(r, dict) and r.get("racerIdx") == idx), {})
+    kind = "/".join(str(h.get(k) or "") for k in ("kind", "visibility", "carSource"))
+    pit = h.get("pit") or {}
+    return [blank(you.get("model") or me.get("model")), blank(you.get("nitro")), "auto" if you.get("fuelStart") is None else you.get("fuelStart"),
+            round(wear[-1][0]) if wear else "", by_lap, round(min(v for v, _ in hp)) if hp else "", round(max(v for v, _ in dmg)) if dmg else "", round(max(v for v, _ in press)) if press else "",
+            round(max(v for v, _ in speed), 1) if speed else "", sum(1 for e in ev if e.get("type") == "mistake" and mine(e)), sum(1 for e in ev if e.get("type") == "contact" and both(e)),
+            len(sling), round(sum(float(e.get("dur") or 0) for e in sling), 2), sum(1 for e in ev if e.get("type") == "battle" and both(e)), sum(1 for e in ev if e.get("type") == "overtake" and mine(e)),
+            blank(fin.get("finishPos")), blank(fin.get("gapToWinner")), ("yes" if fin.get("dnf") else "no") if fin else "", len(rs) or "", kind.strip("/"), blank(pit.get("wearX")), blank(pit.get("tank"))]
+
+
 def nitro_uses(rec, idx):
     """How many times racer `idx` used nitro and where. Uses nitro events for that racer when the game sends them; otherwise a use is a run of falling readings in the
     snapshots' nitro value (the recorder keeps about every sixth snapshot). -> (count, "L2 41%; L3 8%"), where each place is the lap and how far round the lap the car was."""
@@ -271,6 +317,7 @@ def run_rows(rec, race_id=""):
         tac = tactics_of(rec, i)
         nit_n, nit_where = nitro_uses(rec, i)
         fuel = fuel_use(rec, i, L["length"], L["laps"], (p.get("youStats") or {}).get("fuelStart"))
+        extra = extras_of(rec, i, p.get("youStats"), L["length"], L["laps"])
         full = setup + [tac["car"], tac["strategy"], tac["mode"], tac["defend"]]
         raw = {"race": race_id, "track": track, "laps": L["laps"], "driver": names[i], "weather": weather, "weatherChanged": changed, "weatherByLap": wx_laps, "setup": dict(zip(SETUP_COLS + EXTRA_COLS, full)), "nitro": {"uses": nit_n, "where": nit_where}, "fuel": fuel,
                "times": times, "dropped": c["dropped"], "others": {names[j]: [row[j] for row in L["times"]] for j in range(len(names)) if j != i},
@@ -279,7 +326,7 @@ def run_rows(rec, race_id=""):
         if len(text) > 45000:
             raw.pop("others")
             text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
-        out.append({"driver": names[i], "track": track, "setup": setup, "key": key_of(full), "car": tac["car"], "strategy": tac["strategy"], "mode": tac["mode"], "defend": tac["defend"], "nitro_n": nit_n, "nitro_where": nit_where, "fuel": fuel, "fastest": round(min(valid), 3), "slowest": round(max(valid), 3),
+        out.append({"driver": names[i], "track": track, "setup": setup, "key": key_of(full), "car": tac["car"], "strategy": tac["strategy"], "mode": tac["mode"], "defend": tac["defend"], "nitro_n": nit_n, "nitro_where": nit_where, "fuel": fuel, "extra": extra, "fastest": round(min(valid), 3), "slowest": round(max(valid), 3),
                     "average": round(sum(valid) / len(valid), 3), "total": round(sum(valid), 3), "laps": len(valid), "pitted": pitted, "raw": text,
                     "weather": weather, "changed": "yes" if changed else "no", "other": other, "clean_n": c["n"], "clean_median": c["median"], "slope": c["slope"], "race_id": race_id})
     return out
@@ -304,15 +351,15 @@ def sheet_cells(run, number, round_no="", plan_id=""):
 
 
 def tail_cells(run):
-    """The 13 cells for columns AI to AU: Race ID, Car type, Strategy, Pace mode, Defend, Nitro uses, Nitro where, then the fuel columns."""
+    """The cells from column AI on: Race ID, Car type, Strategy, Pace mode, Defend, Nitro uses, Nitro where, the fuel columns, then the 22 extra facts (EXTRA_HEADER)."""
     f = run.get("fuel") or {}
     blank = lambda v: "" if v is None else v
     return [run["race_id"], run["car"], run["strategy"], run["mode"], run["defend"], run["nitro_n"], run["nitro_where"],
-            blank(f.get("start")), blank(f.get("end")), blank(f.get("used")), blank(f.get("per_lap")), blank(f.get("added")), f.get("by_lap", "")]
+            blank(f.get("start")), blank(f.get("end")), blank(f.get("used")), blank(f.get("per_lap")), blank(f.get("added")), f.get("by_lap", "")] + list(run.get("extra") or [""] * len(EXTRA_HEADER))
 
 
 TAIL_HEADER = ["Race ID", "Car type", "Strategy (Safe/Balanced/Attack)", "Pace mode (Conserve/Balanced/Push)", "Defend (On/Off)", "Nitro uses", "Nitro where (lap, % of lap)",
-               "Fuel at start", "Fuel at end", "Fuel used", "Fuel per lap", "Fuel added (pit)", "Fuel left by lap"]
+               "Fuel at start", "Fuel at end", "Fuel used", "Fuel per lap", "Fuel added (pit)", "Fuel left by lap"] + EXTRA_HEADER
 
 
 # ---------------------------------------------------------------- reading the sheet back, and planning
