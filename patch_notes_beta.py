@@ -1,9 +1,19 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.67"
+BETA_VERSION = "1.0-alpha.68"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.68", tag="ALPHA", date="Dec 9", series="1.0 Alpha", title="One upgrade list, ladder from your game account, nicer tables",
+         added=["**Car Planner:** the four views are now one list in a fixed order: every Main to 10, then the parts of Handling, Engine and Aero combos, then Pit upgrades, then dev points on Handling and Engine. Each pick is the cheapest single upgrade inside its step, and the top of the page shows what to buy next.",
+                "**Pit question:** a short form asks whether you are in Group A consistently. Yes adds the Pit upgrades to the list; No tells you to ignore them.",
+                "**Account sync:** syncing a game account now also reads its ladder results and league tier and writes them to the sheets, together with Daily and Vej.",
+                "**Admin:** Sync all my accounts, and a picker that syncs a chosen batch of connected accounts instead of every account at once.",
+                "**Standings and Teams:** new tables with medal chips, team colours, small bars where lower is better, your drivers marked and sticky headings."],
+         fixed=["**Macro:** after a race the runner went back to the Ranked menu and lost its room. It now returns to the same lobby, sets up the next test there and starts it, and only makes a new room when it has to.",
+                "Scanning every driver at once is now done in batches.",
+                "**Backend fixes:** sync and sheet handling brought up to date."],
+         improved=["Recorder 3.6. The advice code now has one purpose per function and tests that check the order of the list."]),
     dict(v="1.0-alpha.67", tag="ALPHA", date="Dec 9", series="1.0 Alpha", title="Charts you can read, and a full cleanup",
          added=["**Charts:** every chart now has axis titles, a legend, a tooltip that lists every series at the point you hover, and colours that stay with a driver when you change the selection.",
                 "**Trends:** the league-by-day chart shows each day's range as a band, puts 1 at the top and marks days with few entries. Compare drivers adds the league median as a reference line and takes up to eight drivers.",

@@ -597,9 +597,60 @@ def test_helper_dev_and_combo_priority():
     res = L.auto_car_plan(costs, full, combos, 10 ** 9, {}, assign)
     over = {p: v for p, v in res["targets"].items() if v > 10}
     assert over and set(over) <= {"Engine", "Handling"}, over   # dev upgrades only on Engine and Handling
-    rows = AD.combo_takes(costs, cur, combos, assign)
-    assert [r["Area"] for r in rows] == ["H", "E", "A"]
-    assert all(r["_p"] in ("Engine", "Handling") or r["_to"] <= 10 for r in AD.value_steps(costs, full, combos, {}, top=50, assign=assign))
+
+
+def _plan_costs():
+    return {"level": {l: {"Main/Pit": 1000.0 * l, "Sub": 500.0 * l, **{f"Dev {k}": 5000.0 + 400 * (10 * (k - 1) + l) for k in range(1, 7)}} for l in range(1, 21)},
+            "dev_points": {l: float(l - 10) for l in range(11, 21)}, "combos": [], "totals": {}}
+
+
+def test_priority_plan_order():
+    """One list: mains to 10 (Handling, Engine, Aero, Reliability), then Handling, Engine, Aero combo parts, then Pit only for Group A, then dev points on Handling and Engine only."""
+    import pll_advice as AD
+    parts = ["Engine", "Handling", "Aerodynamics", "Reliability", "Compressor", "Anti-Roll", "Diffuser", "Tyre", "Mechanic"]
+    combos = [{"name": "Rotation", "boosts": "", "requires": "Anti-Roll + Handling"}, {"name": "Big Turbo", "boosts": "", "requires": "Compressor + Engine"},
+              {"name": "Sealed", "boosts": "", "requires": "Diffuser + Aerodynamics"}]
+    assign = {"Rotation": "H", "Big Turbo": "E", "Sealed": "A"}
+    cur = {p: 1 for p in parts}
+    steps, stages = AD.priority_plan(_plan_costs(), cur, combos, assign, group_a=True)
+    order = []
+    for x in steps:
+        if not order or order[-1] != x["Stage"]:
+            order.append(x["Stage"])
+    assert order == ["Mains to 10", "Handling combos", "Engine combos", "Aero combos", "Pit upgrades", "Dev points"], order
+    mains = [x["_p"] for x in steps if x["Stage"] == "Mains to 10"]
+    assert [p for i, p in enumerate(mains) if i == 0 or mains[i - 1] != p] == ["Handling", "Engine", "Aerodynamics", "Reliability"]
+    assert len(mains) == 36   # every Main from 1 to 10, one level at a time
+    first = {}
+    for x in steps:
+        first.setdefault(x["Stage"], x)   # the first step of each stage
+    assert first["Handling combos"]["_p"] == "Anti-Roll" and first["Handling combos"]["Upgrade"] == "Anti-Roll 1→2"
+    dev = [x for x in steps if x["Stage"] == "Dev points"]
+    assert {x["_p"] for x in dev} == {"Handling", "Engine"} and dev[0]["_p"] == "Handling"
+    end = AD.targets_after(cur, steps)
+    assert end["Handling"] == 20 and end["Engine"] == 12   # 55 dev points on Handling, the 5 left on Engine; the cap is 60
+    assert sum(x["Dev points"] for x in steps) <= 60
+    assert all(x["Running total"] > y["Running total"] for x, y in zip(steps[1:], steps[:-1]))   # the running total only grows
+    unlock = next(x for x in steps if x["Stage"] == "Handling combos" and "Rotation unlocks" in x["Why"])
+    assert unlock["Upgrade"] == "Anti-Roll 4→5" and "unlocks at 50%" in unlock["Why"]   # Handling is already 10, so the fifth Anti-Roll level is the one that switches the combo on
+    assert [r["State"] for r in stages] == ["Next", "Waiting", "Waiting", "Waiting", "Waiting", "Waiting"]
+
+
+def test_priority_plan_pit_and_cheapest():
+    import pll_advice as AD
+    parts = ["Engine", "Handling", "Aerodynamics", "Reliability", "Compressor", "Launch Map", "Tyre", "Fuel"]
+    combos = [{"name": "Big Turbo", "boosts": "", "requires": "Compressor + Launch + Engine"}]
+    cur = {**{p: 10 for p in ("Engine", "Handling", "Aerodynamics", "Reliability")}, "Compressor": 3, "Launch Map": 1, "Tyre": 4, "Fuel": 2}
+    steps, stages = AD.priority_plan(_plan_costs(), cur, combos, {"Big Turbo": "E"}, group_a=False)
+    assert steps[0]["Stage"] == "Engine combos" and steps[0]["Upgrade"] == "Launch Map 1→2", steps[0]   # the cheapest single level among the combo's parts
+    coins = [x["Coins"] for x in steps if x["Stage"] == "Engine combos"]
+    assert coins == sorted(coins)   # cheapest first all the way (the price of a level only rises with the level)
+    assert not any(x["Stage"] == "Pit upgrades" for x in steps)
+    assert {r["Stage"]: r["State"] for r in stages}["Pit upgrades"] == "Ignore"
+    steps2, stages2 = AD.priority_plan(_plan_costs(), cur, combos, {"Big Turbo": "E"}, group_a=True)
+    pit = [x["Upgrade"] for x in steps2 if x["Stage"] == "Pit upgrades"]
+    assert pit[0] == "Fuel 2→3" and len(pit) == 14   # Tyre 4→10 (6 levels) and Fuel 2→10 (8 levels), the cheapest next level first
+    assert {r["Stage"]: r["State"] for r in stages2}["Pit upgrades"] == "Waiting"
 
 
 def test_changes_ignore_fills():
@@ -676,3 +727,39 @@ def test_new_map_race_end_to_end_through_the_core():
     for tab in ["Run sigs", "Changes", "Template", "Findings template", "Plan", "Map intel", "PLL Race Uploads", "How it works"]:
         assert not T.is_map_tab(tab), tab
     assert T.map_tab_name("Changes") == "Changes (map)" and T.map_tab_name("Run sigs") == "Run sigs (map)"
+
+
+def test_game_sync_fills_ladder():
+    """A game sync hands the player's real ladder rounds and the league tier to the same updater the profile scan uses: each round's finish lands on its day's Ladder column, and the tier on League."""
+    import datetime as dt
+    import pll_garage as G, pll_scan as SC
+    g = {"races": [], "ladder": {"name": "Champions", "tier": 9, "href": "/leagues/champions"}}
+    rounds = [{"round": 1, "date": dt.date(2026, 12, 3), "race": 4}, {"round": 2, "date": dt.date(2026, 12, 4), "race": None}, {"round": 3, "date": dt.date(2026, 12, 5), "race": 7}]
+    prof = G.to_profile(g, rounds)
+    assert [r["finish"] for r in prof["races"]] == [4, 7]   # the DNF round has no finish to write
+    grid = [["Driver", "Team", "League(T1-9)", "Skill", "AVG Placement", "12-3", "12-4", "12-5"], ["Pig", "BMW", "6", "", "", "", "", ""]]
+    w, notes = SC.plan_updates("Pig", prof, {"Ladder": grid, "Daily": [], "Vej": []}, today=dt.date(2026, 12, 9))
+    got = {(x["tab"], x["row"], x["col"]): x["value"] for x in w}
+    assert got[("Ladder", 2, 6)] == 4 and got[("Ladder", 2, 8)] == 7 and got[("Ladder", 2, 3)] == 9
+    assert ("Ladder", 2, 7) not in got
+    # a rerun writes nothing once the sheet matches
+    grid[1][5], grid[1][7], grid[1][2] = "4", "7", "9"
+    assert SC.plan_updates("Pig", prof, {"Ladder": grid, "Daily": [], "Vej": []}, today=dt.date(2026, 12, 9))[0] == []
+
+
+def test_styled_tables():
+    """Standings tables: medal chips for the top three, a team colour pill, bars where lower is better, dashes for blanks, everything escaped, and one line so markdown cannot read it as code."""
+    import pandas as pd
+    import pll_tables as PT
+    df = pd.DataFrame({"#": ["🥇", "🥈", "3", "4"], "Driver": ["H0n0r ⭐", "<b>x</b>", "Pig", "Ime"], "Team": ["Edge", "BMW", "Independent", ""],
+                       "Composite": [1.5, 2.25, None, 9.0], "Daily AVG": [3.0, 4.2, 5.5, float("nan")], "Pair rank": [1, 2, None, 3], "Notes": ["a & b", None, "", 3]})
+    h = PT.table_html(df)
+    assert "\n" not in h and h.startswith('<div class="ptw">')
+    assert h.count('class="rk g"') == 2 and h.count('class="rk s"') == 2 and h.count('class="rk b"') == 2 and h.count('class="rk"') == 1   # '#' and 'Pair rank' chips: gold, silver, bronze; only the 4 is plain (the blank pair rank is a dash)
+    assert "&lt;b&gt;x&lt;/b&gt;" in h and "<b>x</b>" not in h and "a &amp; b" in h
+    assert '--c:#0aac23">Edge' in h and "Independent" in h
+    assert '<span class="you"' in h and 'class="mine"' in h   # your driver: a star and a tinted row
+    assert 'width:100%"' in h   # the lowest composite gets the full bar
+    assert h.count("–") >= 4    # blanks are dashes, never 'None' or 'nan'
+    assert "None" not in h and "nan" not in h and "NaN" not in h
+    assert PT.rank_of("🥉") == 3 and PT.rank_of("12") == 12 and PT.rank_of("") is None

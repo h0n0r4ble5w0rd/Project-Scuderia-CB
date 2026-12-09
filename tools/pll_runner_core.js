@@ -137,7 +137,17 @@ var RUN = (function () {
     else if (left.some(function (v) { return v !== 0; })) errs.push("points left " + left.join("/") + " (expected 0/0/0)");
     return errs.join("; ");
   }
+  // ---- after a race: the game's results screen is drawn on a canvas whose only button ("< Back") closes the room and lands on the Ranked menu; opening the room's own link instead returns to the same lobby
+  function roomOf(search) { var m = /[?&]room=([A-Za-z0-9]{4,12})/.exec(String(search || "")); return m ? m[1] : ""; }
+  // r = {back, room, t}. -> "none" (not returning to a room) | "reuse" (the room's lobby is open: carry on in it) | "wait" | "gone" (the room closed or did not open in time: carry on from the Ranked screen)
+  function backStep(r, st, search, text, now) {
+    if (!r || !r.back) return "none";
+    if (st === "lobby" && r.room && roomOf(search) === r.room) return "reuse";
+    if (/room no longer exists/i.test(String(text || "")) || now - (r.t || 0) > 25000) return "gone";
+    return "wait";
+  }
+  function sameRoom(r, laps) { return !!(r && r.room && r.roomLaps && laps && Number(laps) === Number(r.roomLaps)); }   // the lap count is fixed when a room is created
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+  return { parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==

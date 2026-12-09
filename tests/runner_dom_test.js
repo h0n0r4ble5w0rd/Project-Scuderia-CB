@@ -60,5 +60,13 @@ const dialog = `<button id=trig>Create room</button><div id=dlg><button id=open>
   assert.deepStrictEqual(tm.c, [{ type: "input", aggression: "safe" }, { type: "input", pace: "push" }]);
   assert.deepStrictEqual(tm.d, [{ type: "input", defend: true }, { type: "input", pace: "neutral" }]);
   assert.deepStrictEqual(tm.e, []);
+  const bk = await p.evaluate(() => {
+    const now = Date.now(), r = { back: true, room: "ABC123", roomLaps: 6, t: now };
+    return { room: RUN.roomOf("?room=Q9N2HG&x=1"), none: RUN.roomOf("?foo=1"), off: RUN.backStep({ back: false }, "lobby", "?room=ABC123", "", now),
+      reuse: RUN.backStep(r, "lobby", "?room=ABC123", "", now), other: RUN.backStep(r, "lobby", "?room=ZZZ999", "", now), wait: RUN.backStep(r, "live", "?room=ABC123", "", now),
+      gone: RUN.backStep(r, "live", "", "That room no longer exists, check the code", now), late: RUN.backStep({ ...r, t: now - 30000 }, "other", "", "", now),
+      same: RUN.sameRoom(r, 6), diff: RUN.sameRoom(r, 8), unknown: RUN.sameRoom({ room: "A1B2C3" }, 6) };
+  });
+  assert.deepStrictEqual(bk, { room: "Q9N2HG", none: "", off: "none", reuse: "reuse", other: "wait", wait: "wait", gone: "gone", late: "gone", same: true, diff: false, unknown: false });
   console.log("runner DOM test ok"); await b.close();
 })().catch(e => { console.error(e); process.exit(1); });

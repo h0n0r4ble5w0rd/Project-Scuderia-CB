@@ -1,187 +1,111 @@
-"""Upgrade advice for the car and the driver, from several angles. Pure functions, no streamlit.
-Every take answers the same question, "what should I buy next?", but ranks by a different idea:
-  combos        cheapest path to switch on or finish a combo (Handling combos first, then Engine, then Aero)
-  section       which of Engine, Handling, Aero, Reliability, Pit is worth feeding
-  value now     the single step that gives the most for its coins today (base gain, what better drivers run, what Ranked maps ask, combos moved)
+"""Upgrade advice for the car and the driver. Pure functions, no streamlit.
+
+Car: one straight list of what to buy next (priority_plan). The order never changes, and inside each step of it the pick is the cheapest single upgrade (one level of one part):
+  1. every Main part (Handling, Engine, Aero, Reliability) up to 10
+  2. the parts of Handling combos, then Engine combos, then Aero combos (then any other combo), each part up to 10
+  3. Pit parts, only for a player who is in Group A consistently (everyone else is told to ignore them)
+  4. dev points: Handling first, then Engine, nothing else
+Driver: stat tables and four ways of spending the next stat points.
 Nothing here writes anything."""
 import pll_logic as L
 
-SECTIONS = ["E", "H", "A", "R", "P"]
-MAIN_OF = {"E": "Engine", "H": "Handling", "A": "Aerodynamics", "R": "Reliability"}
-RANKED_COL = {"E": "Engine", "H": "Handling", "A": "Aero", "R": "Reliability"}
+MAIN_ORDER = ["Handling", "Engine", "Aerodynamics", "Reliability"]   # Handling first, then Engine, then Aero; Reliability last
+DEV_ORDER = ["Handling", "Engine"]                                    # the only parts that get dev points, in this order
+COMBO_STAGES = [(0, "Handling combos"), (1, "Engine combos"), (2, "Aero combos"), (3, "Other combos")]   # L.combo_rank of a combo -> its stage
 
 
-def _top(p):
-    return 20 if p in L.DEV_PARTS else 10   # dev upgrades (11+) are only recommended on Engine and Handling
+def _effects(costs, combos, before, after):
+    """'Rotation unlocks at 50%', 'Big Turbo 50%→60%' for the combos one change moves."""
+    b = {c["name"]: c["strength"] for c in L.combo_status(before, combos)}
+    out = []
+    for c in L.combo_status(after, combos):
+        x, y = b.get(c["name"], 0), c["strength"]
+        if x != y:
+            out.append(f"{c['name']} unlocks at {y}%" if x == 0 else f"{c['name']} {x}%→{y}%")
+    return out
 
 
-def _next_target(cur):
-    return 5 if cur < 5 else 10 if cur < 10 else cur + 1
-
-
-def _base_value(p, cur, trends):
-    """Worth of one more level on p, from the data: the more levels it sits below what the better drivers, the league average and the Ranked maps ask, the more it is worth."""
-    return L.data_value(p, cur, trends, "car", _top(p))
-
-
-def _data_note(p, cur, trends):
-    """'you 5, data asks 8.1 (better drivers 8.3, league average 6.1, Ranked maps 7.0)' or '' when there is no data for this part."""
-    want, reads = L.want_level(p, trends, "car")
-    if want is None or cur >= want:
-        return ""
-    return f"data asks {want:.1f} (" + ", ".join(f"{lab} {v:.1f}" for lab, v in reads) + f"), you are at {cur}"
-
-
-def _weights(levels, combos, assign):
-    """combo name -> how much a point of its strength counts: Handling combos most, then Engine, then Aero, Reliability least."""
-    return {c["name"]: L.combo_weight(L.combo_categories(c["name"], c["parts"], assign)) for c in L.combo_status({p: 10 for p in levels}, combos)}
-
-
-def _strength(levels, combos):
-    return {c["name"]: c["strength"] for c in L.combo_status(levels, combos)}
-
-
-def _step(costs, levels, combos, trends, p, tgt, assign=None):
-    """One part to tgt: coins, dev points, combo changes and a value score. None when it cannot be bought."""
-    cur = levels[p]
-    by, total, pts = L.plan_cost(costs, levels, {p: tgt})
-    if L.dev_used(costs, levels) + pts > L.DEV_CAP or total <= 0:
-        return None
-    after = dict(levels)
-    after[p] = tgt
-    b, a = _strength(levels, combos), _strength(after, combos)
-    moved = [(n, b[n], a[n]) for n in a if a[n] != b.get(n, 0)]
-    w = _weights(levels, combos, assign)
-    gain = sum((x[2] - x[1]) * w.get(x[0], 1.0) for x in moved) / 10
-    score = (_base_value(p, cur, trends) * L.PART_W.get(L.PART_CAT.get(p, ""), 1.0) + 3 * gain) / max(total, 100) * 1000
-    why = []
-    note = _data_note(p, cur, trends)
-    if note:
-        why.append(note)
-    for n, x, y in moved:
-        why.append(f"{n} unlocks at {y}%" if x == 0 else f"{n} {x}%→{y}%")
-    if not why:
-        why.append("base stat gain only")
-    return {"Step": f"{p} {cur}→{tgt}", "Coins": total, "Combos": ", ".join(f"{n} {x}→{y}%" for n, x, y in moved) or "-",
-            "Why": "; ".join(why), "Value": round(score, 2), "_p": p, "_to": tgt, "_gain": gain, "_moves": {p: tgt}}
-
-
-def value_steps(costs, levels, combos, trends=None, top=8, assign=None):
-    """Best single steps right now, by value for the coins. Each part is tried at its next milestone (5, then 10, then each dev level) and one level up."""
-    trends, rows, seen = trends or {}, [], set()
-    for p, cur in levels.items():
-        if cur >= _top(p):
-            continue
-        for tgt in sorted({_next_target(cur), cur + 1}):
-            if tgt > _top(p) or (p, tgt) in seen:
-                continue
-            seen.add((p, tgt))
-            r = _step(costs, levels, combos, trends, p, tgt, assign)
-            if r:
-                rows.append(r)
-    for c in L.combo_status(levels, combos):  # a combo only gains strength when its lowest part rises, so price the whole bundle
-        if c["lowest"] >= 10:
-            continue
-        tgt = 5 if c["lowest"] < 5 else c["lowest"] + 1
-        moves = {p: tgt for p in c["parts"] if levels[p] < tgt}
-        if not moves or any(tgt > _top(p) for p in moves):
-            continue
-        by, total, pts = L.plan_cost(costs, levels, moves)
-        if total <= 0 or L.dev_used(costs, levels) + pts > L.DEV_CAP:
-            continue
-        after = {**levels, **moves}
-        b, a = _strength(levels, combos), _strength(after, combos)
-        moved = [(n, b[n], a[n]) for n in a if a[n] != b.get(n, 0)]
-        w = _weights(levels, combos, assign)
-        gain = sum((x[2] - x[1]) * w.get(x[0], 1.0) for x in moved) / 10
-        base = sum(_base_value(p, levels[p], trends) for p in moves)
-        why = [f"{n} unlocks at {y}%" if x == 0 else f"{n} {x}%→{y}%" for n, x, y in moved]
-        rows.append({"Step": f"{c['name']}: " + ", ".join(f"{p} {levels[p]}→{t}" for p, t in moves.items()), "Coins": total,
-                     "Combos": ", ".join(f"{n} {x}→{y}%" for n, x, y in moved) or "-", "Why": "; ".join(why) or "base stat gain only",
-                     "Value": round((base + 3 * gain) / max(total, 100) * 1000, 2), "_p": next(iter(moves)), "_to": tgt, "_gain": gain, "_moves": moves})
-    rows.sort(key=lambda r: -r["Value"])
-    return rows[:top]
-
-
-def combo_takes(costs, levels, combos, assign=None):
-    """Combos ranked by coins for each 10% of combo strength they add. Shared parts show which other combos the same coins also lift."""
-    rows = []
-    status = L.combo_status(levels, combos)
+def priority_plan(costs, levels, combos, assign=None, group_a=False):
+    """The whole upgrade list for a car, in the order to buy it. -> (steps, stages)
+    steps: [{"Order", "Stage", "Upgrade", "Coins", "Running total", "Dev points", "Why", "_p", "_to", "_moves"}]; Coins include the dev-point coins.
+    stages: [{"Stage", "Steps", "Coins", "State"}] with State Done / Next / Waiting / Ignore (Pit for a player who is not in Group A).
+    Inside a stage the highest tier that still has something to buy goes first, and inside a tier the cheapest next level of any one part."""
+    lv = {p: int(v) for p, v in levels.items()}
+    status = L.combo_status({p: 10 for p in lv}, combos)
+    rank = {c["name"]: L.combo_rank(L.combo_categories(c["name"], c["parts"], assign)) for c in status}
     uses = {}
     for c in status:
         for p in c["parts"]:
             uses.setdefault(p, []).append(c["name"])
-    for c in status:
-        if c["lowest"] >= 10:
-            continue
-        tgt = 5 if c["lowest"] < 5 else 10
-        cost = L.unlock_cost(costs, levels, c["parts"], tgt)
-        gain = (tgt * 10) - (c["strength"])
-        also = sorted({n for p in c["parts"] if levels[p] < tgt for n in uses[p]} - {c["name"]})
-        rows.append({"Combo": c["name"], "Step": "Unlock (all parts to 5)" if tgt == 5 else "Complete (all parts to 10)",
-                     "Raise": ", ".join(f"{p} {levels[p]}→{tgt}" for p in c["parts"] if levels[p] < tgt), "Coins": cost,
-                     "Strength": f"{c['strength']}%→{tgt * 10}%", "Coins per 10%": round(cost / (gain / 10), 0) if gain else None,
-                     "Area": L.combo_categories(c["name"], c["parts"], assign), "Boost": c["boosts"], "Also lifts": ", ".join(also) or "-", "_parts": c["parts"], "_target": tgt, "_gain": gain})
-    rows.sort(key=lambda r: (L.combo_rank(r["Area"]), r["Coins per 10%"] is None, r["Coins per 10%"] or 0))   # Handling combos first, then Engine, then Aero, then the rest; cheapest first inside each
-    return rows
+    mains = [p for p in MAIN_ORDER if p in lv]
+    stage_defs = [("Mains to 10", [[p] for p in mains], 10)]
+    seen = set(mains)
+    for r, label in COMBO_STAGES:
+        parts = []
+        for c in status:
+            if (rank[c["name"]] if rank[c["name"]] <= 3 else 3) == r:
+                parts += [p for p in c["parts"] if p not in seen and p not in parts]
+        seen.update(parts)
+        if parts:
+            stage_defs.append((label, [parts], 10))
+    pits = [p for p in L.PIT if p in lv]
+    if pits:
+        stage_defs.append(("Pit upgrades", [pits], 10))
+    stage_defs.append(("Dev points", [[p] for p in DEV_ORDER if p in lv], 20))
 
-
-def section_rows(costs, levels, combos, trends=None, ranked_rows=None, assign=None):
-    """One row per car section: how strong it is, how much the maps lean on it, how many combos it feeds, and what the next step costs."""
-    trends, ranked_rows = trends or {}, ranked_rows or []
-    status = L.combo_status(levels, combos)
-    rows = []
-    maps_total = max(1, sum(1 for r in ranked_rows if str(r.get("Priority", "")).strip()))
-    for c in SECTIONS:
-        parts = [p for p in levels if L.PART_CAT.get(p) == c]
-        if not parts:
+    steps, stages, cum = [], [], 0.0
+    for label, tiers, cap in stage_defs:
+        row = {"Stage": label, "Steps": 0, "Coins": 0.0, "State": ""}
+        if label == "Pit upgrades" and not group_a:
+            row["State"] = "Ignore"
+            stages.append(row)
             continue
-        avg = sum(min(levels[p], 10) for p in parts) / len(parts)
-        weakest = min(parts, key=lambda p: levels[p])
-        name = L.CATEGORY[c]
-        leaning = sum(1 for r in ranked_rows if str(r.get("Priority", "")).strip().lower() == RANKED_COL.get(c, "").lower()) if c in RANKED_COL else 0
-        fed = sum(1 for s in status if any(p in s["parts"] for p in parts))
-        nxt = [s for s in (value_steps(costs, {p: levels[p] for p in levels}, combos, trends, top=60, assign=assign)) if len(s["_moves"]) == 1 and L.PART_CAT.get(s["_p"]) == c]
-        best = nxt[0] if nxt else None
-        c5, c10 = L.unlock_cost(costs, levels, parts, 5), L.unlock_cost(costs, levels, parts, 10)
-        need = (10 - avg) / 10
-        demand = leaning / maps_total
-        main_gap = 0.0  # how far the data says the section's lead part still has to go
-        if c in MAIN_OF:
-            want, _ = L.want_level(MAIN_OF[c], trends, "car")
-            if want is not None:
-                main_gap = min(1.0, max(0.0, (want - levels.get(MAIN_OF[c], 0)) / 10))
+        while True:
+            pick = None
+            for tier in tiers:   # the highest tier with something left to buy
+                cands = []
+                for p in tier:
+                    if lv[p] >= cap or (label == "Dev points" and lv[p] < 10):
+                        continue
+                    by, total, pts = L.plan_cost(costs, lv, {p: lv[p] + 1})
+                    if label == "Dev points" and L.dev_used(costs, lv) + pts > L.DEV_CAP:
+                        continue
+                    cands.append((total, -len(uses.get(p, [])), p, pts))
+                if cands:
+                    pick = min(cands)
+                    break
+            if not pick:
+                break
+            total, _, p, pts = pick
+            before = dict(lv)
+            lv[p] += 1
+            cum += total
+            row["Steps"] += 1
+            row["Coins"] += total
+            fx = _effects(costs, combos, before, lv)
+            if fx:
+                why = "; ".join(fx)
+            elif label == "Dev points":
+                why = f"dev upgrade: {pts:g} dev point(s)"
+            elif label == "Pit upgrades":
+                why = "pit stop speed"
+            elif label == "Mains to 10":
+                why = "main part, needed at 10 before the combos"
+            else:
+                need = uses.get(p, [])
+                why = "toward " + ", ".join(need[:3]) if need else "toward a combo"
+            steps.append({"Order": len(steps) + 1, "Stage": label, "Upgrade": f"{p} {before[p]}→{lv[p]}", "Coins": total, "Running total": cum, "Dev points": pts, "Why": why,
+                          "_p": p, "_to": lv[p], "_moves": {p: lv[p]}})
+        stages.append(row)
+    nxt = True
+    for row in stages:   # the first stage that still has something to buy is the one to work on
+        if row["State"]:
+            continue
+        if row["Steps"] and nxt:
+            row["State"], nxt = "Next", False
         else:
-            gaps = [(L.want_level(p, trends, "car")[0], levels[p]) for p in parts]
-            gaps = [max(0.0, (w - cur) / 10) for w, cur in gaps if w is not None]
-            main_gap = min(1.0, sum(gaps) / len(gaps)) if gaps else 0.0
-        score = (0.45 * need + 0.30 * demand + 0.15 * main_gap + 0.10 * min(fed, 6) / 6) * (0.6 if c == "P" else 1.0)
-        rows.append({"Section": name, "Average level": round(avg, 1), "Weakest part": f"{weakest} {levels[weakest]}", "Maps leaning on it": leaning,
-                     "Combos it feeds": fed, "All to 5": c5, "All to 10": c10,
-                     "Best next step": f"{best['Step']} ({best['Coins']:,.0f})" if best else "done", "_coins": best["Coins"] if best else None, "_score": round(score, 3), "_c": c, "_parts": parts})
-    rows.sort(key=lambda r: -r["_score"])
-    for i, r in enumerate(rows):
-        r["Verdict"] = "Feed this first" if i == 0 else ("Next" if i == 1 else "Later")
-    return rows
-
-
-def compare_takes(costs, levels, combos, trends=None, ranked_rows=None, assign=None):
-    """The first pick of each take, side by side, with a one-line reason. -> list of dicts (Take, Pick, Coins, Why)."""
-    out = []
-    cb = combo_takes(costs, levels, combos, assign)
-    if cb:
-        r = cb[0]
-        out.append({"Take": "Combos", "Pick": f"{r['Combo']}: {r['Raise']}", "Coins": r["Coins"], "Why": f"cheapest strength: {r['Coins per 10%']:,.0f} coins per 10% ({r['Strength']})"})
-    sec = section_rows(costs, levels, combos, trends, ranked_rows, assign)
-    if sec:
-        r = sec[0]
-        out.append({"Take": "Section", "Pick": f"{r['Section']}: {r['Best next step']}", "Coins": r.get("_coins"),
-                    "Why": f"weakest area for what the maps ask ({r['Maps leaning on it']} maps lean on it, average level {r['Average level']})"})
-    v = value_steps(costs, levels, combos, trends, top=1, assign=assign)
-    if v:
-        r = v[0]
-        out.append({"Take": "Best value now", "Pick": r["Step"], "Coins": r["Coins"], "Why": r["Why"]})
-    return out
+            row["State"] = "Waiting" if row["Steps"] else "Done"
+    return steps, stages
 
 
 def targets_after(levels, steps):

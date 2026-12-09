@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      3.5
+// @version      3.6
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -182,8 +182,18 @@ var RUN = (function () {
     else if (left.some(function (v) { return v !== 0; })) errs.push("points left " + left.join("/") + " (expected 0/0/0)");
     return errs.join("; ");
   }
+  // ---- after a race: the game's results screen is drawn on a canvas whose only button ("< Back") closes the room and lands on the Ranked menu; opening the room's own link instead returns to the same lobby
+  function roomOf(search) { var m = /[?&]room=([A-Za-z0-9]{4,12})/.exec(String(search || "")); return m ? m[1] : ""; }
+  // r = {back, room, t}. -> "none" (not returning to a room) | "reuse" (the room's lobby is open: carry on in it) | "wait" | "gone" (the room closed or did not open in time: carry on from the Ranked screen)
+  function backStep(r, st, search, text, now) {
+    if (!r || !r.back) return "none";
+    if (st === "lobby" && r.room && roomOf(search) === r.room) return "reuse";
+    if (/room no longer exists/i.test(String(text || "")) || now - (r.t || 0) > 25000) return "gone";
+    return "wait";
+  }
+  function sameRoom(r, laps) { return !!(r && r.room && r.roomLaps && laps && Number(laps) === Number(r.roomLaps)); }   // the lap count is fixed when a room is created
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+  return { parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==
 
@@ -805,10 +815,13 @@ var RK = (function () {
       var st = RUN.state();
       if (r.stage === "racing") {
         if (done && rec && lastSentId === raceId(rec) && /Run upload: \d+ run/.test(appStatus)) {
-          r.count = (r.count || 0) + 1; r.stage = "idle"; r.item = null; rput(r);
-          if (r.count >= RUNNER_MAX_RACES) { rstop(r.count + " races done"); return; }
-          runnerStatus = "race " + r.count + " saved; next one in a few seconds";
-          setTimeout(function () { location.href = "/live"; }, 5000);
+          r.count = (r.count || 0) + 1; r.stage = "idle"; r.item = null; r.t = Date.now();
+          // The results screen's own "< Back" closes the room and lands on the Ranked menu, so go back to the room by its link instead: that is the lobby the race started from
+          r.back = !!r.room; r.closing = r.count >= RUNNER_MAX_RACES; rput(r);
+          if (!r.room && r.closing) { rstop(r.count + " races done"); return; }
+          runnerStatus = "race " + r.count + " saved; " + (r.room ? "back to the lobby" : "next one") + " in a few seconds";
+          var room = r.room;
+          setTimeout(function () { location.href = room ? "/live?room=" + encodeURIComponent(room) : "/live"; }, 5000);
         } else if (done && /no lap times|could not read/.test(appStatus)) rstop("the race could not be turned into a run: " + appStatus);
         else if (/rejected/.test(appStatus)) rstop("the sheet script rejected the race: " + appStatus);
         else if ((!rec || !rec.n) && Date.now() - r.t > 90000) rstop("the race started but this script heard nothing from it (the page opened its race connection before the script ran). Reload the game page so the script loads first; in Tampermonkey set Settings > Config mode > Advanced > Inject mode to Instant");
@@ -817,8 +830,16 @@ var RK = (function () {
         return;
       }
       if (r.stage === "idle") {
+        var bs = RUN.backStep(r, st, location.search, document.body ? document.body.innerText : "", Date.now());
+        if (bs === "wait") { runnerStatus = "going back to the lobby"; return; }
+        if (bs === "gone") {   // the room closed (or never reopened): finish, or carry on from the Ranked screen with a new room
+          if (r.closing) { rstop(r.count + " races done"); return; }
+          r.back = false; r.room = ""; r.t = Date.now(); rput(r);
+          if (!/\/live\/?$/.test(location.pathname) || /[?&]room=/.test(location.search)) { location.href = "/live"; return; }
+        }
+        if (bs === "reuse" && r.closing) { rstop(r.count + " races done"); return; }   // done: rstop leaves the room it is in
         if (st === "other" && !/\/live/.test(location.pathname)) { location.href = "/live"; return; }
-        if (st === "lobby" && !r.item) { var lv = RUN.findBtn(/leave the room/i); if (lv) { runnerStatus = "leaving the previous room"; lv.click(); return; } }
+        if (st === "lobby" && !r.item && bs !== "reuse") { var lv = RUN.findBtn(/leave the room/i); if (lv) { runnerStatus = "leaving the previous room"; lv.click(); return; } }
         if (st !== "live" && st !== "lobby") { if (Date.now() - (r.t || 0) > 90000) rstop("the game page is not on the Ranked screen (is a race or another page open?)"); return; }
         runnerStatus = "asking the sheet for the next test";
         var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }, r.dry); });
@@ -826,8 +847,18 @@ var RK = (function () {
         if (got.none) { rstop(got.reason); return; }
         r.item = got.item; r.laps = Number(got.laps) || 0; r.plan = RUN.parseKey(got.item.key);
         if (!r.plan) { rstop("the plan row has no usable setup: " + got.item.key); return; }
-        r.stage = st === "lobby" ? "lobby" : "dialog"; r.t = Date.now(); rput(r);
+        r.t = Date.now();
+        if (bs === "reuse" && RUN.sameRoom(r, r.laps)) { r.stage = "lobby"; r.back = false; rput(r); runnerStatus = "same lobby again for " + r.item.planId; return; }   // same room, same lap count: only the setup changes
+        r.back = false;
+        if (st === "lobby") { r.room = ""; r.stage = "leaving"; rput(r); var lv2 = RUN.findBtn(/leave the room/i); if (lv2) lv2.click(); return; }   // a different lap count needs a new room
+        r.stage = "dialog"; rput(r);
         if (st === "live") { var b = RUN.findBtn(/create room/i); if (b) b.click(); }
+        return;
+      }
+      if (r.stage === "leaving") {
+        if (st === "lobby") { if (Date.now() - r.t > 30000) rstop("could not leave the room"); return; }
+        if (st !== "live") { if (Date.now() - r.t > 30000) rstop("the Ranked screen did not open after leaving the room"); return; }
+        var b2 = RUN.findBtn(/create room/i); if (b2) { r.stage = "dialog"; r.t = Date.now(); rput(r); b2.click(); }
         return;
       }
       if (r.stage === "dialog") {
@@ -850,7 +881,7 @@ var RK = (function () {
         var ready = RUN.findBtn(/^ready up$/i); if (ready) { ready.click(); await RUN.sleep(1500); }
         var go = RUN.findBtn(/^start$/i);
         if (!go) { rstop("no Start button (is this room hosted by you?)"); return; }
-        go.click(); r.stage = "racing"; r.t = Date.now(); rput(r);
+        go.click(); r.stage = "racing"; r.t = Date.now(); r.room = RUN.roomOf(location.search) || r.room || ""; r.roomLaps = r.laps; rput(r);   // the room's code, to come back to after the flag
       }
     } catch (e) { rstop("error: " + e); }
     finally { runnerBusy = false; }

@@ -58,6 +58,7 @@ import pll_catalog as CAT
 import pll_testloop as TL
 import pll_claim as PCL
 import pll_trends as TR
+import pll_tables as PT
 import pll_art as ART
 import pll_ranked as RK
 import pll_link as PLK
@@ -130,8 +131,6 @@ NUM_CFG = {
     "Spread": st.column_config.NumberColumn("Spread", format="%.2f"),
     "Coins": st.column_config.NumberColumn("Coins", format="%d"),
 }
-NUM_FMT = {"Composite": "{:.2f}", "Avg composite": "{:.2f}", "Daily AVG": "{:.1f}", "Ballast": "{:.2f}", "Daily Skill": "{:.1f}", "Ladder Skill": "{:.2f}", "Vej": "{:.1f}",
-           "Spread": "{:.2f}", "Median composite": "{:.2f}", "Median Daily average": "{:.1f}", "Best Daily average": "{:.1f}", "Tier gap": "{:.0f}"}
 
 
 def _tel_default(lap_df, names, me, extra=3):
@@ -155,12 +154,17 @@ def _slots(key, picks):
 
 
 def show_table(df, **kw):
-    """One look for every standings table: the same decimals for the same column everywhere, and a dash instead of 'None' where there is no value yet."""
-    df = df.copy()
-    fm = {c: f for c, f in NUM_FMT.items() if c in df.columns}
-    for c in fm:
-        df[c] = pd.to_numeric(df[c], errors="coerce")
-    st.dataframe(df.style.format(na_rep="–").format(fm, na_rep="–"), hide_index=True, width="stretch", **kw)
+    """One look for every standings table (pll_tables): medal chips for the top three, team colour pills, a small bar under values where lower is better, and a dash where there is no value yet."""
+    try:
+        st.markdown(PT.table_html(df), unsafe_allow_html=True)
+    except Exception:   # never lose a table over its styling
+        df = df.copy()
+        fm = {c: f for c, f in PT.FORMATS.items() if c in df.columns}
+        for c in fm:
+            df[c] = pd.to_numeric(df[c], errors="coerce")
+        st.dataframe(df.style.format(na_rep="–").format(fm, na_rep="–"), hide_index=True, width="stretch", **kw)
+
+
 THEMES = {
     "Edge": dict(bg="#0B2E22", text="#F2F4F8", hero_bg="#1E8E3E", hero_text="#FFFFFF", card="#12402F", border="#1E6B4A", accent="#2ECC71"),
     "BMW": dict(bg="#0A3A7A", text="#FFFFFF", hero_bg="#D4AF37", hero_text="#1A1A1A", card="#0F4A9A", border="#2F66B3", accent="#D4AF37"),
@@ -316,6 +320,45 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 .prow .pb{{width:64px;height:6px;border-radius:4px;background:{t['border']};overflow:hidden}}
 .prow .pb div{{height:100%}}
 .csec{{font-size:.7rem;text-transform:uppercase;letter-spacing:.06em;opacity:.65;margin-top:8px}}
+.ptw{{overflow:auto;max-height:640px;border:1px solid {t['border']};border-radius:14px;margin:4px 0 12px;box-shadow:0 4px 14px rgba(0,0,0,.22);background:{t['card']}88}}
+.ptbl{{width:100%;border-collapse:separate;border-spacing:0;font-size:.88rem}}
+.stApp .ptbl th{{position:sticky;top:0;z-index:1;background:{t['card']};text-align:left;font:700 .68rem 'Inter',sans-serif;letter-spacing:.1em;text-transform:uppercase;
+  padding:9px 12px;border-bottom:2px solid {t['accent']};white-space:nowrap;opacity:1}}
+.stApp .ptbl td{{padding:7px 12px;border-bottom:1px solid {t['border']}55;vertical-align:middle;white-space:nowrap}}
+.ptbl th.n,.ptbl td.n{{text-align:right}}
+.ptbl th.c,.ptbl td.c{{text-align:center}}
+.ptbl tbody tr{{box-shadow:inset 3px 0 0 var(--c,transparent);transition:background .12s}}
+.ptbl tbody tr:nth-child(even){{background:rgba(255,255,255,.035)}}
+.ptbl tbody tr:hover{{background:{t['accent']}22}}
+.ptbl tbody tr.mine{{background:{t['accent']}1f}}
+.ptbl tbody tr:last-child td{{border-bottom:0}}
+.stApp .ptbl .rk{{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:28px;padding:0;border-radius:999px;font:700 .82rem 'Rajdhani',sans-serif;background:rgba(127,127,127,.22)}}
+.stApp .ptbl .rk.g{{background:linear-gradient(145deg,#FFE27A,#D4A017);color:#2a1f00}}
+.stApp .ptbl .rk.s{{background:linear-gradient(145deg,#F1F3F6,#A9B0BA);color:#1d2228}}
+.stApp .ptbl .rk.b{{background:linear-gradient(145deg,#E9B07C,#A8693A);color:#2a1606}}
+.stApp .ptbl .tm{{display:inline-flex;align-items:center;gap:6px;padding:2px 10px 2px 8px;border-radius:999px;font-size:.76rem;font-weight:700;background:color-mix(in srgb,var(--c) 22%,transparent);border:1px solid color-mix(in srgb,var(--c) 60%,transparent)}}
+.ptbl .tm:before{{content:"";width:8px;height:8px;border-radius:50%;background:var(--c)}}
+.ptbl .pv{{font-variant-numeric:tabular-nums;font-weight:600}}
+.ptbl .pb{{display:block;height:4px;margin:3px 0 0 auto;width:72px;border-radius:3px;background:rgba(127,127,127,.25);overflow:hidden}}
+.ptbl .pb i{{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,color-mix(in srgb,var(--c,{t['accent']}) 55%,transparent),var(--c,{t['accent']}))}}
+.ptbl .mute{{opacity:.4}}
+.ptbl .you{{margin-left:6px;font-size:.8rem}}
+.pnext{{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;background:linear-gradient(135deg,{t['card']},{t['bg']}aa);border:1px solid {t['border']};
+  border-left:6px solid {t['accent']};border-radius:16px;padding:14px 20px;margin:6px 0 10px;box-shadow:0 6px 20px rgba(0,0,0,.3)}}
+.pnext small{{flex-basis:100%;font-size:.7rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;opacity:.65}}
+.pnext b{{font:700 1.9rem 'Rajdhani',sans-serif;letter-spacing:.02em}}
+.pnext .pcoins{{font-weight:700;color:{t['accent']}}}
+.pnext i{{font-style:normal;font-size:.82rem;opacity:.75}}
+.pstages{{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:0 0 12px}}
+.pstage{{background:{t['card']};border:1px solid {t['border']};border-radius:12px;padding:8px 12px;position:relative;overflow:hidden}}
+.pstage small{{display:block;font-size:.64rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;opacity:.6}}
+.pstage b{{display:block;font:700 1.05rem 'Rajdhani',sans-serif}}
+.pstage span{{font-size:.72rem;opacity:.75}}
+.pstage.next{{border-color:{t['accent']};box-shadow:0 0 0 1px {t['accent']}88,0 4px 14px {t['accent']}33}}
+.pstage.next small{{color:{t['accent']};opacity:1}}
+.pstage.done{{opacity:.55}}
+.pstage.ignore{{opacity:.5;border-style:dashed}}
+.pstage.ignore b{{text-decoration:line-through}}
 .hero .htag{{font-size:.74rem;font-weight:700;letter-spacing:.18em;text-transform:uppercase;opacity:.8}}
 {art_css}
 .flagbar{{height:10px;border-radius:6px;margin:0 0 14px;opacity:.85;
@@ -1718,6 +1761,22 @@ def profile_overview(d, name, pairs):
     combo_board(d, levels, title="Combos")
 
 
+def plan_html(steps, stages, group_a):
+    """The planner's header: the next upgrade as one card, and the stages of the list as a strip (done, next, waiting, ignored)."""
+    nxt = steps[0] if steps else None
+    card = ""
+    if nxt:
+        card = (f'<div class="pnext"><small>Buy next</small><b>{html_mod.escape(nxt["Upgrade"])}</b>'
+                f'<span class="pcoins">{nxt["Coins"]:,.0f} coins' + (f' · {nxt["Dev points"]:g} dev point(s)' if nxt["Dev points"] else "") + '</span>'
+                f'<i>{html_mod.escape(nxt["Stage"])}: {html_mod.escape(nxt["Why"])}</i></div>')
+    chips = []
+    for r in stages:
+        label = {"Next": "Working on this", "Waiting": "Later", "Done": "Done", "Ignore": "Ignore for now"}[r["State"]]
+        extra = f'{r["Steps"]} upgrades · {r["Coins"]:,.0f} coins' if r["Steps"] else ("not in Group A" if r["State"] == "Ignore" else "nothing left")
+        chips.append(f'<div class="pstage {r["State"].lower()}"><small>{label}</small><b>{html_mod.escape(r["Stage"])}</b><span>{extra}</span></div>')
+    st.markdown(card + '<div class="pstages">' + "".join(chips) + "</div>", unsafe_allow_html=True)
+
+
 def tab_planner(d, name):
     st.caption("Edit Current to match the real car: changes are written to the sheet automatically. Edit Target to plan and price upgrades. Mains can go to 20; levels above 10 are dev upgrades.")
     sheet_cur = car_levels(d, name)
@@ -1726,60 +1785,38 @@ def tab_planner(d, name):
         sheet_cur = {p: 0 for p in car_parts(d)}
     parts = list(sheet_cur)
     costs_, combos_ = d["costs"], d["costs"]["combos"]
-    try:
-        trends = trends_for(d)
-    except Exception:
-        trends = {}
-    ranked_rows = d["ranked"].to_dict("records") if "ranked" in d and not d["ranked"].empty else []
-    rec = AD.combo_takes(costs_, sheet_cur, combos_, d.get("assign"))
-    val = AD.value_steps(costs_, sheet_cur, combos_, trends, top=8, assign=d.get("assign"))
-    sec = AD.section_rows(costs_, sheet_cur, combos_, trends, ranked_rows, d.get("assign"))
-    st.markdown("**What to upgrade next: four ways to look at it**")
-    if trends.get("drivers_with_data"):
-        st.caption(f"Based on your car, {trends['drivers_with_data']} drivers with data, and what the Ranked maps ask for. Pick a view, then start the targets below from it.")
-    t_val, t_cmb, t_sec, t_cmp = st.tabs(["Best value now", "Combos", "By section", "Side by side"])
-    with t_val:
-        st.caption("Each step is scored on what it gives for its coins today: how many levels it closes toward what the data asks (a blend of the better drivers, the league average and the Ranked maps, each weighted by how many drivers back it), plus how far it moves a combo. Higher value is better.")
-        if val:
-            st.dataframe(pd.DataFrame(val)[["Step", "Coins", "Combos", "Why", "Value"]], hide_index=True, width="stretch", column_config=NUM_CFG)
-        else:
-            st.caption("Nothing left to buy.")
-    with t_cmb:
-        st.caption("Unlock means every listed part at 5, complete means every part at 10. Ranked by coins for each 10% of combo strength. 'Also lifts' lists other combos that share a part you would raise.")
-        if rec:
-            st.dataframe(pd.DataFrame(rec).drop(columns=["_parts", "_target", "_gain"]), hide_index=True, width="stretch", column_config=NUM_CFG)
-        else:
-            st.caption("Every combo is complete.")
-    with t_sec:
-        st.caption("Which area is worth feeding. It weighs how weak the area is, how many Ranked maps lean on it, the gap to what the data asks, and how many combos it feeds. Pit counts less because maps do not rank on it.")
-        if sec:
-            st.dataframe(pd.DataFrame(sec).drop(columns=["_score", "_c", "_parts", "_coins"], errors="ignore"), hide_index=True, width="stretch", column_config=NUM_CFG)
-    with t_cmp:
-        cmpr = AD.compare_takes(costs_, sheet_cur, combos_, trends, ranked_rows, d.get("assign"))
-        if cmpr:
-            st.dataframe(pd.DataFrame(cmpr), hide_index=True, width="stretch", column_config=NUM_CFG)
-            st.caption("The views often disagree. Combos buy the biggest jump in one go, a section builds a base the maps lean on, and best value is the cheapest gain this minute.")
+    with st.container(border=True):   # the one question the list needs: pit upgrades only pay off for a player who is in the top group every round
+        st.markdown("**Pit upgrades: one quick question**")
+        grp = st.radio("Are you in Group A consistently?", ["Yes", "No"], index=1, horizontal=True, key=f"grpa_{name}",
+                       help="Pit upgrades only pay off for a player who races in the top group round after round.")
+        if grp == "No":
+            st.caption("Then ignore the Pit upgrades for now. They are left out of the list below; switch to Yes once you are in Group A round after round.")
+    steps, stages = AD.priority_plan(costs_, sheet_cur, combos_, d.get("assign"), group_a=grp == "Yes")
+    plan_html(steps, stages, grp == "Yes")
+    if steps:
+        total_left = steps[-1]["Running total"]
+        st.caption(f"{len(steps)} single upgrades left in this list, {total_left:,.0f} coins in all. The first one is the next thing to buy.")
+        shown = st.slider("How many of the next upgrades to show", 5, min(len(steps), 60), min(12, len(steps)), key=f"plan_n_{name}") if len(steps) > 5 else len(steps)
+        st.dataframe(pd.DataFrame(steps[:shown])[["Order", "Stage", "Upgrade", "Coins", "Running total", "Why"]], hide_index=True, width="stretch", column_config={
+            "Coins": st.column_config.NumberColumn("Coins", format="%d"), "Running total": st.column_config.NumberColumn("Running total", format="%d")})
+    else:
+        st.success("Nothing left in the list for this car.")
     stats_block(d, name)
 
     plans = plans_for(name)
     opts = ["Start fresh"] + [f"{pl['Plan name']} ({pl['Status']}, {pl['Updated'] or pl['Date']})" for _, pl in plans]
     pick = st.selectbox("Reopen a saved plan", opts, key=f"pl_open_{name}")
     reopened = plans[opts.index(pick) - 1][1] if pick != opts[0] else None
-    srcs = ["My current car"] + (["Best value: the first 3 picks"] if val else []) + [f"Section: {r['Section']}, every part to 10" for r in sec[:2] if r["All to 10"] > 0] \
-        + [f"Combo: {r['Combo']} ({r['Step'].lower()})" for r in rec[:6]]
+    srcs = ["My current car"] + ([f"The list: the next {n} upgrades" for n in (3, 10, 25) if len(steps) > n] + [f"The list: all {len(steps)} upgrades"] if steps else [])
     src = st.selectbox("Start the targets from", srcs, key=f"pl_src_{name}", disabled=reopened is not None)
     start = dict(sheet_cur)
     if reopened:
         lv = L.parse_levels(reopened["Levels"])
         start = {p: lv.get(p, sheet_cur[p]) for p in parts}
-    elif src.startswith("Best value"):
-        start = AD.targets_after(sheet_cur, val[:3])
-    elif src.startswith("Section: "):
-        r = next(x for x in sec if src.startswith(f"Section: {x['Section']},"))
-        start = L.targets_for_combo(sheet_cur, r["_parts"], 10)
-    elif src.startswith("Combo: "):
-        r = next(x for x in rec if src.startswith(f"Combo: {x['Combo']} "))
-        start = L.targets_for_combo(sheet_cur, r["_parts"], r["_target"])
+    elif src.startswith("The list: the next "):
+        start = AD.targets_after(sheet_cur, steps[:int(src.split()[4])])
+    elif src.startswith("The list: all "):
+        start = AD.targets_after(sheet_cur, steps)
     auto_key = f"auto_{name}"
     pb_box()
     if ai_on():
@@ -2297,7 +2334,7 @@ def scan_profiles(d, drivers, write, profs=None):
         info = d["handles"].get(drv, {})
         h = info.get("handle", "")
         res = {"Driver": drv, "Handle": h, "Status": "", "Filled": 0, "Notes": [], "writes": []}
-        if not h:
+        if not h and not (profs or {}).get(drv):
             res["Status"] = "No handle set"
             out.append(res)
             continue
@@ -2336,12 +2373,16 @@ def scan_profiles(d, drivers, write, profs=None):
     return out
 
 
+SCAN_BATCH = 12   # drivers one results scan takes (a profile read each, then one batched write per tab)
+
+
 def sync_handles_panel(d):
     """Admin: read every team page on the game site, fill blank handles on Settings, and (optionally) scan every driver's results."""
     with st.expander("Sync handles from PLL (all teams)", expanded=not any(v.get("handle") for v in d["handles"].values())):
         st.caption("Reads each team's page on the game site, matches members to your roster by name, and fills blank handles. Handles already saved are never changed. "
                    "Matches by name are filled; single leftovers are shown as guesses for you to tick.")
-        also = st.checkbox("Also scan every driver's results afterwards (Daily, Vej, ladder tier)", value=True, key="shp_scan")
+        also = st.checkbox(f"Also scan results afterwards (Daily, Vej, ladder tier) for the {SCAN_BATCH} drivers scanned longest ago", value=False, key="shp_scan",
+                           help="Scanning every driver at once gets slower with every driver on the roster and can run into Google's write limit, so it goes in batches. Run it again for the next batch, or pick drivers by hand under Update race results.")
         if st.button("Sync handles now", type="primary", key="shp_go"):
             try:
                 with st.spinner("Reading team pages..."):
@@ -2405,7 +2446,7 @@ def sync_handles_panel(d):
                 st.session_state.pop("shp_out", None)
                 if also:
                     with st.spinner("Scanning results..."):
-                        res = scan_profiles(d, [x for x in d["handles"] if d["handles"][x].get("handle")], write=True)
+                        res = scan_profiles(d, sorted((x for x in d["handles"] if d["handles"][x].get("handle")), key=lambda x: d["handles"][x].get("last") or "")[:SCAN_BATCH], write=True)
                     st.session_state["shp_done"] = f"Saved {len(todo)} handle(s); scanned {sum(1 for r in res if r['Status'] == 'Scanned')} driver(s), filled {sum(r['Filled'] for r in res)} cell(s)."
                 else:
                     st.session_state["shp_done"] = f"Saved {len(todo)} handle(s)."
@@ -2464,7 +2505,7 @@ def tab_scan(d, drivers, default):
         for r in res:
             for n in r["Notes"]:
                 st.caption(f"{r['Driver']}: {n}")
-    st.caption("Ladder placements per day are usually not on the profile, so Ladder only gets the league tier unless the site lists a ladder race.")
+    st.caption("The public profile has no ladder rounds, so this scan only gives Ladder the league tier. Syncing a connected game account (Account settings) also fills each ladder round's finish.")
     st.divider()
     ballast_panel(d, drivers, default)
     if st.button("Fill ballast gaps for these drivers", key=f"bal_fill_{default}", help="Eases the last reading off over 5 days, or fills 0, for blank days up to tomorrow."):
@@ -3774,8 +3815,27 @@ def ensure_driver_tabs(d):
     return list(fresh.values())
 
 
-def apply_sync(d, drv, g, inv, cards, eq_cards, left):
-    """After a sync: the driver's page in PLLDrivers, the Stash tab and the Loadout Log all take what the game says. Returns what happened, one line each.
+def apply_results(d, drv, g, rounds):
+    """The game account's race results onto PLLTrack: Daily and Vej finishes, the real ladder rounds (the race finish of each round) and the league tier.
+    Only blank cells and cells that differ from the game are written. -> one line for the sync notes."""
+    res = scan_profiles(d, [drv], write=True, profs={drv: PLG.to_profile(g, rounds)})[0]
+    lad = g.get("ladder") or {}
+    got = sum(1 for w in res["writes"] if w["tab"] == "Ladder")
+    bits = [f"{res['Filled']} result cell(s) written ({got} on Ladder)" if res["Status"] == "Scanned" else (res["Status"] or "nothing to write")]
+    if lad.get("tier") is not None:
+        bits.append(f"league tier {lad['tier']}")
+    if rounds:
+        bits.append(f"{len(rounds)} ladder round(s) read")
+    elif lad.get("href"):
+        bits.append("no ladder rounds found on the league page")
+    missing = [n for n in res["Notes"] if n.startswith("No ") and "column" in n]
+    if missing:
+        bits.append(missing[0])
+    return "Results: " + ", ".join(bits) + "."
+
+
+def apply_sync(d, drv, g, inv, cards, eq_cards, left, rounds=None):
+    """After a sync: the driver's page in PLLDrivers, the Stash tab, the Loadout Log and the race results (Daily, Vej, Ladder) all take what the game says. Returns what happened, one line each.
     Each part runs on its own, so one failing does not stop the others."""
     out = []
     try:
@@ -3823,6 +3883,10 @@ def apply_sync(d, drv, g, inv, cards, eq_cards, left):
             out.append("Nothing is equipped in the game, so no loadout was logged.")
     except Exception as e:
         out.append(f"Loadout not written: {why(e, 160)}")
+    try:
+        out.append(apply_results(d, drv, g, rounds or []))
+    except Exception as e:
+        out.append(f"Results not written: {why(e, 160)}")
     load.clear()
     return out
 
@@ -3856,7 +3920,7 @@ def _pll_results(g, inv, d, rounds=None, sx=""):
             st.caption("📄 " + line)
     if drv and d and st.button(f"Copy this to {drv}'s page, stash and loadout", key="plk_page_btn"+sx):
         try:
-            st.session_state["plk_page"+sx] = apply_sync(d, drv, g, inv, cards, eq_cards, left)
+            st.session_state["plk_page"+sx] = apply_sync(d, drv, g, inv, cards, eq_cards, left, rounds)
             st.rerun()
         except Exception as e:
             st.error(f"The driver page was not written: {why(e, 300)}")
@@ -4176,7 +4240,7 @@ def link_sync(d, owner, saved, only_unmatched=False):
         notes.append(f"Sync log not written: {why(e, 160)}")
     _wallets_from_sheet.clear()
     if d and dv:
-        notes += apply_sync(d, dv, g, inv, cds, eqc, lft)
+        notes += apply_sync(d, dv, g, inv, cds, eqc, lft, rounds)
     return {"state": "ok", "g": g, "inv": inv, "rounds": rounds, "notes": notes, "driver": tracked, "ident": ident, "outside": bool(d and tracked and not roster_hit)}
 
 
@@ -4190,7 +4254,7 @@ def sync_all(d, owners=None, only_unmatched=False):
     bar = st.progress(0.0, text=f"Syncing {len(owners)} game account(s)")
     for n, owner in enumerate(owners):
         bar.progress(n / max(len(owners), 1), text=f"Syncing {owner} ({n + 1} of {len(owners)})")
-        row = {"Game account": owner, "Player": "-", "Game team": "-", "Driver": "-", "Result": "", "Detail": ""}
+        row = {"Game account": owner, "Player": "-", "Game team": "-", "Driver": "-", "Result": "", "Results and ladder": "", "Detail": ""}
         for attempt in (1, 2):
             try:
                 saved = link_load(owner)
@@ -4211,7 +4275,8 @@ def sync_all(d, owners=None, only_unmatched=False):
                     row.update(Result="Not read", Detail="The garage page did not look the way I expect.")
                 else:
                     bad = [x for x in res["notes"] if "not written" in x or "No driver" in x]
-                    row.update(Driver=res["driver"] or "-", Result="Synced" if not bad else "Partly", Detail=" | ".join(bad) if bad else f"{len(res['notes'])} step(s) done")
+                    row.update(Driver=res["driver"] or "-", Result="Synced" if not bad else "Partly", Detail=" | ".join(bad) if bad else f"{len(res['notes'])} step(s) done",
+                               **{"Results and ladder": next((x[len("Results: "):] for x in res["notes"] if x.startswith("Results: ")), "")})
                 break
             except Exception as e:
                 if attempt == 1 and "429" in str(e):
@@ -4330,6 +4395,7 @@ def link_next(owner, used):
 
 
 LINK_MAX = 6
+SYNC_BATCH = 8   # accounts one admin sync run takes: each is several game pages and several sheet writes
 
 
 def catalog_fill_panel():
@@ -4393,17 +4459,30 @@ def pll_link_panel(d=None):
         slots = list(used) + ([owner if n == 1 else f"{owner}#{n}"] if len(used) < LINK_MAX else [])
         st.caption(f"{len(used)} game account(s) connected. You can connect up to {LINK_MAX}, one per account you play.")
         allc = [r for i, r in enumerate(_link_rows() or []) if i and r and r[0] and len(r) > 4 and r[4] == "connected"] if is_admin() else []
-        if allc:
-            if st.button(f"Sync all connected accounts ({len(allc)})", key="plk_all", type="primary", help="Every connected game account on the PLL Links tab, one after the other. Each one updates its driver's page, stash, car and loadout."):
-                st.session_state["plk_all_res"] = sync_all(d)
+        if used and d:   # everyone: all of their own accounts in one go (a full sync, at most LINK_MAX of them)
+            if st.button(f"Sync all my accounts ({len(used)})", key="plk_mine", type="primary",
+                         help="Each of your connected game accounts, one after the other: driver page, car, stats, stash, loadout, and the Daily, Vej and Ladder results with the league tier."):
+                st.session_state["plk_all_res"] = sync_all(d, owners=list(used))
                 st.rerun()
-        if allc:
-            if st.button(f"Add every connected account to Build ({len(allc)})", key="plk_track_last",
-                         help="For each connected game account that is not a roster driver (an individual player, or one tracked earlier only on its PLLDrivers page): reads who it is, adds it as a driver of the login that connected it, "
-                              "then writes its car, stats, stash and loadout so it shows in Build, the planner and every assistant feature. Roster drivers are left alone."):
-                st.session_state["plk_all_res"] = sync_all(d, owners=[r[0] for r in allc], only_unmatched=True)
-                st.rerun()
-        elif used and d:
+        if allc and d:   # admin: choose accounts instead of syncing every connected account at once, which is slow and grows with every player
+            with st.expander(f"Choose accounts to sync ({len(allc)} connected)"):
+                st.caption(f"Pick up to {SYNC_BATCH} at a time. A full sync reads the game's pages for each account and writes to several sheets, so a batch keeps it inside Google's limits and this page's time. "
+                           "The list is ordered by who was synced longest ago.")
+                ordered = sorted(allc, key=lambda r: (r[3] if len(r) > 3 else "") or "")
+                label = {r[0]: f"{r[0]} (synced {r[3]})" if len(r) > 3 and r[3] else f"{r[0]} (never synced)" for r in ordered}
+                st.multiselect("Accounts", list(label), key="plk_pick", format_func=lambda x: label.get(x, x), max_selections=SYNC_BATCH)
+                st.button(f"Pick the {SYNC_BATCH} synced longest ago", key="plk_oldest", on_click=lambda: st.session_state.update(plk_pick=[r[0] for r in ordered[:SYNC_BATCH]]))
+                chosen = list(st.session_state.get("plk_pick") or [])
+                c1, c2 = st.columns(2)
+                if c1.button(f"Sync {len(chosen)} selected", key="plk_sel", type="primary", disabled=not chosen):
+                    st.session_state["plk_all_res"] = sync_all(d, owners=chosen)
+                    st.rerun()
+                if c2.button(f"Add {len(chosen)} selected to Build", key="plk_sel_build", disabled=not chosen,
+                             help="For each selected account that is not a roster driver (an individual player, or one tracked earlier only on its PLLDrivers page): reads who it is, adds it as a driver of the login that connected it, "
+                                  "then writes its car, stats, stash and loadout so it shows in Build, the planner and every assistant feature. Roster drivers are left alone."):
+                    st.session_state["plk_all_res"] = sync_all(d, owners=chosen, only_unmatched=True)
+                    st.rerun()
+        elif used and d and not is_admin():
             if st.button(f"Add my game accounts to Build ({len(used)})", key="plk_add_mine",
                          help="Adds each of your connected game accounts as a driver of this login (if it is not one yet) and copies its car, stats, stash and loadout, so it shows in Build and the planner."):
                 st.session_state["plk_all_res"] = sync_all(d, owners=list(used), only_unmatched=True)
@@ -4897,7 +4976,7 @@ def tab_standings(d, pairs, admin, role):
         podium(ovr)
         ovr = mark(ovr)
         st.caption("Lower is better. Pair rank orders the CURRENT pairs by their average composite (a pair waiting on a first result is listed last)." + star)
-        show_table(by_rank(ovr))
+        show_table(by_rank(ovr)[["#"] + [c for c in ovr.columns if c not in ("#", "Rank")]])   # the medal chip column replaces the plain Rank
         show_chart(composite_chart(ovr))
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]
     else:
