@@ -49,6 +49,7 @@ import pll_ratelimit as RL
 import pll_discord as PD
 import pll_telemetry as PTL
 import pll_build as PB
+import pll_spend as SP
 import pll_uploads as UP
 import pll_merge as PM
 import pll_social as SOC
@@ -1729,6 +1730,7 @@ def tab_planner(d, name):
         r = next(x for x in rec if src.startswith(f"Combo: {x['Combo']} "))
         start = L.targets_for_combo(sheet_cur, r["_parts"], r["_target"])
     auto_key = f"auto_{name}"
+    pb_box()
     if ai_on():
         with st.expander("Auto build (assistant)"):
             auto_on = st.checkbox("Let the assistant suggest targets for me", key=f"auto_on_{name}",
@@ -3728,6 +3730,8 @@ def _pll_results(g, inv, d, rounds=None, sx=""):
     m[1].metric("Pit Bucks", g["pit_bucks"])
     m[2].metric("Ladder", f"P{lad['rank']} of {lad['of']}" if lad.get("rank") else "-", f"tier {lad['tier']}" if lad.get("tier") is not None else None, delta_color="off")
     m[3].metric("Daily season", f"P{ss['rank']} of {ss['of']}" if ss.get("rank") else "-", delta_color="off")
+    _a = SP.pb_advice(g["pit_bucks"])
+    st.info(_a["headline"][:1].upper() + _a["headline"][1:] + ". " + _a["detail"])
     names = sorted(d["drivers"]["Driver"].tolist()) if d else []
     if not is_admin():
         names = [n for n in names if n in (st.session_state.get("own") or {})]
@@ -3901,11 +3905,8 @@ def rounds_banner(role):
     components.html(PR.banner_html(sched, PR.next_daily_ms(now, hm) if hm else None, now, THEMES.get(tk(role), THEMES["admin"])["accent"], why), height=118)
 
 
-def wallet_card():
-    """Coins and Pit Bucks for the side menu (beta, linked admins): one row per linked game account, fresh from the last sync, else from the last logged one."""
-    if not ((is_admin() or st.session_state.get("user")) and len(link_key()) >= 24):
-        return ""
-    owner = link_owner()
+def _wallet_map(owner):
+    """{slot: (coins, pb, when)} for this owner: last logged rows, overridden by the freshest sync in this session."""
     try:
         w = dict(_wallets_from_sheet(owner))
     except Exception:
@@ -3913,6 +3914,31 @@ def wallet_card():
     for slot, v in (st.session_state.get("plk_wallets") or {}).items():
         if slot == owner or slot.startswith(owner + "#"):
             w[slot] = v
+    return w
+
+
+def pb_box():
+    """Pit Bucks advice for the linked accounts: always the Legendary chest at 100 PB."""
+    if not ((is_admin() or st.session_state.get("user")) and len(link_key()) >= 24):
+        return
+    w = _wallet_map(link_owner())
+    if not w:
+        return
+    rows = SP.pb_rows({k: v[1] for k, v in w.items()})
+    with st.container(border=True):
+        st.markdown("**Pit Bucks: go for the Legendary chest (100 PB)**")
+        for r in rows:
+            a = SP.pb_advice(r["Pit Bucks"], f"Account {r['Account']}" if len(rows) > 1 else "")
+            st.write(a["headline"][:1].upper() + a["headline"][1:])
+            st.caption(a["detail"])
+
+
+def wallet_card():
+    """Coins and Pit Bucks for the side menu (beta, linked admins): one row per linked game account, fresh from the last sync, else from the last logged one."""
+    if not ((is_admin() or st.session_state.get("user")) and len(link_key()) >= 24):
+        return ""
+    owner = link_owner()
+    w = _wallet_map(owner)
     if not w:
         return ""
     slots = sorted(w, key=lambda x: int(x.split("#")[1]) if "#" in x else 1)
@@ -3922,7 +3948,8 @@ def wallet_card():
         coins, pb, when = w[slot]
         tag = f'<small style="opacity:.7;display:block;margin-top:4px">Account {slot.split("#")[1] if "#" in slot else 1}</small>' if len(slots) > 1 else ""
         rows += (f'<div title="{html_mod.escape("Last synced " + str(when))}">{tag}<div style="display:flex;gap:12px;font-weight:700;font-size:.85rem">'
-                 f'<span>{dot("#F5C542")}{coins:,}</span><span>{dot("#5AA9FF")}{pb:,}</span></div></div>')
+                 f'<span>{dot("#F5C542")}{coins:,}</span><span>{dot("#5AA9FF")}{pb:,}</span></div>'
+                 f'<small style="opacity:.75">{"Legendary chest ready" if pb >= SP.LEGENDARY_PB else f"{SP.LEGENDARY_PB - pb} PB to a Legendary chest"}</small></div>')
     return ('<div style="border:1px solid rgba(128,128,128,.3);border-radius:12px;padding:8px 12px;margin:4px 0 8px">'
             '<small style="opacity:.7">Coins &nbsp;·&nbsp; Pit Bucks</small>' + rows + '</div>')
 
@@ -5009,6 +5036,8 @@ ASSISTANT_TOOLS = [
                                                                    "additionalProperties": {"type": "integer"}}}, "required": ["driver", "targets"]}},
     {"name": "league_trends", "description": "What the better half of drivers with data run (stats, car parts) and what Ranked maps ask for, with the sample size.",
      "input_schema": {"type": "object", "properties": {}}},
+    {"name": "pit_bucks_advice", "description": "What to do with Pit Bucks (PB). The answer is always the Legendary chest at 100 PB: how many the balance buys, or how many PB are missing.",
+     "input_schema": {"type": "object", "properties": {"pit_bucks": {"type": "integer"}}, "required": ["pit_bucks"]}},
     {"name": "auto_car_build", "description": "Suggested car targets for a coin budget, using league trends and combos. Returns targets, cost and the ordered path.",
      "input_schema": {"type": "object", "properties": {"driver": {"type": "string"}, "coins": {"type": "integer"}}, "required": ["driver", "coins"]}},
     {"name": "auto_driver_build", "description": "Where to spend N stat points for a driver, using league trends.",
@@ -5055,6 +5084,8 @@ def run_assistant_tool(d, scope, name, args):
         steps, _, _, dev_after = L.upgrade_path(d["costs"], cur, tgt, d["costs"]["combos"], assign=d.get("assign"))
         return {"total_coins": total, "by_group": by, "new_dev_points": pts, "dev_points_after": dev_after, "dev_cap": L.DEV_CAP,
                 "path": [{k: s_[k] for k in ("Step", "Part", "From", "To", "Coins", "Combo effect")} for s_ in steps]}
+    if name == "pit_bucks_advice":
+        return SP.pb_advice(int(args.get("pit_bucks", 0)))
     if name == "auto_car_build":
         if not cur:
             return {"error": "No car data on file for this driver."}

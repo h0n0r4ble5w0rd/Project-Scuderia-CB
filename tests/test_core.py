@@ -608,3 +608,13 @@ def test_changes_ignore_fills():
     new = {"A|Gold": {"Braking": "5%", "Top Speed": "3%"}}
     assert C.diff(old, new) == []   # a blank cell filled in is not a game change
     assert C.diff(old, {"A|Gold": {"Braking": "", "Top Speed": "4%"}})[0][1] == "Changed"
+
+
+def test_pb_advice():
+    import pll_spend as SP
+    a = SP.pb_advice(250)
+    assert a["chests"] == 2 and a["left"] == 50 and "2 Legendary chests for 200 PB" in a["headline"]
+    b = SP.pb_advice(60)
+    assert b["chests"] == 0 and b["need"] == 40 and "40 PB" in b["headline"] and "Do not spend" in b["detail"]
+    assert SP.pb_advice(100)["headline"].startswith("buy 1 Legendary chest")
+    assert SP.pb_rows({"a": 130, "a#2": 20})[1]["Recommendation"].startswith("Save")

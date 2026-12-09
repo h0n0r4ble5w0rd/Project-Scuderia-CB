@@ -1,9 +1,11 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.62"
+BETA_VERSION = "1.0-alpha.63"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.63", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Pit Bucks recommendations: always the Legendary chest",
+         added=["Pit Bucks advice: with 100 PB or more it recommends the Legendary chest (as many as the balance buys), below 100 it says how many PB are missing and to spend nothing else. It shows in the car planner, in the Sync view, as a line under the PB figure in the side menu (one line per linked account) and as an assistant tool."]),
     dict(v="1.0-alpha.62", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Helper: Handling and Engine first, dev upgrades only there; card values read from the game",
          changed=["The helper only recommends dev upgrades (levels 11+) on Engine and Handling. Aero and Reliability stop at 10 in the auto build, the value steps and the advice.",
                   "Combos are prioritised Handling first, then Engine, then Aero (Reliability last): the combo advice is ordered that way, the upgrade path buys Handling-combo parts first, and the auto build and value steps weigh Handling combos most. Your own targets on the Car tab are not limited."],
