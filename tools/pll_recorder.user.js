@@ -828,16 +828,17 @@ var RK = (function () {
     try {
       var st = RUN.state();
       if (r.stage === "racing") {
-        if (done && rec && lastSentId === raceId(rec) && /Run upload: \d+ run/.test(appStatus)) {
+        var cur = !!rec && raceId(rec) !== r.prev;   // this race's recording: the page is not reloaded between races now, so the last race's finished recording is still held until the new one starts
+        if (cur && done && lastSentId === raceId(rec) && /Run upload: \d+ run/.test(appStatus)) {
           r.count = (r.count || 0) + 1; r.stage = "idle"; r.item = null; r.t = Date.now();
           // The results screen's "< Back" and Leave close the room, and opening the room's link after its race is over is refused. Its green "Back to lobby" button is the way back to the lobby the race started from (the loadout is kept), pressed from here without leaving the page
           r.back = !!r.room; r.tc = 0; r.closing = r.count >= RUNNER_MAX_RACES; rput(r);
           if (!r.room && r.closing) { rstop(r.count + " races done"); return; }
           runnerStatus = "race " + r.count + " saved; " + (r.room ? "back to the lobby" : "next one") + " in a few seconds";
           if (!r.room) setTimeout(function () { location.href = "/live"; }, 5000);
-        } else if (done && /no lap times|could not read/.test(appStatus)) rstop("the race could not be turned into a run: " + appStatus);
-        else if (/rejected/.test(appStatus)) rstop("the sheet script rejected the race: " + appStatus);
-        else if ((!rec || !rec.n) && Date.now() - r.t > 90000) rstop("the race started but this script heard nothing from it (the page opened its race connection before the script ran). Reload the game page so the script loads first; in Tampermonkey set Settings > Config mode > Advanced > Inject mode to Instant");
+        } else if (cur && done && /no lap times|could not read/.test(appStatus)) rstop("the race could not be turned into a run: " + appStatus);
+        else if (cur && /rejected/.test(appStatus)) rstop("the sheet script rejected the race: " + appStatus);
+        else if ((!cur || !rec.n) && Date.now() - r.t > 90000) rstop("the race started but this script heard nothing from it (the page opened its race connection before the script ran). Reload the game page so the script loads first; in Tampermonkey set Settings > Config mode > Advanced > Inject mode to Instant");
         else if (Date.now() - r.t > 20 * 60000) rstop("the race did not finish and save within 20 minutes");
         else runnerStatus = "race " + ((r.count || 0) + 1) + " of " + RUNNER_MAX_RACES + (r.item ? " (" + r.item.planId + ")" : "") + " running";
         return;
@@ -845,7 +846,10 @@ var RK = (function () {
       if (r.stage === "idle") {
         var bs = RUN.backStep(r, st, location.search, document.body ? document.body.innerText : "", Date.now());
         if (bs === "wait") { runnerStatus = "going back to the lobby"; return; }
-        if (bs === "click") { r.tc = Date.now(); rput(r); runnerStatus = "pressing Back to lobby"; await RUN.clickToLobby(document); return; }
+        if (bs === "click") {   // only on a finished race's results: a press in the middle of a race could land on a pit or tyre control
+          if (!(rec && done)) { runnerStatus = "waiting for the results screen"; return; }
+          r.tc = Date.now(); rput(r); runnerStatus = "pressing Back to lobby"; await RUN.clickToLobby(document); return;
+        }
         if (bs === "gone") {   // the room closed (or never reopened): finish, or carry on from the Ranked screen with a new room
           if (r.closing) { rstop(r.count + " races done"); return; }
           r.back = false; r.room = ""; r.t = Date.now(); rput(r);
@@ -895,7 +899,7 @@ var RK = (function () {
         var ready = RUN.findBtn(/^ready up$/i); if (ready) { ready.click(); await RUN.sleep(1500); }
         var go = RUN.findBtn(/^start$/i);
         if (!go) { rstop("no Start button (is this room hosted by you?)"); return; }
-        go.click(); r.stage = "racing"; r.t = Date.now(); r.room = RUN.roomOf(location.search) || r.room || ""; r.roomLaps = r.laps; rput(r);   // the room's code, to come back to after the flag
+        r.prev = rec ? raceId(rec) : ""; go.click(); r.stage = "racing"; r.t = Date.now(); r.room = RUN.roomOf(location.search) || r.room || ""; r.roomLaps = r.laps; rput(r);   // the room's code, to come back to after the flag
       }
     } catch (e) { rstop("error: " + e); }
     finally { runnerBusy = false; }
