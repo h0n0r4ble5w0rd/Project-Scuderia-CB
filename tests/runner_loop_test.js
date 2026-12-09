@@ -8,13 +8,13 @@ var S={},B={car:12,driver:18,crew:8},G=${JSON.stringify(stats)},mode='live',star
 function left(g){return B[g]-G[g].reduce((a,n)=>a+S[n]-1,0)}
 function draw(){var h='';
  if(mode=='live')h='<button id=cr>Create room</button>';
- if(mode=='dialog')h='<label>BOTS: 2<input type=range min=0 max=3 value=2></label><label>LAPS: 4<input type=range min=2 max=12 value=4 id=laps></label><select><option>Albert Park Circuit · PIT LANE</option></select><label><input type=checkbox> Pit racing</label><label>CAR SETUP POINTS: 10<input type=range min=2 max=30 value=10 id=car></label><label>DRIVER SETUP POINTS: 10<input type=range min=2 max=40 value=10 id=drv></label><label>PIT CREW POINTS: 6<input type=range min=2 max=20 value=6 id=crew></label><button id=cr2>Create room</button>';
+ if(mode=='dialog')h='<button id=pv onclick="window.__m=(window.__m||[]).concat(1)">PRIVATE Invite-only</button><button id=sp2 onclick="window.__m=(window.__m||[]).concat(2)">SETUP POINTS Level field</button><label>PLAYER SEATS: 4<input type=range min=1 max=4 value=4 id=seats></label><label>BOTS: 2<input type=range min=0 max=3 value=2></label><label>LAPS: 4<input type=range min=2 max=12 value=4 id=laps></label><select><option>Albert Park Circuit · PIT LANE</option></select><label><input type=checkbox> Pit racing</label><button id=cr2>Create room</button>';
  if(mode=='lobby'){h='<button>SOFT</button><button>MED</button><button>HARD</button>';Object.keys(G).forEach(g=>{h+='<div>'+left(g)+' points left</div>';G[g].forEach(n=>{h+='<button aria-label="remove point from '+n+'">-</button><button aria-label="add point to '+n+'">+</button>'})});h+='<button id=ru>Ready up</button><button id=st>Start</button>'}
  if(mode=='race')h='<div>LIVE RACE</div>';
  document.getElementById('root').innerHTML=h;
  var q=id=>document.getElementById(id);
  if(q('cr'))q('cr').onclick=()=>{mode='dialog';draw()};
- if(q('cr2'))q('cr2').onclick=()=>{window.__form={car:q('car').value,drv:q('drv').value,crew:q('crew').value,laps:q('laps').value};mode='lobby';draw()};
+ if(q('cr2'))q('cr2').onclick=()=>{window.__form={laps:q('laps').value,seats:q('seats').value,m:(window.__m||[]).join()};mode='lobby';draw()};
  if(q('st'))q('st').onclick=()=>{started++;mode='race';draw()};
  document.querySelectorAll('button[aria-label]').forEach(b=>b.onclick=()=>{var m=/^(add|remove) point (?:to|from) (.+)$/.exec(b.getAttribute('aria-label'));var n=m[2],g=Object.keys(G).find(k=>G[k].includes(n));
   if(m[1]=='add'&&S[n]<10&&left(g)>0)S[n]++;if(m[1]=='remove'&&S[n]>1)S[n]--;var y=scrollY;draw()})}
@@ -38,7 +38,7 @@ window.__mode=()=>mode;window.__started=()=>started;draw();</script></body>`;
     const S = await p.evaluate(() => window.__S), form = await p.evaluate(() => window.__form), asked = await p.evaluate(() => window.__asked), started = await p.evaluate(() => window.__started());
     const rs = await p.evaluate(() => JSON.parse(window.__store.pll_runner));
     assert.deepStrictEqual(asked, ["next"]);
-    assert.deepStrictEqual(form, { car: "12", drv: "18", crew: "8", laps: "6" });
+    assert.deepStrictEqual(form, { laps: "6", seats: "1", m: "1,2" });
     assert.deepStrictEqual([S.engine, S.handling, S.pace, S.nerve, S["tyre gun"], S["fuel rig"]], [9, 5, 10, 10, 6, 4]);
     if (dry) { assert.strictEqual(started, 0); assert.strictEqual(rs.on, false); }
     else { assert.strictEqual(started, 1); assert.strictEqual(rs.stage, "racing"); assert.strictEqual(rs.on, true); }

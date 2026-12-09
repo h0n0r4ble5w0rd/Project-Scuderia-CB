@@ -53,21 +53,29 @@ var RUN = (function () {
     els.forEach(function (e) { out.push(parseInt(e.textContent, 10)); });
     return out.length >= 3 ? out.slice(0, 3) : null;
   }
-  async function fillDialog(plan, track, laps, doc, pause) {   // the Create room form: bots, laps, track, pit racing and the three point budgets
+  function modeBtn(re, doc) { var l = buttons(doc).filter(function (b) { return re.test(txt(b)); }); return l.length ? l[0] : null; }
+  async function fillDialog(plan, track, laps, doc, pause, seats, bots) {   // the Create room form: PRIVATE + SETUP POINTS tiles, seats, bots, laps, track, pit racing (the point budgets are set in the lobby; older builds had sliders for them here)
     doc = doc || document; pause = pause === undefined ? 120 : pause;
     var set = function (re, v) { var r = rangeBy(re, doc); if (r) { setNative(r, Math.max(Number(r.min || 0), Math.min(Number(r.max || v), v))); } return !!r; };
-    var ok = set(/car setup points/i, plan.budgets.car) & set(/driver setup points/i, plan.budgets.driver) & set(/pit crew points/i, plan.budgets.crew);
+    var priv = modeBtn(/^private\b/i, doc), sp = modeBtn(/^setup points\b/i, doc);
+    if (!priv || !sp) return "the room form's PRIVATE / SETUP POINTS tiles were not found";
+    priv.click(); sp.click();
+    await sleep(pause);
+    set(/player seats/i, seats || 1);
+    if (bots !== "" && bots !== undefined && bots !== null) set(/bots/i, Number(bots));
+    set(/car setup points/i, plan.budgets.car); set(/driver setup points/i, plan.budgets.driver); set(/pit crew points/i, plan.budgets.crew);
     if (laps) set(/laps/i, laps);
     var sel = Array.prototype.slice.call(doc.querySelectorAll("select")).filter(function (s) { return Array.prototype.some.call(s.options, function (o) { return /pit lane|circuit|park/i.test(o.text); }); })[0];
     if (sel && track) {
-      var opt = Array.prototype.filter.call(sel.options, function (o) { return o.text.toLowerCase().indexOf(track.toLowerCase()) === 0; })[0];
+      var norm = function (x) { return String(x).toLowerCase().replace(/\s*[\u00b7].*$/, "").replace(/[^a-z0-9]+/g, " ").trim(); }, want = norm(track);
+      var opt = Array.prototype.filter.call(sel.options, function (o) { return norm(o.text) === want || o.value === want.replace(/ /g, "-"); })[0] || Array.prototype.filter.call(sel.options, function (o) { return norm(o.text).indexOf(want) === 0; })[0];
       if (!opt) return "track not in the list: " + track;
       setNative(sel, opt.value);
     }
     var pit = Array.prototype.slice.call(doc.querySelectorAll('input[type="checkbox"]')).filter(function (c) { return /pit racing/i.test((c.closest("label") || c.parentElement || {}).textContent || ""); })[0];
     if (pit && !pit.checked) pit.click();
     await sleep(pause);
-    return ok ? "" : "the room form's point sliders were not found";
+    return "";
   }
   async function applyLobby(plan, doc, pause) {   // tyre, fuel and every stat: reset to 1, then add up to the target. Returns "" when all three budgets end at 0 left.
     doc = doc || document; pause = pause === undefined ? 40 : pause;

@@ -8,16 +8,31 @@ import urllib.request
 _cache = {}
 
 
+_client = {}
+
+
 def _gc():
+    """One gspread client for the process (a new one per call refetches an auth token every time); rebuilt after 45 minutes."""
     import gspread
-    return gspread.service_account_from_dict(json.loads(os.environ["GCP_SERVICE_ACCOUNT_JSON"]))
+    hit = _client.get("c")
+    if hit and time.time() - hit[0] < 45 * 60:
+        return hit[1]
+    c = gspread.service_account_from_dict(json.loads(os.environ["GCP_SERVICE_ACCOUNT_JSON"]))
+    _client["c"] = (time.time(), c)
+    return c
 
 
 def cached(key, ttl, fn):
+    """Cache for ttl seconds. When the refresh fails (a 429 or a network blip) the last good value is served instead of an error, up to 30 minutes old."""
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < ttl:
         return hit[1]
-    val = fn()
+    try:
+        val = fn()
+    except Exception:
+        if hit and time.time() - hit[0] < 1800:
+            return hit[1]
+        raise
     _cache[key] = (time.time(), val)
     return val
 

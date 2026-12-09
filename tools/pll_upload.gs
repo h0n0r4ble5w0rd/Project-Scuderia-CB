@@ -151,12 +151,12 @@ function keysMatch_(plan, run) {
   for (var i = 0; i < n; i++) { var x = String(a[i] || "").trim().toLowerCase(), y = String(b[i] || "").trim().toLowerCase(); if (y !== "" && x !== y) return false; }
   return true;
 }
-function matchPlan_(rows, key, weather, mapName) {
-  for (var i = 0; i < rows.length; i++) {
+function matchPlan_(rows, key, weather, mapName) {   // a row the runner has claimed ("Running") wins over an unclaimed one with the same setup
+  for (var pass = 0; pass < 2; pass++) for (var i = 0; i < rows.length; i++) {
     var r = rows[i], pm = String(r[6] || "").trim();
     if (pm && pm.toLowerCase() !== mapName.trim().toLowerCase()) continue;
     var status = String(r[5] || "").trim(), sl = status.toLowerCase();
-    if (!(sl.indexOf("pending") === 0 || sl.indexOf("waiting") === 0)) continue;
+    if (pass === 0 ? sl.indexOf("running") !== 0 : !(sl.indexOf("pending") === 0 || sl.indexOf("waiting") === 0)) continue;
     if (sl.indexOf("waiting") === 0 && weather && sl.indexOf(weather.toLowerCase()) < 0) continue;
     if (keysMatch_(String(r[2] || "").trim(), key) || (String(r[1]).trim() === "CAL" && String(r[2]).indexOf("(") === 0)) return i;
   }
@@ -272,18 +272,24 @@ function runsFromSheet_(values) {
   }
   return out;
 }
+function useDelta_(runs) { var dn = runs.filter(function (r) { return r.delta !== null; }).length; return dn >= Math.max(6, 0.75 * runs.length); }   // rank on the paired delta vs the other car when most runs have one (weather-proof)
 function stats_(runs, noise) {
-  var by = {}, out = {}, pen = typeof noise === "number" ? noise : 1.0;
-  runs.forEach(function (r) { if (r.median !== null) (by[r.key] = by[r.key] || []).push(r.median); });
+  var by = {}, out = {}, pen = typeof noise === "number" ? noise : 1.0, use = useDelta_(runs), field = use ? "delta" : "median";
+  runs.forEach(function (r) { if (r[field] !== null) (by[r.key] = by[r.key] || []).push(r[field]); });
   Object.keys(by).forEach(function (k) {
     var v = by[k], n = v.length, sp = n >= 2 ? sd_(v) : null;
-    out[k] = { n: n, median: med_(v), spread: sp, score: med_(v) + (n < 2 ? pen : sp / Math.sqrt(n)) };
+    out[k] = { n: n, median: med_(v), spread: sp, score: med_(v) + (n < 2 ? pen : sp / Math.sqrt(n)), delta: use };
   });
   return out;
 }
-function noiseFloor_(runs) {
+function noiseFloor_(runs) {   // the larger of the calibration spread and the pooled within-setup spread of the delta (so calm-weather calibration cannot understate the noise)
   var d = runs.filter(function (r) { return r.planId === "CAL" && r.delta !== null; }).map(function (r) { return r.delta; });
-  return d.length >= CAL_NEEDED ? sd_(d) : null;
+  var cal = d.length >= CAL_NEEDED ? sd_(d) : null, by = {};
+  runs.forEach(function (r) { if (r.delta !== null) (by[r.key] = by[r.key] || []).push(r.delta); });
+  var vars = Object.keys(by).filter(function (k) { return by[k].length >= 3; }).map(function (k) { var x = sd_(by[k]); return x * x; });
+  var pooled = vars.length ? Math.sqrt(vars.reduce(function (x, y) { return x + y; }, 0) / vars.length) : null;
+  var got = [cal, pooled].filter(function (x) { return x !== null; });
+  return got.length ? Math.max.apply(null, got) : null;
 }
 function leader_(st) { var best = null; Object.keys(st).forEach(function (k) { if (best === null || st[k].score < st[best].score) best = k; }); return best; }
 function neighbours_(key) {
@@ -310,7 +316,7 @@ function neighbours_(key) {
 }
 function planRound_(runs, planRows, mapName) {
   var rows = planRows.filter(function (r) { return r.some(function (c) { return String(c).trim() !== ""; }); }).filter(function (r) { var m = String(r[6] || "").trim(); return m === "" || m === mapName; });
-  var pending = rows.filter(function (r) { var s = String(r[5]).toLowerCase(); return s.indexOf("pending") === 0 || s.indexOf("waiting") === 0; });
+  var pending = rows.filter(function (r) { var s = String(r[5]).toLowerCase(); return s.indexOf("pending") === 0 || s.indexOf("waiting") === 0 || s.indexOf("running") === 0; });
   if (pending.length) return [];
   var rnd = Math.max.apply(null, [0].concat(rows.map(function (r) { return num_(r[0]) || 0; }), runs.map(function (r) { return r.round || 0; }))) + 1;
   var noise = noiseFloor_(runs), st = stats_(runs, noise), lead = leader_(st);
@@ -321,7 +327,7 @@ function planRound_(runs, planRows, mapName) {
     return o;
   }
   var out = [], n = 0, nl = Math.max(1, Math.round(BUDGET * LEADER_SHARE));
-  for (var a = 0; a < nl; a++) { n++; out.push([rnd, "R" + rnd + "-" + n, lead, "none (leader)", "Repeat the leader (median " + st[lead].median.toFixed(3) + " s, " + st[lead].n + " run(s))", "Pending", mapName]); }
+  for (var a = 0; a < nl; a++) { n++; out.push([rnd, "R" + rnd + "-" + n, lead, "none (leader)", "Repeat the leader (" + (st[lead].delta ? "median delta" : "median") + " " + st[lead].median.toFixed(3) + " s" + (st[lead].delta ? " vs the other car" : "") + ", " + st[lead].n + " run(s))", "Pending", mapName]); }
   var cands = [];
   neighbours_(lead).forEach(function (kw) {
     var s = st[kw[0]];
@@ -358,10 +364,27 @@ function planMaps_(ss, titles) {   // plan the next round for the given maps and
 }
 
 // The runner asks for its next test: the oldest Pending row for the map (planning a round first when there is none). Waiting rows (weather) are skipped.
+var CLAIM_MINUTES = 25;   // a claimed test that is not finished by then goes back in the queue
+function reconcilePlan_(ss, planSh, rows) {   // safety net: a row ticked Done whose race is in no run tab goes back to Pending; a stale claim is released
+  var ids = {}, haveTabs = 0;
+  ss.getSheets().forEach(function (w) { if (w.getLastRow() >= 2 && w.getRange(1, 35).getValue() === "Race ID") { haveTabs++; w.getRange(2, 35, w.getLastRow() - 1, 1).getValues().forEach(function (r) { if (r[0] !== "") ids[String(r[0]).trim()] = 1; }); } });
+  var changed = 0, now = new Date().getTime();
+  rows.forEach(function (r, i) {
+    var st = String(r[5] || ""), m = /^Done \((.+)\)$/.exec(st.trim());
+    if (m && haveTabs && !ids[m[1]]) { r[5] = "Pending"; planSh.getRange(PLAN_FIRST + i, 6).setValue("Pending"); changed++; return; }
+    var c = /^Running since (\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)/.exec(st.trim());
+    if (c && now - Date.UTC(+c[1], +c[2] - 1, +c[3], +c[4], +c[5]) > CLAIM_MINUTES * 60000) { r[5] = "Pending"; planSh.getRange(PLAN_FIRST + i, 6).setValue("Pending"); changed++; }
+  });
+  return changed;
+}
 function nextItem_(b) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet(), planSh = ss.getSheetByName("Plan"), map = String(b.map || "").trim();
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), planSh = ss.getSheetByName("Plan"), map = String(b.map || "").trim(), who = String(b.who || "runner").replace(/[^A-Za-z0-9 _.\-]/g, "").slice(0, 30);
   if (!planSh || !map) return { ok: false, error: "no Plan tab or no map" };
+  var sw = planSh.getRange(4, 2).getValue();   // the remote stop switch: type STOP in Plan!B4 and every runner stops at its next ask
+  if (String(planSh.getRange(4, 1).getValue()).trim() === "") { planSh.getRange(4, 1, 1, 3).setValues([["Runner switch", "ON", "Type STOP here to make every runner stop at its next test. ON lets them run."]]); sw = "ON"; }
+  if (/^(stop|off|pause|paused)$/i.test(String(sw).trim())) return { ok: true, none: true, reason: "the Runner switch on the Plan tab (B4) is set to " + String(sw).trim() };
   var read = function () { var l = planSh.getLastRow(); return l >= PLAN_FIRST ? planSh.getRange(PLAN_FIRST, 1, l - PLAN_FIRST + 1, 7).getValues() : []; };
+  var reconciled = 0; try { reconciled = reconcilePlan_(ss, planSh, read()); } catch (e0) {}
   var find = function (rows) {
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i], pm = String(r[6] || "").trim();
@@ -373,16 +396,20 @@ function nextItem_(b) {
   if (!hit) { try { planMaps_(ss, [mapTabName_(map)]); } catch (e) {} hit = find(read()); }
   if (!hit) {   // a brand-new map has no runs to plan from: start with calibration on the key the runner was given
     var start = String(b.startKey || "");
-    if (!start || start.split("|").length < 16) return { ok: true, none: true, reason: "nothing pending and no runs to plan from; set START_KEY in the recorder" };
-    var rows0 = []; for (var k = 0; k < CAL_NEEDED; k++) rows0.push([1, "CAL", start, "none", "Calibration: the same setup in both cars measures the noise floor", "Pending", map]);
-    planSh.getRange(Math.max(planSh.getLastRow(), PLAN_FIRST - 1) + 1, 1, rows0.length, 7).setValues(rows0);
-    hit = find(read());
+    if (!start || start.split("|").length < 16) return { ok: true, none: true, reason: "nothing pending (other runners may hold the open tests) and no runs to plan from" };
+    var cur = read().filter(function (r) { return String(r[6] || "").trim().toLowerCase() === map.toLowerCase(); });
+    if (!cur.length) {
+      var rows0 = []; for (var k = 0; k < CAL_NEEDED; k++) rows0.push([1, "CAL", start, "none", "Calibration: the same setup in both cars measures the noise floor", "Pending", map]);
+      planSh.getRange(Math.max(planSh.getLastRow(), PLAN_FIRST - 1) + 1, 1, rows0.length, 7).setValues(rows0);
+      hit = find(read());
+    } else return { ok: true, none: true, reason: "every open test for " + map + " is claimed by a runner or waiting for weather" };
   }
+  if (!b.dry) planSh.getRange(hit.row, 6).setValue("Running since " + Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm") + " UTC by " + who);
   var intel = ss.getSheetByName("Map intel"), laps = "";
   if (intel && intel.getLastRow() >= 2) intel.getRange(2, 1, intel.getLastRow() - 1, 4).getValues().forEach(function (r) { if (String(r[0]).trim().toLowerCase() === map.toLowerCase()) laps = r[3]; });
   var key = String(hit.r[2]);
   if (key.indexOf("(") === 0) key = String(b.startKey || key);   // calibration with no leader yet
-  return { ok: true, item: { round: hit.r[0], planId: String(hit.r[1]), key: key, why: String(hit.r[4]), map: map }, laps: laps };
+  return { ok: true, item: { round: hit.r[0], planId: String(hit.r[1]), key: key, why: String(hit.r[4]), map: map }, laps: laps, requeued: reconciled };
 }
 
 function doGet() { return out_({ ok: true, hello: "PLL race upload is running" }); }

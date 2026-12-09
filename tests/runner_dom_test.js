@@ -14,8 +14,8 @@ document.querySelectorAll('button[aria-label]').forEach(b=>b.onclick=()=>{var m=
 document.querySelectorAll('button').forEach(b=>{if(['SOFT','MED','HARD'].includes(b.textContent))b.onclick=()=>window.__log.push('tyre '+b.textContent)});
 document.getElementById('fuel').oninput=e=>window.__log.push('fuel '+e.target.value)}
 S.engine=3;S.pace=4;draw();</script>`;     // a room that already has some points spent (as a real one may)
-const dialog = `<button id=trig>Create room</button><div id=dlg><label>BOTS: 2<input type=range min=0 max=3 value=2 id=bots></label><label>LAPS: 4<input type=range min=2 max=12 value=4 id=laps></label>
-<select id=track><option value=a>Circuit de Catalunya · PIT LANE</option><option value=b>Albert Park Circuit · PIT LANE</option></select>
+const dialog = `<button id=trig>Create room</button><div id=dlg><button id=open>OPEN Listed in the room browser</button><button id=priv onclick="window.__m=(window.__m||[]).concat('private')">PRIVATE Invite-only: joins by code</button><button id=mychar>MY CAR Everyone races their real build</button><button id=sp onclick="window.__m=(window.__m||[]).concat('sp')">SETUP POINTS Level playing field</button><label>PLAYER SEATS: 4<input type=range min=1 max=4 value=4 id=seats></label><label>BOTS: 2<input type=range min=0 max=3 value=2 id=bots></label><label>LAPS: 4<input type=range min=2 max=12 value=4 id=laps></label>
+<select id=track><option value=a>Circuit de Catalunya · PIT LANE</option><option value=b>Albert Park Circuit · PIT LANE</option><option value=c>Albert Park2</option></select>
 <label><input type=checkbox id=pit> Pit racing</label>
 <label>CAR SETUP POINTS: 10<input type=range min=2 max=30 value=10 id=car></label><label>DRIVER SETUP POINTS: 10<input type=range min=2 max=40 value=10 id=drv></label><label>PIT CREW POINTS: 6<input type=range min=2 max=20 value=6 id=crew></label>
 <button id=sub>Create room</button></div><button id=trig2>Create room</button>`;
@@ -28,10 +28,12 @@ const dialog = `<button id=trig>Create room</button><div id=dlg><label>BOTS: 2<i
   // room form
   await p.setContent("<body>" + dialog + "</body>"); await p.evaluate(core);
   assert.strictEqual(await p.evaluate(() => RUN.state()), "dialog");
-  const why = await p.evaluate(async (pl) => RUN.fillDialog(pl, "Albert Park", 6), parsed);
+  const why = await p.evaluate(async (pl) => RUN.fillDialog(pl, "Albert Park Circuit", 6), parsed);
   assert.strictEqual(why, "");
   const f = await p.evaluate(() => ({ car: car.value, drv: drv.value, crew: crew.value, laps: laps.value, track: track.value, pit: pit.checked }));
   assert.deepStrictEqual(f, { car: "12", drv: "18", crew: "8", laps: "6", track: "b", pit: true });
+  assert.deepStrictEqual(await p.evaluate(() => window.__m), ["private", "sp"]);   // both mode tiles were clicked
+  assert.strictEqual(await p.evaluate(() => seats.value), "1");   // seats default to one player
   assert.strictEqual(await p.evaluate(() => RUN.dialogSubmit().id), "sub");
   assert.ok((await p.evaluate(async (pl) => RUN.fillDialog(pl, "Nowhere", 6), parsed)).startsWith("track not in the list"));
   // lobby: starts with points already spent; must end exactly at the target, nothing left over

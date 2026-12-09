@@ -341,25 +341,43 @@ def runs_from_sheet(values):
     return out
 
 
+def _use_delta(runs):
+    """Rank on the paired delta (own clean median minus the other car's) when most runs have one: weather moves a lap by 0.5 to 17 s, the other car moves with it."""
+    dn = sum(1 for r in runs if r["delta"] is not None)
+    return dn >= max(6, 0.75 * len(runs))
+
+
 def stats(runs, noise=None):
-    """{key: {n, median, spread, score}} over runs with a clean median. Same rule as the Findings tab: score = median + (noise floor, or 1 s, when one run) or spread/sqrt(n)."""
+    """{key: {n, median, spread, score, delta}} . Score = median + (noise floor, or 1 s, when one run) or spread/sqrt(n), on the paired delta vs the other car when most runs have one
+    (weather-proof), else on the raw clean median. Same rule as the Findings tab."""
+    use = _use_delta(runs)
+    field = "delta" if use else "median"
     by = {}
     for r in runs:
-        if r["median"] is not None:
-            by.setdefault(r["key"], []).append(r["median"])
+        if r[field] is not None:
+            by.setdefault(r["key"], []).append(r[field])
     out = {}
     pen = noise if isinstance(noise, (int, float)) else 1.0
     for k, v in by.items():
         n = len(v)
         sp = ST.stdev(v) if n >= 2 else None
-        out[k] = {"n": n, "median": ST.median(v), "spread": sp, "score": ST.median(v) + (pen if n < 2 else sp / math.sqrt(n))}
+        out[k] = {"n": n, "median": ST.median(v), "spread": sp, "score": ST.median(v) + (pen if n < 2 else sp / math.sqrt(n)), "delta": use}
     return out
 
 
 def noise_floor(runs):
-    """The spread of the paired delta between two identical cars, from runs with Plan ID CAL. None until enough calibration runs exist."""
+    """The noise in one lap-time comparison: the larger of (a) the spread of the paired delta between two identical cars (Plan ID CAL, once CAL_NEEDED of them exist) and
+    (b) the pooled within-setup spread of the delta over every setup with 3 or more runs (so calm-weather calibration cannot understate it). None until either exists."""
     d = [r["delta"] for r in runs if r["plan_id"] == "CAL" and r["delta"] is not None]
-    return ST.stdev(d) if len(d) >= CAL_NEEDED else None
+    cal = ST.stdev(d) if len(d) >= CAL_NEEDED else None
+    by = {}
+    for r in runs:
+        if r["delta"] is not None:
+            by.setdefault(r["key"], []).append(r["delta"])
+    var = [ST.variance(v) for v in by.values() if len(v) >= 3]
+    pooled = math.sqrt(sum(var) / len(var)) if var else None
+    got = [x for x in (cal, pooled) if x is not None]
+    return max(got) if got else None
 
 
 def leader(st):
@@ -410,7 +428,7 @@ def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", 
     3. A weather state seen before but never run with the leader is queued as a run that waits for that weather."""
     rows = [list(r) + [""] * (7 - len(r)) for r in plan_rows or [] if r and any(str(c).strip() for c in r)]
     rows = [r for r in rows if str(r[6]).strip() in ("", map_name)]   # only this map's queue (rows with no map belong to whichever map asks)
-    pending = [r for r in rows if str(r[5]).lower().startswith(("pending", "waiting"))]
+    pending = [r for r in rows if str(r[5]).lower().startswith(("pending", "waiting", "running"))]
     if pending and not force:
         return []
     rnd = int(max([_f(r[0]) or 0 for r in rows] + [r["round"] or 0 for r in runs] + [0])) + 1
@@ -425,7 +443,7 @@ def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", 
     nl = max(1, round(budget * leader_share))
     for _ in range(nl):
         n += 1
-        out.append([rnd, f"R{rnd}-{n}", lead, "none (leader)", f"Repeat the leader (median {st[lead]['median']:.3f} s, {st[lead]['n']} run(s))", "Pending", map_name])
+        out.append([rnd, f"R{rnd}-{n}", lead, "none (leader)", f"Repeat the leader ({'median delta' if st[lead]['delta'] else 'median'} {st[lead]['median']:.3f} s{' vs the other car' if st[lead]['delta'] else ''}, {st[lead]['n']} run(s))", "Pending", map_name])
     cands = []
     for k, what in neighbours(lead, compounds, fuel_step):
         s = st.get(k)
@@ -461,19 +479,20 @@ def keys_match(plan_key, run_key):
 
 
 def match_plan(plan_rows, key, weather="", map_name=""):
-    """Index of the oldest open plan row this run answers: same setup key, and for a weather row the same weather. A calibration row with no fixed setup matches any run.
-    None when the run was not planned (it is still stored, with no Plan ID)."""
-    for i, r in enumerate(plan_rows):
-        r = list(r) + [""] * (7 - len(r))
-        if str(r[6]).strip() and str(r[6]).strip().lower() != map_name.strip().lower():
-            continue
-        status = str(r[5]).strip()
-        if not status.lower().startswith(("pending", "waiting")):
-            continue
-        if status.lower().startswith("waiting") and weather and weather.lower() not in status.lower():
-            continue
-        if keys_match(str(r[2]).strip(), key) or (str(r[1]).strip() == "CAL" and str(r[2]).startswith("(")):
-            return i
+    """Index of the oldest open plan row this run answers: same setup key, and for a weather row the same weather. A row a runner has claimed ("Running") wins over an
+    unclaimed one. A calibration row with no fixed setup matches any run. None when the run was not planned (it is still stored, with no Plan ID)."""
+    for want in (("running",), ("pending", "waiting")):
+        for i, r in enumerate(plan_rows):
+            r = list(r) + [""] * (7 - len(r))
+            if str(r[6]).strip() and str(r[6]).strip().lower() != map_name.strip().lower():
+                continue
+            status = str(r[5]).strip()
+            if not status.lower().startswith(want):
+                continue
+            if status.lower().startswith("waiting") and weather and weather.lower() not in status.lower():
+                continue
+            if keys_match(str(r[2]).strip(), key) or (str(r[1]).strip() == "CAL" and str(r[2]).startswith("(")):
+                return i
     return None
 
 

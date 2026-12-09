@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.55"
+BETA_VERSION = "1.0-alpha.56"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.56", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Second audit: runner checked against the live game, weather-proof ranking, safer queue",
+         fixed=["The test runner would have stopped at the first step: the real Create room form has PRIVATE and SETUP POINTS tiles (and a seats slider) that the runner never clicked, and the point sliders only appear after SETUP POINTS is chosen. It now clicks both, sets seats (RUNNER_SEATS, default 1) and bots (RUNNER_BOTS, default the game's), and picks the track by its real list entry. The lobby (tyre buttons, Fuel load slider, add/remove point buttons, points left, Ready up, Start, Leave the room) was checked on the live game.",
+                "Findings ranked setups by raw lap time, so weather (30 s dry, 47 s heavy rain) decided the leader. Setups are now ranked on the paired delta against the other car, which moves with the weather; the noise floor is the larger of the calibration spread and the pooled spread of every setup with 3+ runs (it read 0.13 s, the real figure is about 0.95 s). The script's planner, the app's planner and the Findings tabs use the same rule, checked by a test. The Findings template had stale column references, so new maps would have shown empty Findings; it is now a copy of the working tab.",
+                "A Plan row ticked Done whose race is in no run tab (R0013) goes back to Pending, and an old Plan round that repeated the previous leader was superseded."],
+         added=["Several runners (different accounts or browsers) can work at once: the script hands each runner a different Pending test and marks it Running (released after 25 minutes if it never finishes). A dry run claims nothing.",
+                "Plan tab B4 is a Runner switch: type STOP and every runner stops at its next test. The runner also leaves a lobby it cannot finish.",
+                "Admin (Telemetry page): Check card and stat changes compares the Skills and Sponsors sheets with the last check and logs new, removed and changed cards on a Changes tab.",
+                "Discord bot reuses one Google client and serves the last good data when a refresh hits a quota error."]),
     dict(v="1.0-alpha.55", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Hardening pass, stash-size card advice, no more duplicate rows",
          added=["Stash page: card advice now depends on the size of your stash (Auto, or pick Small / Standard / Large). A small stash only sells clearly weak cards (1 star, Gold or lower) and ranks the keep list by performance; a large stash sells more low and mid tier cards and the spare copies beyond what you need (3 of a 5 star, 2 of a 4 star, 1 of a 3 star). Cards in your current loadout are never sold.",
                 "PLLRanked gets a Changes tab: when the game ships a new build (the recorder sends its page and layout file ids), the change is logged with how many runs came before it, and every run row records the build it ran on (column AV)."],

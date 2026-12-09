@@ -38,6 +38,7 @@ def _refresh_local_modules():
 _refresh_local_modules()
 import pll_logic as L
 import pll_stash as STASH
+import pll_changes as CHG
 import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
@@ -3154,6 +3155,32 @@ def testloop_plan(maps=None, force=False, budget=10):
     return total, notes
 
 
+def catalog_changes_panel():
+    """Admin: compare the Skills and Sponsors tables with the last saved snapshot and log what the game changed (new cards, removed cards, changed stats) on the Changes tab."""
+    if not st.button("Check card and stat changes", key="chg_check", help="Compares the Skills and Sponsors sheets with the last check. The first check only saves a baseline. Changes are logged on the Changes tab."):
+        return
+    try:
+        d = load()
+        snap_ws = _tab("Catalog snapshot", ["Table", "Snapshot JSON", "Saved"], rows=20)
+        saved = {r[0]: r[1] for r in snap_ws.get_values("A2:B10") if r and len(r) > 1}
+        log, now = [], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
+        for table, df in (("Skills", d["skills"]), ("Sponsors", d["sponsors"])):
+            new = CHG.snapshot(df.to_dict("records"))
+            old = CHG.loads(saved.get(table, ""))
+            log += [[now, table, k.split("|")[0], k.split("|")[1] if "|" in k else "", kind, det] for k, kind, det in CHG.diff(old, new)]
+            saved[table] = CHG.dumps(new)
+        snap_ws.batch_clear(["A2:C10"])
+        snap_ws.update(range_name="A2", values=[[t, v, now] for t, v in saved.items()], value_input_option="RAW")
+        if log:
+            _tab("Changes", ["Time (UTC)", "Table", "Card", "Rarity", "What", "Detail"], rows=1000).append_rows(log, value_input_option="RAW")
+            st.warning(f"{len(log)} change(s) logged. Ratings, stash advice and test results from before this may no longer match the game.")
+            st.dataframe(pd.DataFrame(log, columns=["Time (UTC)", "Table", "Card", "Rarity", "What", "Detail"]), hide_index=True, width="stretch")
+        else:
+            st.success("No changes since the last check (a first check saves the baseline).")
+    except Exception as e:
+        st.error(f"Could not check: {why(e, 160)}")
+
+
 def testloop_panel():
     """Admin: one button that syncs the test workbook. Imports every new test race (map intel, the map's own tab, run rows, plan rows ticked off), then plans the next round."""
     if st.button("Sync test races (only for races sent without the script-to-sheet link)", key="tl_sync", type="primary", help="Adds every new race in the PLLRanked uploads to its map's tab, then plans the next round for each map."):
@@ -3223,6 +3250,7 @@ def tab_telemetry(d):
                             st.error(f"Could not combine: {why(e, 160)}")
     if is_admin():
         testloop_panel()
+        catalog_changes_panel()
     up = st.file_uploader("Or upload a race file", type=["json", "gz"], key="tel_up", help="The file the recorder saved when the race ended.")
     if up is not None:
         try:

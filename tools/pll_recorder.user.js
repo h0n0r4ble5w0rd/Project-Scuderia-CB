@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      2.9
+// @version      3.0
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens; it never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -23,6 +23,8 @@
   var RUNNER_MAP = ""; // test runner (needs DIRECT_RUNS): the map to test, exactly as its tab is named in PLLRanked, e.g. "Albert Park Circuit". Blank = runner menu hidden.
   var RUNNER_START_KEY = ""; // setup key to calibrate on when the map has no runs yet, e.g. "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1||||"
   var RUNNER_MAX_RACES = 6; // the runner stops by itself after this many races each time it is started
+  var RUNNER_SEATS = 1;   // player seats in the test room (1 = just this account; raise it when other accounts join the room by code to test in tandem)
+  var RUNNER_BOTS = "";   // AI cars in the room; blank keeps the game's default
   var DIRECT_RUNS = false; // true only for the PLLRanked test rig: the finished race is turned into run rows here and written straight into the workbook by the script (no app sync)
   // =================================================
 // ==RUNNER CORE START==
@@ -80,21 +82,29 @@ var RUN = (function () {
     els.forEach(function (e) { out.push(parseInt(e.textContent, 10)); });
     return out.length >= 3 ? out.slice(0, 3) : null;
   }
-  async function fillDialog(plan, track, laps, doc, pause) {   // the Create room form: bots, laps, track, pit racing and the three point budgets
+  function modeBtn(re, doc) { var l = buttons(doc).filter(function (b) { return re.test(txt(b)); }); return l.length ? l[0] : null; }
+  async function fillDialog(plan, track, laps, doc, pause, seats, bots) {   // the Create room form: PRIVATE + SETUP POINTS tiles, seats, bots, laps, track, pit racing (the point budgets are set in the lobby; older builds had sliders for them here)
     doc = doc || document; pause = pause === undefined ? 120 : pause;
     var set = function (re, v) { var r = rangeBy(re, doc); if (r) { setNative(r, Math.max(Number(r.min || 0), Math.min(Number(r.max || v), v))); } return !!r; };
-    var ok = set(/car setup points/i, plan.budgets.car) & set(/driver setup points/i, plan.budgets.driver) & set(/pit crew points/i, plan.budgets.crew);
+    var priv = modeBtn(/^private\b/i, doc), sp = modeBtn(/^setup points\b/i, doc);
+    if (!priv || !sp) return "the room form's PRIVATE / SETUP POINTS tiles were not found";
+    priv.click(); sp.click();
+    await sleep(pause);
+    set(/player seats/i, seats || 1);
+    if (bots !== "" && bots !== undefined && bots !== null) set(/bots/i, Number(bots));
+    set(/car setup points/i, plan.budgets.car); set(/driver setup points/i, plan.budgets.driver); set(/pit crew points/i, plan.budgets.crew);
     if (laps) set(/laps/i, laps);
     var sel = Array.prototype.slice.call(doc.querySelectorAll("select")).filter(function (s) { return Array.prototype.some.call(s.options, function (o) { return /pit lane|circuit|park/i.test(o.text); }); })[0];
     if (sel && track) {
-      var opt = Array.prototype.filter.call(sel.options, function (o) { return o.text.toLowerCase().indexOf(track.toLowerCase()) === 0; })[0];
+      var norm = function (x) { return String(x).toLowerCase().replace(/\s*[\u00b7].*$/, "").replace(/[^a-z0-9]+/g, " ").trim(); }, want = norm(track);
+      var opt = Array.prototype.filter.call(sel.options, function (o) { return norm(o.text) === want || o.value === want.replace(/ /g, "-"); })[0] || Array.prototype.filter.call(sel.options, function (o) { return norm(o.text).indexOf(want) === 0; })[0];
       if (!opt) return "track not in the list: " + track;
       setNative(sel, opt.value);
     }
     var pit = Array.prototype.slice.call(doc.querySelectorAll('input[type="checkbox"]')).filter(function (c) { return /pit racing/i.test((c.closest("label") || c.parentElement || {}).textContent || ""); })[0];
     if (pit && !pit.checked) pit.click();
     await sleep(pause);
-    return ok ? "" : "the room form's point sliders were not found";
+    return "";
   }
   async function applyLobby(plan, doc, pause) {   // tyre, fuel and every stat: reset to 1, then add up to the target. Returns "" when all three budgets end at 0 left.
     doc = doc || document; pause = pause === undefined ? 40 : pause;
@@ -574,7 +584,10 @@ var RK = (function () {
   var runnerStatus = "off", runnerBusy = false;
   function rget() { try { return JSON.parse(GM_getValue("pll_runner", "{}")) || {}; } catch (_) { return {}; } }
   function rput(o) { GM_setValue("pll_runner", JSON.stringify(o)); }
-  function rstop(why) { var r = rget(); r.on = false; rput(r); runnerStatus = "stopped: " + why; }
+  function rstop(why) {   // stop the runner; a lobby it left open is closed so the next start finds the Ranked screen
+    var r = rget(); r.on = false; rput(r); runnerStatus = "stopped: " + why;
+    try { if (RUN.state() === "lobby" && !(r.stage === "racing")) { var lv = RUN.findBtn(/^leave the room$/i); if (lv) lv.click(); } } catch (_) {}
+  }
   function runnerAvailable() { return DIRECT_RUNS && !!RUNNER_MAP && appConfigured(); }
   function runnerStart(dry) {
     if (!runnerAvailable()) { alert("Set DIRECT_RUNS = true, RUNNER_MAP, UPLOAD_URL and UPLOAD_KEY first."); return; }
@@ -582,9 +595,9 @@ var RK = (function () {
     runnerStatus = dry ? "dry run starting" : "starting";
     if (!/\/live/.test(location.pathname)) location.href = "/live";
   }
-  function nextItem(cb) {
+  function nextItem(cb, dry) {
     var c = cfg();
-    post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY }, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
+    post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY, who: UPLOAD_LABEL || "runner", dry: !!dry }, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
   }
   async function runnerTick() {
     var r = rget();
@@ -609,7 +622,7 @@ var RK = (function () {
         if (st === "lobby" && !r.item) { var lv = RUN.findBtn(/leave the room/i); if (lv) { runnerStatus = "leaving the previous room"; lv.click(); return; } }
         if (st !== "live" && st !== "lobby") { if (Date.now() - (r.t || 0) > 90000) rstop("the game page is not on the Ranked screen (is a race or another page open?)"); return; }
         runnerStatus = "asking the sheet for the next test";
-        var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }); });
+        var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }, r.dry); });
         if (got.err) { rstop("could not get the next test (" + got.err + ")"); return; }
         if (got.none) { rstop(got.reason); return; }
         r.item = got.item; r.laps = Number(got.laps) || 0; r.plan = RUN.parseKey(got.item.key);
@@ -621,7 +634,7 @@ var RK = (function () {
       if (r.stage === "dialog") {
         if (st !== "dialog") { if (Date.now() - r.t > 30000) rstop("the Create room form did not open"); return; }
         runnerStatus = "creating room for " + r.item.planId;
-        var why = await RUN.fillDialog(r.plan, RUNNER_MAP, r.laps);
+        var why = await RUN.fillDialog(r.plan, RUNNER_MAP, r.laps, document, 120, RUNNER_SEATS, RUNNER_BOTS);
         if (why) { rstop(why); return; }
         var cb = RUN.dialogSubmit() || RUN.findBtn(/create room/i); if (!cb) { rstop("no Create room button"); return; }
         r.stage = "lobby"; r.t = Date.now(); rput(r); cb.click();

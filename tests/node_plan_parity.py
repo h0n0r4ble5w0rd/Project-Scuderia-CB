@@ -27,6 +27,10 @@ def main():
     done = [[1, "CAL", keyB, "none", "x", "Done (R1)", "Albert"]] * 6
     cases.append((sheet(6, rows), done))
     cases.append((sheet(6, rows), done + [[2, "R2-1", keyA, "none", "x", "Pending", "Albert"]]))
+    # weather-proof ranking: A runs in dry (fast laps, delta +0.1), B runs in rain (slow laps, delta -0.5): B must lead although its laps are 16 s slower
+    rowsd = [(keyA, 31.0 + i * 0.01, 30.9 + i * 0.01, "CAL" if i < 6 else "", "dry") for i in range(8)] + [(keyB, 47.0 + i * 0.01, 47.5 + i * 0.01, "", "rain") for i in range(8)]
+    cases.append((sheet(6, rowsd), done))
+    _r = T.runs_from_sheet(sheet(6, rowsd)); assert T.leader(T.stats(_r, T.noise_floor(_r))) == keyB
     exp = []
     for sh, plan in cases:
         runs = T.runs_from_sheet(sh)

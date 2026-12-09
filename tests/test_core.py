@@ -505,3 +505,12 @@ def test_stash_profiles():
     assert all(S.advise(1, "Bronze", p, 4, using=True)[0] == "Keep" for p in S.PROFILES)
     assert S.advise(0, "Bronze", "deep", 4)[0] == ""
     assert S.perf_score(5, "Bronze") > S.perf_score(3, "Diamond")
+
+
+def test_changes_diff():
+    import pll_changes as C
+    old = C.snapshot([{"Name": "Boost", "Rarity": "Gold", "Top Speed": "5", "Risk": ""}, {"Name": "Grip", "Rarity": "Silver", "Top Speed": "1"}])
+    new = C.snapshot([{"Name": "Boost", "Rarity": "Gold", "Top Speed": "6", "Risk": ""}, {"Name": "Nitro", "Rarity": "Bronze", "Top Speed": "2"}, {"Name": "", "Rarity": "x"}])
+    d = C.diff(old, new)
+    assert ("Boost|Gold", "Changed", "Top Speed: 5 to 6") in d and ("Grip|Silver", "Removed", "") in d and ("Nitro|Bronze", "Added", "") in d and len(d) == 3
+    assert C.diff(None, new) == [] and C.diff(old, old) == [] and C.loads(C.dumps(new)) == new and C.loads("not json") is None
