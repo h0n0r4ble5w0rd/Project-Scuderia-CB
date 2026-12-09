@@ -382,9 +382,23 @@ def runs_from_sheet(values):
         if not r or not get(r, "Run #"):
             continue
         key = get(r, "Setup key") or "|".join(str(r[i]).strip() if i < len(r) else "" for i in range(1, 17))
+        dmg, con, mis = _f(get(r, "Max damage")), _f(get(r, "Contacts")), _f(get(r, "Mistakes"))
         out.append({"key": key, "comp": str(r[11]).strip() if len(r) > 11 else "", "fuel": _f(r[12]) if len(r) > 12 else None, "median": _f(get(r, "Clean median")),
                     "delta": (_f(get(r, "Clean median")) - _f(get(r, "Other car avg lap"))) if _f(get(r, "Clean median")) is not None and _f(get(r, "Other car avg lap")) is not None else None,
-                    "weather": get(r, "Weather"), "round": _f(get(r, "Round")), "plan_id": get(r, "Plan ID"), "race": get(r, "Race ID")})
+                    "weather": get(r, "Weather"), "round": _f(get(r, "Round")), "plan_id": get(r, "Plan ID"), "race": get(r, "Race ID"),
+                    "disturbed": bool((con or 0) > 0 or (dmg or 0) > 0 or get(r, "DNF").lower() == "yes"), "mistakes": mis})
+    cars = {}
+    for o in out:
+        c = o["key"].split("|")[16].strip() if len(o["key"].split("|")) > 16 else ""
+        if c:
+            cars[c] = cars.get(c, 0) + 1
+    if cars:   # runs from before the car model was recorded are the same car as the rest
+        dom = max(cars, key=cars.get)
+        for o in out:
+            ps = o["key"].split("|")
+            if len(ps) > 16 and not ps[16].strip():
+                ps[16] = dom
+                o["key"] = "|".join(ps)
     return out
 
 
@@ -395,14 +409,16 @@ def _use_delta(runs):
 
 
 def stats(runs, noise=None):
-    """{key: {n, median, spread, score, delta}} . Score = median + (noise floor, or 1 s, when one run) or spread/sqrt(n), on the paired delta vs the other car when most runs have one
+    """{key: {n, median, spread, score, delta}} . Runs with contact, damage or a DNF are set aside for a setup that has other runs. Score = median + (noise floor, or 1 s, when one run) or spread/sqrt(n), on the paired delta vs the other car when most runs have one
     (weather-proof), else on the raw clean median. Same rule as the Findings tab."""
     use = _use_delta(runs)
     field = "delta" if use else "median"
-    by = {}
+    by, dirty = {}, {}
     for r in runs:
         if r[field] is not None:
-            by.setdefault(r["key"], []).append(r[field])
+            (dirty if r.get("disturbed") else by).setdefault(r["key"], []).append(r[field])
+    for k, v in dirty.items():   # a lap time after contact or damage says little about the setup: use those runs only when a setup has no others
+        by.setdefault(k, v)
     out = {}
     pen = noise if isinstance(noise, (int, float)) else 1.0
     for k, v in by.items():
@@ -518,11 +534,11 @@ def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", 
 
 
 def keys_match(plan_key, run_key):
-    """A run answers a plan row when every part of its setup key equals the plan's, except that a part the recorder could not read (blank in the run) matches anything."""
+    """A run answers a plan row when every part of its setup key equals the plan's, except that a part left blank on either side (the recorder could not read it, or the plan does not fix it) matches anything."""
     a, b = plan_key.split("|"), run_key.split("|")
     n = max(len(a), len(b), 20)   # a 16-part key (no tactics) and a 20-part key with blank tactics are the same setup
     a, b = [x.strip().lower() for x in a + [""] * (n - len(a))], [y.strip().lower() for y in b + [""] * (n - len(b))]
-    return all(y == "" or x == y for x, y in zip(a, b))
+    return all(x == "" or y == "" or x == y for x, y in zip(a, b))
 
 
 def match_plan(plan_rows, key, weather="", map_name=""):

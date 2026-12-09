@@ -1,9 +1,14 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.57"
+BETA_VERSION = "1.0-alpha.58"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.58", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="The extra run data now feeds the planner and a new insights panel",
+         fixed=["A plan row with a blank part (car type, strategy) never matched a run that filled it in; a blank on either side now matches.",
+                "The old app import wrote only 13 tail columns and read only to column AU; it now writes and reads the full run row."],
+         added=["Telemetry (admin) has a panel 'What the collected test data says': each setup's score, tyre wear per lap, fuel per lap, top speed, mistakes, contacts, win and DNF rates; what moves pace; car models; best setup per weather; risks (tyres at 95 %+ with no stop, fuel nearly out, contact, DNF); and how complete each tracked field is."],
+         improved=["The planner (app and script) sets aside runs with contact, damage or a DNF when a setup has other runs, since those laps say little about the setup. Runs from before the car model was recorded count as the same car as the rest."]),
     dict(v="1.0-alpha.57", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Third audit: every run now records 22 more facts",
          fixed=["Car type was always blank in the sheets; it now comes from the car model the game reports."],
          added=["Each run row now also stores nitro charges, start fuel setting, tyre wear (end and by lap), lowest health, highest damage and tyre pressure, top speed, mistakes, contacts, slipstreams (count and seconds), battles, overtakes, finish position, gap to winner, DNF, field size, room kind, and the pit wear multiplier and tank size. Game build stays the last column."],

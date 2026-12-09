@@ -527,3 +527,23 @@ def test_extras_of():
     assert x["Tyre wear by lap %"] == "L1 20; L2 40" and x["Min health"] == 96 and x["Max damage"] == 4 and x["Mistakes"] == 1 and x["Contacts"] == 1
     assert x["Slipstreams"] == 1 and x["Slipstream seconds"] == 1.5 and x["Finish pos"] == 1 and x["DNF"] == "no" and x["Room (kind/visibility/car source)"] == "match/private/setup"
     assert len(T.extras_of({}, 0, None)) == len(T.EXTRA_HEADER)
+
+
+def test_insights():
+    import pll_insights as I
+    head = ["Run #", "Laps", "Weather", "Clean median", "Other car avg lap", "Setup key", "Round", "Plan ID", "Race ID", "Top speed", "Tyre wear end %", "Contacts", "Max damage", "DNF", "Finish pos", "Fuel at end", "Fuel added (pit)"]
+    ka, kb = "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1||||"
+    rows = [head]
+    for i in range(10):   # A is faster and has higher top speed; one A run had contact
+        rows.append([i + 1, 4, "dry", 30.8, 31.0, ka, 1, "", f"R{i}", 130 + i, 80, 1 if i == 0 else 0, 0, "no", 1, 1.0, 0])
+    for i in range(10):
+        rows.append([i + 11, 4, "dry", 31.2 + i * 0.01, 31.0, kb, 1, "", f"R{i + 20}", 120 - i, 97, 0, 0, "yes" if i == 3 else "no", 2, 0.1, 0])
+    runs = I.read(rows)
+    assert len(runs) == 20 and runs[0]["disturbed"] and runs[3 + 10]["disturbed"] and not runs[1]["disturbed"]
+    ps = I.per_setup(runs)
+    assert ps[0]["Setup"] == ka and ps[0]["Runs"] == 10 and ps[0]["Clean runs"] == 9 and ps[0]["Win rate"] == 1.0 and ps[1]["DNF rate"] == 0.1
+    assert any(d["Field"] == "Top speed" and d["Correlation with lap time"] < -0.5 for d in I.pace_drivers(runs))
+    rk = {r["Setup"]: r["Flags"] for r in I.risks(runs)}
+    assert "tyres at 95 %+" in rk[kb] and "DNF" in rk[kb] and "fuel nearly out" in rk[kb]
+    assert I.weather_leaders(runs)[0]["Best setup"] == ka
+    assert {c["Field"]: c["All runs %"] for c in I.coverage(runs)}["Top speed"] == 100 and I.coverage(runs)[0]["All runs %"] == 0

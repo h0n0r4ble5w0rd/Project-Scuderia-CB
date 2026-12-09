@@ -31,6 +31,14 @@ def main():
     rowsd = [(keyA, 31.0 + i * 0.01, 30.9 + i * 0.01, "CAL" if i < 6 else "", "dry") for i in range(8)] + [(keyB, 47.0 + i * 0.01, 47.5 + i * 0.01, "", "rain") for i in range(8)]
     cases.append((sheet(6, rowsd), done))
     _r = T.runs_from_sheet(sheet(6, rowsd)); assert T.leader(T.stats(_r, T.noise_floor(_r))) == keyB
+    # runs after contact or damage are set aside, and runs from before the car model was recorded join the rest
+    ext = sheet(6, rowsd)
+    ext[0] = ext[0] + ["Contacts", "Max damage", "DNF"]
+    for n, r in enumerate(ext[1:]):
+        r += [1 if n % 3 == 0 else 0, 0, "no"]
+    for r in ext[1:5]:
+        r[-4] = "|".join(r[-4].split("|")[:16] + ["formula"] + r[-4].split("|")[17:])
+    cases.append((ext, done))
     exp = []
     for sh, plan in cases:
         runs = T.runs_from_sheet(sh)

@@ -39,6 +39,7 @@ _refresh_local_modules()
 import pll_logic as L
 import pll_stash as STASH
 import pll_changes as CHG
+import pll_insights as INS
 import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
@@ -3060,7 +3061,7 @@ def testloop_import(label_part=""):
     tabs = {w.title.lower(): w for w in sh.worksheets() if TL.is_map_tab(w.title)}
     have, count, seen_runs, dupes = set(), {}, set(), 0
     for t, w in list(tabs.items()):
-        v = _with_retry(lambda w=w: w.get_values("A1:AU2000"))
+        v = _with_retry(lambda w=w: w.get_values("A1:CC2000"))
         have |= {str(r[34]).strip() for r in v[1:] if len(r) > 34 and str(r[34]).strip()}
         seen_runs |= {x for x in (TL.run_sig(r[23]) for r in v[1:] if len(r) > 23 and str(r[23]).strip()) if x}
         count[t] = len([r for r in v[1:] if r and str(r[0]).strip()])
@@ -3103,7 +3104,7 @@ def testloop_import(label_part=""):
             if made:
                 new_tabs.append(title)
                 count[title.lower()] = 0
-                writes[title] = [{"range": "AI1:AU1", "values": [TL.TAIL_HEADER]}]
+                writes[title] = [{"range": "AI1:BR1", "values": [TL.TAIL_HEADER + ["Game build"]]}]
             i = TL.match_plan(plan, r["key"], r["weather"], title)
             rnd, pid = (plan[i][0], plan[i][1]) if i is not None else ("", "")
             if i is not None:
@@ -3111,7 +3112,7 @@ def testloop_import(label_part=""):
                 plan_writes.append({"range": f"F{first + i}", "values": [[plan[i][5]]]})
             count[title.lower()] += 1
             n = count[title.lower()]
-            writes.setdefault(title, []).extend([{"range": f"A{n + 1}:AF{n + 1}", "values": [TL.sheet_cells(r, n, rnd, pid)]}, {"range": f"AI{n + 1}:AU{n + 1}", "values": [TL.tail_cells(r)]}])
+            writes.setdefault(title, []).extend([{"range": f"A{n + 1}:AF{n + 1}", "values": [TL.sheet_cells(r, n, rnd, pid)]}, {"range": f"AI{n + 1}:BQ{n + 1}", "values": [TL.tail_cells(r)]}])
             added += 1
         writes.setdefault("__uploads__", []).append({"range": f"H{e['first']}", "values": [[intel["map"]]]})
         have.add(rid)
@@ -3139,7 +3140,7 @@ def testloop_plan(maps=None, force=False, budget=10):
     for ws in sh.worksheets():
         if not TL.is_map_tab(ws.title) or (maps and ws.title not in maps):
             continue
-        runs = TL.runs_from_sheet(_with_retry(lambda ws=ws: ws.get_values("A1:AU2000")))
+        runs = TL.runs_from_sheet(_with_retry(lambda ws=ws: ws.get_values("A1:CC2000")))
         if not runs and not force:
             continue
         rows = TL.plan_round(runs, raw, budget=budget, force=force, map_name=ws.title)
@@ -3193,6 +3194,54 @@ def testloop_panel():
                 st.caption(x)
         except Exception as e:
             st.error(f"Sync failed: {why(e, 160)}")
+
+
+def insights_panel():
+    """Admin: what the stored run data says beyond the lap-time ranking: setup profiles, what moves pace, car models, weather leaders, risks and field coverage."""
+    with st.expander("What the collected test data says", expanded=False):
+        try:
+            sh = book_by_id(testloop_id())
+            tabs = [w.title for w in sh.worksheets() if TL.is_map_tab(w.title)]
+        except Exception as e:
+            st.caption(f"Could not open the test workbook: {why(e, 120)}")
+            return
+        if not tabs:
+            st.caption("No map tabs yet.")
+            return
+        pick = st.selectbox("Map", tabs, key="ins_map")
+        if st.button("Read this map", key="ins_go"):
+            try:
+                st.session_state["ins_runs"] = (pick, INS.read(_with_retry(lambda: sh.worksheet(pick).get_values("A1:CC2000"))))
+            except Exception as e:
+                st.error(f"Could not read the map: {why(e, 160)}")
+        got = st.session_state.get("ins_runs")
+        if not got or got[0] != pick:
+            return
+        runs = got[1]
+        if not runs:
+            st.caption("No runs on this map yet.")
+            return
+        noise = TL.noise_floor(runs)
+        st.caption(f"{len(runs)} runs, {sum(1 for r in runs if r['disturbed'])} with contact, damage or a DNF (set aside when a setup has other runs). Noise floor " + (f"{noise:.3f} s." if noise is not None else "not known yet."))
+        st.markdown("**Setups, best first**")
+        st.dataframe(INS.per_setup(runs, noise), use_container_width=True, hide_index=True)
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown("**What moves pace** (rank correlation with lap time)")
+            d = INS.pace_drivers(runs)
+            st.dataframe(d, use_container_width=True, hide_index=True) if d else st.caption("Needs 8 or more runs with these fields.")
+            st.markdown("**Car models**")
+            g = INS.by_group(runs, "Car model")
+            st.dataframe(g, use_container_width=True, hide_index=True) if g else st.caption("No car model recorded yet.")
+        with c2:
+            st.markdown("**Best setup per weather**")
+            w = INS.weather_leaders(runs, noise)
+            st.dataframe(w, use_container_width=True, hide_index=True) if w else st.caption("Needs two runs of one setup in one weather.")
+            st.markdown("**Risks**")
+            r = INS.risks(runs)
+            st.dataframe(r, use_container_width=True, hide_index=True) if r else st.caption("None flagged.")
+        st.markdown("**Is every field being filled?**")
+        st.dataframe(INS.coverage(runs), use_container_width=True, hide_index=True)
 
 
 def tab_telemetry(d):
@@ -3250,6 +3299,7 @@ def tab_telemetry(d):
                             st.error(f"Could not combine: {why(e, 160)}")
     if is_admin():
         testloop_panel()
+        insights_panel()
         catalog_changes_panel()
     up = st.file_uploader("Or upload a race file", type=["json", "gz"], key="tel_up", help="The file the recorder saved when the race ended.")
     if up is not None:

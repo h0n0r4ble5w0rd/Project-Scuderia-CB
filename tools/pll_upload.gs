@@ -148,7 +148,7 @@ function sig_(raw) {   // the same race sent by two players' recorders: same dri
 }
 function keysMatch_(plan, run) {
   var a = plan.split("|"), b = run.split("|"), n = Math.max(a.length, b.length, 20);   // 16-part and 20-part (blank tactics) keys are the same setup
-  for (var i = 0; i < n; i++) { var x = String(a[i] || "").trim().toLowerCase(), y = String(b[i] || "").trim().toLowerCase(); if (y !== "" && x !== y) return false; }
+  for (var i = 0; i < n; i++) { var x = String(a[i] || "").trim().toLowerCase(), y = String(b[i] || "").trim().toLowerCase(); if (x !== "" && y !== "" && x !== y) return false; }
   return true;
 }
 function matchPlan_(rows, key, weather, mapName) {   // a row the runner has claimed ("Running") wins over an unclaimed one with the same setup
@@ -268,14 +268,22 @@ function runsFromSheet_(values) {
     var key = get(r, "Setup key");
     if (!key) { var parts = []; for (var j = 1; j <= 16; j++) parts.push(j < r.length ? String(r[j]).trim() : ""); key = parts.join("|"); }
     var med = num_(get(r, "Clean median")), oth = num_(get(r, "Other car avg lap"));
-    out.push({ key: key, median: med, delta: med !== null && oth !== null ? med - oth : null, weather: get(r, "Weather"), round: num_(get(r, "Round")), planId: get(r, "Plan ID") });
+    var dmg = num_(get(r, "Max damage")), con = num_(get(r, "Contacts"));
+    out.push({ key: key, median: med, delta: med !== null && oth !== null ? med - oth : null, weather: get(r, "Weather"), round: num_(get(r, "Round")), planId: get(r, "Plan ID"),
+      disturbed: (con || 0) > 0 || (dmg || 0) > 0 || get(r, "DNF").toLowerCase() === "yes" });   // contact, damage or a DNF: the lap times say little about the setup
   }
+  var cars = {};
+  out.forEach(function (o) { var p = o.key.split("|"); if (p.length > 16 && p[16].trim()) cars[p[16].trim()] = (cars[p[16].trim()] || 0) + 1; });
+  var dom = null; Object.keys(cars).forEach(function (c) { if (dom === null || cars[c] > cars[dom]) dom = c; });
+  if (dom !== null) out.forEach(function (o) { var p = o.key.split("|"); if (p.length > 16 && !p[16].trim()) { p[16] = dom; o.key = p.join("|"); } });   // runs from before the car model was recorded: same car as the rest
   return out;
 }
 function useDelta_(runs) { var dn = runs.filter(function (r) { return r.delta !== null; }).length; return dn >= Math.max(6, 0.75 * runs.length); }   // rank on the paired delta vs the other car when most runs have one (weather-proof)
 function stats_(runs, noise) {
   var by = {}, out = {}, pen = typeof noise === "number" ? noise : 1.0, use = useDelta_(runs), field = use ? "delta" : "median";
-  runs.forEach(function (r) { if (r[field] !== null) (by[r.key] = by[r.key] || []).push(r[field]); });
+  var dirty = {};
+  runs.forEach(function (r) { if (r[field] !== null) ((r.disturbed ? dirty : by)[r.key] = (r.disturbed ? dirty : by)[r.key] || []).push(r[field]); });
+  Object.keys(dirty).forEach(function (k) { if (!by[k]) by[k] = dirty[k]; });   // a setup with only disturbed runs keeps them
   Object.keys(by).forEach(function (k) {
     var v = by[k], n = v.length, sp = n >= 2 ? sd_(v) : null;
     out[k] = { n: n, median: med_(v), spread: sp, score: med_(v) + (n < 2 ? pen : sp / Math.sqrt(n)), delta: use };
