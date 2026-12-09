@@ -846,8 +846,8 @@ var RK = (function () {
       if (r.stage === "idle") {
         var bs = RUN.backStep(r, st, location.search, document.body ? document.body.innerText : "", Date.now());
         if (bs === "wait") { runnerStatus = "going back to the lobby"; return; }
-        if (bs === "click") {   // only on a finished race's results: a press in the middle of a race could land on a pit or tyre control
-          if (!(rec && done)) { runnerStatus = "waiting for the results screen"; return; }
+        if (bs === "click") {   // never while a race is being recorded: a press in the middle of a race could land on a pit or tyre control
+          if (rec && !done) { runnerStatus = "waiting for the results screen"; return; }
           r.tc = Date.now(); rput(r); runnerStatus = "pressing Back to lobby"; await RUN.clickToLobby(document); return;
         }
         if (bs === "gone") {   // the room closed (or never reopened): finish, or carry on from the Ranked screen with a new room
