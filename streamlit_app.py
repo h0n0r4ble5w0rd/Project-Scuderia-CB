@@ -3144,20 +3144,24 @@ def testloop_import(label_part=""):
         if not intel["map"]:
             skipped.append(f"{rid}: the recording names no map")
             continue
-        k = intel["map"].strip().lower()
-        row_no, old = intel_rows.get(k, (None, None))
-        merged = TL.merge_intel(old, intel, rid)
-        if row_no is None:
-            row_no, intel_next = intel_next, intel_next + 1
-        intel_rows[k] = (row_no, merged)
-        intel_writes = [w for w in intel_writes if w["range"] != f"A{row_no}:K{row_no}"] + [{"range": f"A{row_no}:K{row_no}", "values": [merged]}]
+        fresh = []
         for r in runs:
             sig = TL.run_sig(r["raw"])
-            if sig and sig in seen_runs:   # the same race sent by another player's recorder: already on the sheet
+            if sig and sig in seen_runs:   # already on the sheet: written by the recorder's direct link, or sent by another player's recorder
                 dupes += 1
                 continue
             if sig:
                 seen_runs.add(sig)
+            fresh.append(r)
+        if fresh:   # a race whose runs are all on the sheet already must not count again in Map intel
+            k = intel["map"].strip().lower()
+            row_no, old = intel_rows.get(k, (None, None))
+            merged = TL.merge_intel(old, intel, rid)
+            if row_no is None:
+                row_no, intel_next = intel_next, intel_next + 1
+            intel_rows[k] = (row_no, merged)
+            intel_writes = [w for w in intel_writes if w["range"] != f"A{row_no}:K{row_no}"] + [{"range": f"A{row_no}:K{row_no}", "values": [merged]}]
+        for r in fresh:
             ws, made = ensure_map_tab(sh, r["track"], tabs)
             title = ws.title
             if made:
@@ -3185,7 +3189,7 @@ def testloop_import(label_part=""):
     if plan_writes:
         _with_retry(lambda: plan_ws.batch_update(plan_writes, value_input_option="RAW"))
     if dupes:
-        skipped.append(f"{dupes} run(s) were copies of races already on the sheet (the same race sent by another recorder) and were not added again.")
+        skipped.append(f"{dupes} run(s) were already on the sheet (written by the recorder directly, or sent by another recorder) and were not added again.")
     return {"added": added, "maps": new_tabs, "intel": len(intel_writes), "done": len(plan_writes), "skipped": skipped}
 
 

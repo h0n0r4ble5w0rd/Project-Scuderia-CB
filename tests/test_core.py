@@ -656,3 +656,23 @@ def test_pb_advice_survives_odd_values():
     assert SP.pb_advice("1,250")["chests"] == 12 and SP.pb_advice("52.9")["need"] == 48
     rows = SP.pb_rows({"x#2": "120", "x": None, "x#bad": "abc"})
     assert [r["Account"] for r in rows] == ["1", "1", "2"] and rows[-1]["Legendary chests"] == 1
+
+
+def test_new_map_race_end_to_end_through_the_core():
+    """A race on a map the workbook has never seen (accented name) becomes a safe tab name, an intel row and run rows; helper tabs are never taken for maps."""
+    import json, os
+    import pll_testloop as T
+    rec = json.load(open(os.path.join(os.path.dirname(__file__), "fixtures", "new_map_race.json"), encoding="utf-8"))
+    intel, runs = T.map_intel(rec), T.run_rows(rec, "R0068")
+    name = "Autódromo Hermanos Rodríguez"
+    assert intel["map"] == name and intel["id"] == "aut-dromo" and intel["fastest"] and len(runs) == 1 and runs[0]["track"] == name
+    assert T.map_tab_name(name) == name and T.is_map_tab(name) and not T.is_map_tab(name + " Findings")
+    row = T.merge_intel(None, intel, "R0068")
+    assert row[0] == name and row[4] == 1 and row[5] == "R0068"
+    row2 = T.merge_intel(row, intel, "R0069")
+    assert row2[4] == 2 and row2[5] == "R0069"
+    cells = T.sheet_cells(runs[0], 1, "", "")
+    assert cells[0] == 1 and len(T.tail_cells(runs[0])) > 5 and T.run_sig(runs[0]["raw"])
+    for tab in ["Run sigs", "Changes", "Template", "Findings template", "Plan", "Map intel", "PLL Race Uploads", "How it works"]:
+        assert not T.is_map_tab(tab), tab
+    assert T.map_tab_name("Changes") == "Changes (map)" and T.map_tab_name("Run sigs") == "Run sigs (map)"

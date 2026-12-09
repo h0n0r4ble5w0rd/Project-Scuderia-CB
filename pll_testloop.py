@@ -603,7 +603,7 @@ def match_plan(plan_rows, key, weather="", map_name=""):
 
 # ---------------------------------------------------------------- maps: one tab per map, and what the uploads tell us about each map
 INTEL_HEADER = ["Map", "Track id", "Length", "Laps (latest)", "Races seen", "Last race", "Fastest lap seen (s)", "Set by", "Weather seen", "Ranked seen", "Track data (everything the game sent about the map)"]
-RESERVED = {"findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads"}
+RESERVED = {"findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs", "changes"}   # the same list as in tools/pll_upload.gs
 
 
 def map_tab_name(name):

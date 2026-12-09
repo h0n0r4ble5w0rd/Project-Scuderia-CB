@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.65"
+BETA_VERSION = "1.0-alpha.66"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.66", tag="ALPHA", date="Dec 9", series="1.0 Alpha", title="Recorder 3.4: a race on a new map now updates the sheet by itself",
+         fixed=["A race run by hand on a map the sheet had not seen yet was uploaded but never reached the map's tabs: only the test runner wrote straight into the sheet, and everything else waited for the app's Sync button. The recorder now also writes the race's runs into the sheet whenever the sheet script says it belongs to a test workbook, whatever map the race was on, and the script makes the new map's two tabs, its Map intel row and its first plan rows.",
+                "A map tab could be made without its Findings tab if the second copy failed, and was then never repaired. The Findings tab is now made on the map's next run, and a failed copy leaves no stray tab behind.",
+                "The Sync button counted a race twice in Map intel when its runs were already on the sheet. It now leaves those races alone.",
+                "The app listed the script's own helper tabs as if they were maps. They are skipped now.",
+                "A league sheet is no longer given test-sheet tabs by a run upload that does not belong there.",
+                "**Backend fixes:** the pending race was brought up to date."],
+         improved=["The recorder shows the run upload on its own line, next to the upload's result, so one never hides the other. The sheet script now reports whether it sits in a test workbook (Test sheet shows it once the latest pll_upload.gs is deployed). Tests cover a new map end to end: tab creation, the run, Map intel, plan rows, a repeat of the same race, and a failed copy."]),
     dict(v="1.0-alpha.65", tag="ALPHA", date="Dec 9", series="1.0 Alpha", title="Recorder 3.3: the auto runner starts from the page, and the sheet connection tells you what is wrong",
          fixed=["The auto runner could only be started from the Tampermonkey menu, which is easy to miss, and a settings form of pop-up questions that browsers can block. Start, Dry run, Stop, Settings and Test sheet are now buttons on the game page, and the settings are one form.",
                 "A race could go unrecorded when the page opened its race connection before the script ran: the runner then waited twenty minutes for nothing. The script now picks that connection up as soon as the page sends on it, and if it still hears nothing it stops after 90 seconds and says why.",

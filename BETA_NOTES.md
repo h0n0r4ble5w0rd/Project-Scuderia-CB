@@ -84,3 +84,11 @@ Recorder 2.6: set `DIRECT_RUNS = true`, `RUNNER_MAP` (the map tab name), `RUNNER
 - **Own buttons:** the runner's button search ignores anything marked `data-pll-ui`, so it never presses the recorder's own Start.
 - Tests: `tests/recorder_connect_test.js` (connection, fallback, diagnosis, settings, late socket, no GM_ functions, stale runner), plus the runner loop, tactics and DOM tests.
 
+## Recorder 3.4 (alpha.66): a race on any map updates the sheet
+- **Cause:** a manual run only wrote into the map tabs when a test-runner map was set in Settings (`DIRECT_RUNS`). Otherwise the race went to the "PLL Race Uploads" tab and waited for the app's Sync button, so a map the workbook had never seen got no tab, Map intel row or plan rows.
+- **Now:** `deliver()` always uploads the recording, then asks the script once (`ping` answers `rig: true` when the workbook has the hidden Template and Findings template tabs) and, if so, also sends `action:"runs"`. The script makes the map's tabs, the Map intel row and the first plan rows. A league workbook (`rig:false`) or an older script (no `rig`) is sent nothing; `writeRuns_` refuses a non-test workbook before it creates anything. Runner mode is unchanged (runs only).
+- **Script:** `ensureMapTab_` is all-or-nothing and `ensureFindings_` repairs a map tab whose Findings tab is missing; helper tabs (Run sigs, Changes) are reserved names in the script and the app.
+- **Sync button:** a race whose runs are all on the sheet already (written by the direct link) is stamped as handled and not counted again in Map intel.
+- Tests: `tests/recorder_deliver_test.js` (test workbook, league workbook, older script, refused runs, runner mode), `tests/gs_mock_test.js` (new map end to end, repeat, failed Findings copy, no stray copy, rig flag), `tests/test_core.py::test_new_map_race_end_to_end_through_the_core`.
+- Redeploy: paste `tools/pll_upload.gs` into the PLLRanked Apps Script and Deploy > Manage deployments > edit > New version; install `PLL Recorder 3.4.user.js`.
+

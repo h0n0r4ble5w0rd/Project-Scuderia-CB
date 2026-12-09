@@ -19,7 +19,7 @@ function doPost(e) {
     var body = JSON.parse(e.postData.contents);
     var key = PropertiesService.getScriptProperties().getProperty("UPLOAD_KEY");
     if (!key || body.key !== key) return out_({ ok: false, error: "bad key" });
-    if (body.action === "ping") return out_({ ok: true, ping: true, version: "1.0-alpha.65", sheet: SpreadsheetApp.getActiveSpreadsheet().getName() });   // the recorder's "Test sheet connection"
+    if (body.action === "ping") return out_({ ok: true, ping: true, version: "1.0-alpha.66", sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
     if (body.action === "guidance") return out_(guidance_(body));   // read-only: summaries for the recorder's panel
     if (body.action === "next") { lock.waitLock(30000); return out_(nextItem_(body)); }   // PLLRanked only: the next test the runner should set up
     if (body.action === "runs") {   // PLLRanked only: finished test runs written straight into the map tabs (see writeRuns_ below)
@@ -129,7 +129,8 @@ function prune_(sh) {
 
 // ---------------------------------------------------------------- Ranked test rig: the recorder computes each run's row; this writes it into the workbook (no app step).
 // Needs the hidden tabs "Template" and "Findings template", and the tabs "Plan" and "Map intel", exactly as the PLLRanked workbook has them.
-var RESERVED = ["findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs"];
+var RESERVED = ["findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs", "changes"];
+function isRig_(ss) { return !!(ss.getSheetByName("Template") && ss.getSheetByName("Findings template")); }   // only a test workbook has the hidden tabs a new map's tabs are copied from
 var PLAN_FIRST = 11;   // the Plan tab's queue starts under its header row 10
 var INTEL_COLS = 11;
 var TAIL_HEADER = ["Race ID", "Car type", "Strategy (Safe/Balanced/Attack)", "Pace mode (Conserve/Balanced/Push)", "Defend (On/Off)", "Nitro uses", "Nitro where (lap, % of lap)", "Fuel at start", "Fuel at end", "Fuel used", "Fuel per lap", "Fuel added (pit)", "Fuel left by lap", "Car model", "Nitro charges", "Start fuel setting", "Tyre wear end %", "Tyre wear by lap %", "Min health", "Max damage", "Max pressure", "Top speed", "Mistakes", "Contacts", "Slipstreams", "Slipstream seconds", "Battles", "Overtakes", "Finish pos", "Gap to winner (s)", "DNF", "Field size", "Room (kind/visibility/car source)", "Pit wear multiplier", "Tank (laps)", "Game build"];
@@ -172,15 +173,22 @@ function mergeIntel_(row, it, raceId) {
   return [it.map, it.id || row[1], it.length || row[2], it.laps || row[3], (Number(row[4]) || 0) + 1, raceId, newBest ? it.fastest : row[6], newBest ? it.by : row[7], wx.join(", "),
           (it.ranked || row[9] === "yes") ? "yes" : "", it.data || row[10]];
 }
+function ensureFindings_(ss, title, ftpl) {   // the "<map> Findings" tab, copied from the hidden template with its formulas pointed at the map's run tab
+  var name = title + " Findings", f = ss.getSheetByName(name);
+  if (f) return false;
+  f = ftpl.copyTo(ss);
+  try { f.setName(name); f.showSheet(); f.createTextFinder("Albert park").matchCase(true).matchFormulaText(true).replaceAllWith(title); }
+  catch (e) { try { ss.deleteSheet(f); } catch (x) {} throw e; }
+  return true;
+}
 function ensureMapTab_(ss, name) {
-  var title = mapTabName_(name), ws = ss.getSheetByName(title);
-  if (ws) return { ws: ws, made: false };
-  var tpl = ss.getSheetByName("Template"), ftpl = ss.getSheetByName("Findings template");
+  var title = mapTabName_(name), ws = ss.getSheetByName(title), tpl = ss.getSheetByName("Template"), ftpl = ss.getSheetByName("Findings template");
   if (!tpl || !ftpl) throw new Error("the Template and Findings template tabs are missing");
-  ws = tpl.copyTo(ss).setName(title); ws.showSheet();
-  var f = ftpl.copyTo(ss).setName(title + " Findings"); f.showSheet();
-  f.createTextFinder("Albert park").matchCase(true).matchFormulaText(true).replaceAllWith(title);
-  ws.getRange(1, 35, 1, TAIL_HEADER.length).setValues([TAIL_HEADER]);
+  if (ws) { try { ensureFindings_(ss, title, ftpl); } catch (e) {} return { ws: ws, made: false }; }   // an earlier attempt that stopped half way is finished here
+  ws = tpl.copyTo(ss);
+  try { ws.setName(title); ws.showSheet(); ws.getRange(1, 35, 1, TAIL_HEADER.length).setValues([TAIL_HEADER]); }
+  catch (e) { try { ss.deleteSheet(ws); } catch (x) {} throw e; }   // never leave a half-made "Copy of Template" behind
+  try { ensureFindings_(ss, title, ftpl); } catch (e) {}   // the run tab is what matters; the Findings tab is made again on the map's next run if this failed
   return { ws: ws, made: true };
 }
 function nextRunNo_(ws) {
@@ -207,6 +215,7 @@ function checkBuild_(ss, build) {
 function ensureRows_(ws, need) { var have = ws.getMaxRows(); if (need > have) ws.insertRowsAfter(have, Math.max(200, need - have)); }
 function writeRuns_(b) {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), runs = b.runs || [], rid = String(b.raceId || "").replace(/[^A-Za-z0-9:_.\-]/g, "").slice(0, 60);
+  if (!isRig_(ss)) return { ok: false, error: "not a test workbook" };   // before anything is created: the league workbook must not grow a Run sigs tab
   if (!runs.length) return { ok: false, error: "no runs" };
   var sigSh = ss.getSheetByName("Run sigs");
   if (!sigSh) { sigSh = ss.insertSheet("Run sigs"); sigSh.getRange(1, 1, 1, 3).setValues([["Signature", "Race ID", "Added (UTC)"]]); sigSh.hideSheet(); }

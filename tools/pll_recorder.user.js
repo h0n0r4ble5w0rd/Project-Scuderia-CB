@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      3.3
+// @version      3.4
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -551,7 +551,7 @@ var RK = (function () {
   page.__pllAdvisoryInstalled = true;
   var rec = null, button = null, panel = null, latest = {}, lastMessage = 0, sending = false, done = false, lastSentId = "";
   var warnCache = [], warnAt = 0, retries = 0;
-  var syncStatus = "", appStatus = "App upload: not configured", appSending = false, guide = null, guideStatus = "";
+  var syncStatus = "", appStatus = "App upload: not configured", runStatus = "", rigKnown = null, appSending = false, guide = null, guideStatus = "";
   var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit"];
   var tyreNames = { 0: "Soft", 1: "Medium", 2: "Hard", 3: "Intermediate", 4: "Wet" };
 
@@ -560,7 +560,7 @@ var RK = (function () {
   }
   var URL_OK = /^https:\/\/script\.google\.com\/(?:a\/macros\/[A-Za-z0-9.\-]+|macros(?:\/u\/\d+)?)\/s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/;   // also the Google Workspace form: /a/macros/<domain>/s/<id>/exec
   function appConfigured() { var c = cfg(); return !!(c.url && c.key); }
-  function resetAppStatus() { appStatus = appConfigured() ? "App upload: ready" : "App upload: not configured (fill in UPLOAD_URL and UPLOAD_KEY)"; }
+  function resetAppStatus() { rigKnown = null; runStatus = ""; appStatus = appConfigured() ? "App upload: ready" : "App upload: not configured (fill in UPLOAD_URL and UPLOAD_KEY)"; }
   resetAppStatus();
 
   function fresh(hello) {
@@ -611,7 +611,26 @@ var RK = (function () {
     done = true;
     showButton("Race finished. " + (appConfigured() ? "Click to send again." : "Click to save the file."), true);
     queueRace(rec);
-    if (DIRECT_RUNS) sendRuns(rec, 0); else sendToApp(rec, false);
+    deliver(rec, false);
+  }
+  // Where a finished race goes. The recording always goes to the uploads tab (the app's Telemetry). When the receiving workbook is a test workbook (it has the hidden Template tabs) the run rows
+  // are ALSO written straight into the map's tab, so a manual run, on any map, updates the sheet by itself and a map the sheet has not seen yet gets its tabs made. Test-runner mode sends only the runs.
+  function deliver(race, force) {
+    if (DIRECT_RUNS) { sendRuns(race, 0, false); return; }
+    sendToApp(race, force);
+    withRig(function () { sendRuns(race, 0, true); });
+  }
+  function withRig(go) {   // asks the script once (and remembers) whether it sits in a test workbook; an older script does not say, so nothing is sent to it
+    if (rigKnown === true) { go(); return; }
+    if (rigKnown === false) return;
+    var c = cfg();
+    if (!c.url || !c.key) return;
+    post(c.url, { key: c.key, action: "ping" }, function (r) {
+      if (!(r && r.ok)) return;
+      rigKnown = r.rig === true;
+      if (rigKnown) go();
+      else if (r.rig === undefined) runStatus = "Runs: the sheet script is older than this recorder, so runs are only written by the app's sync (paste the latest pll_upload.gs and Deploy a new version)";
+    }, function () {}, 30000);
   }
   // Test rig: compute the run rows here and have the script write them into the map tab, the plan and Map intel. A failed send is retried; the script ignores a repeat.
   function gameBuild() {   // which version of the game is running: the file names of its live page and layout scripts change with every deploy
@@ -621,20 +640,21 @@ var RK = (function () {
       return live || lay ? "live-" + (live || "?") + "/layout-" + (lay || "?") : "";
     } catch (_) { return ""; }
   }
-  function sendRuns(race, attempt) {
-    var c = cfg();
-    if (!c.url || !c.key) { appStatus = "Run upload: not configured (fill in UPLOAD_URL and UPLOAD_KEY)"; return; }
+  function sendRuns(race, attempt, side) {
+    var c = cfg(), say = function (m) { if (side) runStatus = m; else appStatus = m; };   // side: the runs sent next to the upload report on their own line and never touch the upload's status
+    if (!c.url || !c.key) { say("Run upload: not configured (fill in UPLOAD_URL and UPLOAD_KEY)"); return; }
     var id = raceId(race), runs;
-    try { runs = RK.runRows(race, id); } catch (e) { appStatus = "Run upload: could not read the race (" + e + ")"; return; }
-    if (!runs.length) { appStatus = "Run upload: no lap times in this race, nothing written"; return; }
+    try { runs = RK.runRows(race, id); } catch (e) { say("Run upload: could not read the race (" + e + ")"); return; }
+    if (!runs.length) { say("Run upload: no lap times in this race, nothing written"); return; }
     var payload = { key: c.key, action: "runs", raceId: id, build: gameBuild(), intel: RK.mapIntel(race), runs: runs.map(function (r) { return { track: r.track, key: r.key, weather: r.weather, raw: r.raw, cells: RK.sheetCells(r), tail: RK.tailCells(r) }; }) };
-    appStatus = "Run upload: sending";
+    say("Run upload: sending");
     post(c.url, payload, function (r, resp) {
-      if (r && r.ok) { lastSentId = id; appStatus = "Run upload: " + r.added + " run(s) written" + (r.duplicates ? ", " + r.duplicates + " already there" : "") + (r.newMaps && r.newMaps.length ? ", new map tab: " + r.newMaps.join(", ") : "") + (r.planTicked ? ", plan ticked" : "") + (r.notes ? ", NOTE: " + r.notes : "") + (r.errors && r.errors.length ? ", WARNING: " + r.errors.join("; ").slice(0, 160) : ""); }
-      else if (r && r.error) appStatus = "Run upload rejected: " + (r.error === "no id" ? "the PLLRanked script is out of date (paste the latest pll_upload.gs and deploy a new version)" : r.error) + (r.error === "bad key" ? " (check the key)" : "");
+      if (r && r.ok) { if (!side) lastSentId = id; say("Run upload: " + r.added + " run(s) written" + (r.duplicates ? ", " + r.duplicates + " already there" : "") + (r.newMaps && r.newMaps.length ? ", new map tab: " + r.newMaps.join(", ") : "") + (r.planTicked ? ", " + r.planTicked + " plan row(s) ticked" : "") + (r.errors && r.errors.length ? " (" + r.errors.length + " problem(s): " + r.errors[0] + ")" : "")); }
+      else if (r && r.error === "not a test workbook") { rigKnown = false; say(side ? "" : "Run upload rejected: this workbook has no Template tabs, so there is nowhere to write runs"); }
+      else if (r && r.error) say("Run upload rejected: " + (r.error === "no id" ? "the PLLRanked script is out of date (paste the latest pll_upload.gs and deploy a new version)" : r.error) + (r.error === "bad key" ? " (check the key)" : ""));
       else retry("HTTP " + (resp && resp.status));
     }, function (why) { retry(why); }, 120000);
-    function retry(why) { appStatus = "Run upload failed (" + why + ")."; if (attempt < 3) setTimeout(function () { sendRuns(race, attempt + 1); }, 30000); }
+    function retry(why) { say("Run upload failed (" + why + ")."); if (attempt < 3) setTimeout(function () { sendRuns(race, attempt + 1, side); }, 30000); }
   }
   // Smaller upload: round long decimals (3 places is far finer than the telemetry needs).
   function compact(race) { return JSON.stringify(race, function (k, v) { return typeof v === "number" && !Number.isInteger(v) ? Math.round(v * 1000) / 1000 : v; }); }
@@ -872,7 +892,7 @@ var RK = (function () {
     var on = !!rget().on;
     ctlChip.textContent = on ? "RUNNING" : "off"; ctlChip.style.background = on ? "#3a2f08" : "#272b33"; ctlChip.style.color = on ? "#edb512" : "#c2c5cc";
     ctlStatus.textContent = "Runner: " + runnerStatus + (RUNNER_MAP ? "  |  map: " + RUNNER_MAP : "  |  no map set");
-    ctlSheet.textContent = "Sheet: " + appStatus;
+    ctlSheet.textContent = "Sheet: " + appStatus + (runStatus ? " | " + runStatus : "");
     ctlNoteEl.textContent = ctlNote;
   }
   function openSettings() {
@@ -948,7 +968,7 @@ var RK = (function () {
     resetAppStatus();
   });
   GM_registerMenuCommand("Send current race to PLL app", function () {
-    if (rec) { if (DIRECT_RUNS) sendRuns(rec, 0); else sendToApp(rec, true); } else alert("No race is currently recorded.");
+    if (rec) deliver(rec, true); else alert("No race is currently recorded.");
   });
   GM_registerMenuCommand("Save current race as a file", function () { save(); });
   GM_registerMenuCommand("Disable PLL app upload", function () {
@@ -1008,7 +1028,7 @@ var RK = (function () {
   // Clicking the button sends what is recorded to the app (or saves a file when the app upload is not set up).
   function onClick() {
     if (!rec) return;
-    if (appConfigured()) { if (DIRECT_RUNS) sendRuns(rec, 0); else sendToApp(rec, true); } else save();
+    if (appConfigured()) deliver(rec, true); else save();
   }
   function mount() {
     if (!document.body) return false;
@@ -1093,7 +1113,7 @@ var RK = (function () {
     var state = !rec ? "Waiting" : done ? "Finished" : (!lastMessage || Date.now()-lastMessage>5000) ? "Paused" : "Live";
     element(header,"span",state,"border-radius:20px;padding:3px 9px;background:"+(state==="Live"?"#123a28;color:#45de87":"#272b33;color:#c2c5cc"));
     element(panel,"div",rget().on?"TEST RUNNER ON (it clicks room and lobby buttons)":"ADVISORY · READ ONLY",rget().on?"color:#edb512;font-size:10px;letter-spacing:.7px;margin-top:6px":"color:#a4a7b0;font-size:10px;letter-spacing:.7px;margin-top:6px");
-    if (!rec) { section("Race"); row("Status","Waiting for race"); section("Upload"); row("App",appStatus); if(runnerAvailable()) row("Runner",runnerStatus); return; }
+    if (!rec) { section("Race"); row("Status","Waiting for race"); section("Upload"); row("App",appStatus); if(runStatus) row("Runs",runStatus); if(runnerAvailable()) row("Runner",runnerStatus); return; }
     var h=rec.hello||{}, stats=h.youStats||{}, car=stats.stats||{}, driver=stats.driver||{}, crew=stats.crew||{};
     var paused = !done && (!lastMessage || Date.now()-lastMessage>5000);
     section("Race");
@@ -1139,6 +1159,7 @@ var RK = (function () {
     } else row("Status", guideStatus || "Not loaded");
     section("Recording");
     row("App",appStatus);
+    if(runStatus) row("Runs",runStatus);
     if(runnerAvailable()) row("Runner",runnerStatus);
     if(syncStatus) row("Local",syncStatus);
     element(panel,"div","Advisory only. You control the car.","color:#a4a7b0;margin-top:10px");
