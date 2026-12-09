@@ -1,9 +1,14 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.63"
+BETA_VERSION = "1.0-alpha.64"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.64", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Changed handles: check and rename everywhere",
+         added=["Sync handles panel: 'Check for changed handles' reads every team page and finds drivers whose saved handle is no longer there.",
+                "A clear match (the new handle holds the driver's name or the old handle) is renamed with one click; a lone leftover is offered as a suggestion to tick; anything else is listed as unresolved.",
+                "The rename rewrites the old handle to the new one in Settings, the Accounts tab and the PLL Inventory history. Nothing is deleted."],
+         fixed=["Honre's saved handle honre56 is now honre."]),
     dict(v="1.0-alpha.63", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Pit Bucks recommendations: always the Legendary chest",
          added=["Pit Bucks advice: with 100 PB or more it recommends the Legendary chest (as many as the balance buys), below 100 it says how many PB are missing and to spend nothing else. It shows in the car planner, in the Sync view, as a line under the PB figure in the side menu (one line per linked account) and as an assistant tool."]),
     dict(v="1.0-alpha.62", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Helper: Handling and Engine first, dev upgrades only there; card values read from the game",

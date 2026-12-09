@@ -339,3 +339,66 @@ def plan_handles(roster, found):
         for m in left.values():
             rows.append(dict(team=team, driver="", handle=m["handle"], status="Not in roster", role=m["role"], level=m["level"]))
     return rows
+
+
+def _clean(h):
+    return (h or "").strip().lstrip("@").lower()
+
+
+def _alike(old, new, driver):
+    """True when a new handle plainly belongs to the same person: it holds the driver's name, or shares a long start/end with the old handle."""
+    o, n, d = _norm(old), _norm(new), _norm(driver)
+    if d and len(d) >= 3 and (d in n or n in d):
+        return True
+    if len(o) >= 4 and len(n) >= 4 and (o in n or n in o):
+        return True
+    return len(o) >= 5 and len(n) >= 5 and (o[:5] == n[:5] or o[-5:] == n[-5:])
+
+
+def plan_renames(roster, found):
+    """Drivers whose saved handle is no longer on their team page, matched to a team member nobody has saved.
+    roster = {driver: {team, handle}}, found = {team: [members]} (every team read must have come back, else its drivers are skipped).
+    Rows: {team, driver, old, new, status, why}. Status: Rename (name or handle clearly alike, safe to apply),
+    Suggest (only one left on each side, needs a tick), Unresolved (gone from the page, nothing fits), Moved (saved handle is on another team's page)."""
+    every = {_clean(m["handle"]): t for t, mem in found.items() for m in mem}
+    saved = {_clean(v.get("handle")) for v in roster.values() if v.get("handle")}
+    rows = []
+    for team, mem in found.items():
+        here = {_clean(m["handle"]) for m in mem}
+        spare = [m for m in mem if _clean(m["handle"]) not in saved]
+        lost = [d for d, v in roster.items() if v.get("team") == team and _clean(v.get("handle")) and _clean(v.get("handle")) not in here]
+        todo = []
+        for d in lost:
+            old = _clean(roster[d]["handle"])
+            if old in every:
+                rows.append(dict(team=team, driver=d, old=roster[d]["handle"].lstrip("@"), new=every[old], status="Moved",
+                                 why=f"The saved handle is on the {every[old]} page now."))
+                continue
+            c = [m for m in spare if _alike(old, m["handle"], d)]
+            if len(c) == 1:
+                m = c[0]
+                spare.remove(m)
+                rows.append(dict(team=team, driver=d, old=roster[d]["handle"].lstrip("@"), new=m["handle"], status="Rename",
+                                 why="The new handle holds the driver's name or the old handle."))
+            else:
+                todo.append(d)
+        if len(todo) == 1 and len(spare) == 1:
+            d, m = todo[0], spare[0]
+            rows.append(dict(team=team, driver=d, old=roster[d]["handle"].lstrip("@"), new=m["handle"], status="Suggest",
+                             why="The only driver and the only member left on this team. Names do not match, so tick to accept."))
+        else:
+            for d in todo:
+                rows.append(dict(team=team, driver=d, old=roster[d]["handle"].lstrip("@"), new="", status="Unresolved",
+                                 why="Not on the team page and no member fits."))
+    return rows
+
+
+def rename_cells(rows, col, old, new, first_row=1):
+    """Cell updates [(row_number, new_value)] for every row whose column `col` (0-based) holds the old handle (any case, with or without @).
+    first_row is the sheet row number of rows[0]. Cells that already hold the new handle are left alone."""
+    o = _clean(old)
+    out = []
+    for i, r in enumerate(rows):
+        if len(r) > col and _clean(r[col]) == o and o != _clean(new):
+            out.append((first_row + i, new))
+    return out

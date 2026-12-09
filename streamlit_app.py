@@ -692,6 +692,35 @@ def set_handle_in_settings(driver, handle):
     load.clear()
 
 
+def apply_handle_renames(renames):
+    """Rename a changed in-game handle everywhere it is stored: Settings (driver's handle), the Accounts tab and the PLL Inventory history.
+    renames = {old: (driver, new)}. Returns a list of text lines saying what changed. Nothing is deleted; the old handle's rows are rewritten to the new one."""
+    done = []
+    for old, (driver, new) in renames.items():
+        if not SC.HANDLE_OK.match(new or ""):
+            done.append(f"{driver}: skipped, '{new}' is not a valid handle.")
+            continue
+        set_handle_in_settings(driver, new)
+        n_acc = n_inv = 0
+        ws = accounts_ws()
+        if ws:
+            ups = SC.rename_cells(ws.get_values("E1:E500"), 0, old, new)
+            if ups:
+                ws.batch_update([{"range": f"E{r}", "values": [[v]]} for r, v in ups], value_input_option="RAW")
+                n_acc = len(ups)
+                accounts_rows.clear()
+        try:
+            iw = book("PLLSTATS_ID").worksheet("PLL Inventory")
+            ups = SC.rename_cells(iw.get_values("P1:P5000"), 0, old, new)
+            for k in range(0, len(ups), 200):
+                iw.batch_update([{"range": f"P{r}", "values": [[v]]} for r, v in ups[k:k + 200]], value_input_option="RAW")
+            n_inv = len(ups)
+        except Exception:
+            pass
+        done.append(f"{driver}: @{old} -> @{new} (Settings, {n_acc} account row(s), {n_inv} inventory row(s)).")
+    return done
+
+
 def claim_by_code():
     """True when profile claims must be proven with a one-time code from the Discord bot (set CLAIM_MODE = "discord" under [app] in Secrets)."""
     try:
@@ -2304,6 +2333,33 @@ def sync_handles_panel(d):
                     st.session_state["shp_out"] = (SC.plan_handles(ro, found), slugs)
             except Exception as e:
                 save_error(e)
+        if st.button("Check for changed handles", key="shp_chk"):
+            try:
+                with st.spinner("Reading team pages..."):
+                    ro = roster()
+                    found = {}
+                    for t in sorted({v["team"] for v in ro.values() if v.get("team") in SC.TEAM_SLUGS}):
+                        mem = SC.fetch_team(t)[1]
+                        if mem:
+                            found[t] = mem
+                    st.session_state["shp_ren"] = SC.plan_renames(ro, found)
+            except Exception as e:
+                save_error(e)
+        ren = st.session_state.get("shp_ren")
+        if ren is not None:
+            if not ren:
+                st.success("No handle changes found. Every saved handle is still on its team page.")
+            else:
+                st.dataframe(pd.DataFrame([{"Team": r["team"], "Driver": r["driver"], "Saved handle": r["old"], "New handle": r["new"], "Result": r["status"], "Why": r["why"]} for r in ren]),
+                             hide_index=True, width="stretch")
+                pick = [r for r in ren if r["status"] == "Rename" or (r["status"] == "Suggest" and st.checkbox(f"Accept: {r['driver']} @{r['old']} -> @{r['new']}", key=f"shp_r_{r['driver']}"))]
+                if st.button(f"Rename {len(pick)} handle(s) everywhere", key="shp_ren_go", disabled=not pick):
+                    try:
+                        st.session_state["shp_done"] = " ".join(apply_handle_renames({r["old"]: (r["driver"], r["new"]) for r in pick}))
+                        st.session_state.pop("shp_ren", None)
+                        st.rerun()
+                    except Exception as e:
+                        save_error(e)
         got = st.session_state.get("shp_out")
         if not got:
             return

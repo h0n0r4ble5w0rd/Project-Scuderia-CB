@@ -618,3 +618,16 @@ def test_pb_advice():
     assert b["chests"] == 0 and b["need"] == 40 and "40 PB" in b["headline"] and "Do not spend" in b["detail"]
     assert SP.pb_advice(100)["headline"].startswith("buy 1 Legendary chest")
     assert SP.pb_rows({"a": 130, "a#2": 20})[1]["Recommendation"].startswith("Save")
+
+
+def test_plan_renames_and_cells():
+    import pll_scan as S
+    ro = {"Honre": {"team": "Edge", "handle": "honre56"}, "H0n0r": {"team": "Edge", "handle": "H0n0r4ble"},
+          "TTT": {"team": "Edge", "handle": "Jon1234564321"}, "Nathan": {"team": "Snow", "handle": "nathan_potassium"},
+          "Exo": {"team": "Snow", "handle": "exo.celestial"}}
+    f = {"Edge": [{"handle": "honre"}, {"handle": "jon1234564321"}], "Snow": [{"handle": "apex_entropy"}, {"handle": "exo.celestial"}]}
+    r = {x["driver"]: x for x in S.plan_renames(ro, f)}
+    assert r["Honre"]["status"] == "Rename" and r["Honre"]["new"] == "honre"
+    assert r["H0n0r"]["status"] == "Unresolved"
+    assert r["Nathan"]["status"] == "Suggest" and "TTT" not in r
+    assert S.rename_cells([["x"], ["@Honre56"], ["honre"], ["HONRE56"]], 0, "honre56", "honre", first_row=2) == [(3, "honre"), (5, "honre")]
