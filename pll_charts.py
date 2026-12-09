@@ -96,8 +96,9 @@ def bar_spec(rows, *, title="", subtitle="", note="", x_title="", value_fmt=None
 
 def spec_height(spec):
     """Pixel height to give the iframe: header, legend, plot, note and a little air."""
-    head = 6 + (24 if spec.get("title") else 0) + (20 if spec.get("subtitle") else 0)
-    note = 38 if spec.get("note") else 6
+    # text can wrap on a narrow phone, so allow for lines at about 58 characters
+    head = 6 + (24 if spec.get("title") else 0) + 18 * min(3, math.ceil(len(spec.get("subtitle") or "") / 58)) + (2 if spec.get("subtitle") else 0)
+    note = 8 + 16 * min(3, math.ceil(len(spec.get("note") or "") / 62)) if spec.get("note") else 6
     if spec["kind"] == "bars":
         leg = 30 if spec.get("legend") else 0
         return head + leg + len(spec["rows"]) * spec["rowH"] + 58 + note + 14
