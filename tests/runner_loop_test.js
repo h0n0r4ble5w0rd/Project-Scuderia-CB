@@ -151,5 +151,31 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     console.log("two races in one page ok (the last recording is not counted for the next race)");
     await ctx.close();
   }
+  // the standard setup points: a row that does not use them stops the runner before any room is made and gives the claimed test back; an older sheet script is told apart from one that tried to fit
+  for (const sc of [{ name: "the sheet fitted it and it still does not fit", reply: { released: 0 }, want: /uses 14\/18\/8 setup points but the standard is 12\/18\/8, and the sheet could not fit it/ },
+                    { name: "an older sheet script", reply: {}, want: /older than this runner/ }]) {
+    const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message));
+    await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
+    await p.addInitScript(([reply]) => {
+      window.__store = {}; window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
+      window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window; window.__posts = [];
+      window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); window.__posts.push(a); let r = { ok: true };
+        if (a.action === "next") r = Object.assign({ ok: true, item: { round: 1, planId: "R1-3", key: "10|6|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", why: "x", map: "Albert Park Circuit" }, laps: 6 }, reply);
+        setTimeout(() => o.onload({ status: 200, responseText: JSON.stringify(r) }), 10); };
+    }, [sc.reply]);
+    await p.goto("https://racing.mdesigns.dk/live");
+    await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript=="  , "//"));
+    await p.evaluate(() => window.__menu["Test runner: start"]());
+    for (let i = 0; i < 40 && (await p.evaluate(() => JSON.parse(window.__store.pll_runner || "{}").on)) !== false; i++) await p.waitForTimeout(500);
+    await p.waitForTimeout(1000);
+    const text = await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join(" ")), posts = await p.evaluate(() => window.__posts);
+    assert.ok(sc.want.test(text), sc.name + ": " + text);
+    assert.strictEqual(await p.evaluate(() => window.__mode()), "live", "no room was made"); assert.strictEqual(await p.evaluate(() => window.__form), undefined);
+    const nx = posts.find(x => x.action === "next"), rel = posts.find(x => x.action === "release");
+    assert.strictEqual(nx.points, "12/18/8", "the runner tells the sheet its standard points"); assert.ok(/^runner-[a-z0-9]{4}$/.test(nx.who), "claims are made under the label plus this browser's id: " + nx.who);
+    assert.ok(rel && rel.who === nx.who && rel.map === "Albert Park Circuit", "the claimed test is given back when the runner stops");
+    console.log("standard points ok (" + sc.name + ")");
+    await ctx.close();
+  }
   await b.close();
 })().catch(e => { console.error(e); process.exit(1); });

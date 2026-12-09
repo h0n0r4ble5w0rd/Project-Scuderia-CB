@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      3.6
+// @version      3.7
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -32,6 +32,7 @@
   var RUNNER_MAX_RACES = 6; // the runner stops by itself after this many races each time it is started
   var RUNNER_SEATS = 1;   // player seats in the test room (1 = just this account; raise it when other accounts join the room by code to test in tandem)
   var RUNNER_BOTS = "";   // AI cars in the room; blank keeps the game's default
+  var RUNNER_POINTS = "12/18/8";   // the standard setup points a test room gives: car / driver / pit crew. The room is built with exactly these, and the sheet fits every plan row to them
   var RUNNER_CHASSIS = "formula"; // test runner: the chassis used when the plan row's Car type part is blank: formula or v1 capsule (the lobby is switched to it and checked)
   var RUNNER_CHANGES = "";        // test runner: changes made while the race runs, for every test. lap:what=value, separated by ; e.g. 3:pace=push;4:defend=on (strategy safe|balanced|attack, pace conserve|neutral|push, defend on|off)
   var DIRECT_RUNS = false; // true only for the PLLRanked test rig: the finished race is turned into run rows here and written straight into the workbook by the script (no app sync)
@@ -39,7 +40,7 @@
     var g = function (k, d) { try { var v = GM_getValue("pll_run_" + k, undefined); return v === undefined || v === null ? d : v; } catch (_) { return d; } };
     DIRECT_RUNS = g("direct", DIRECT_RUNS) === true || g("direct", DIRECT_RUNS) === "true";
     RUNNER_MAP = g("map", RUNNER_MAP); RUNNER_START_KEY = g("startkey", RUNNER_START_KEY); RUNNER_CHASSIS = g("chassis", RUNNER_CHASSIS);
-    RUNNER_CHANGES = g("changes", RUNNER_CHANGES); RUNNER_SEATS = Number(g("seats", RUNNER_SEATS)) || 1; RUNNER_BOTS = g("bots", RUNNER_BOTS);
+    RUNNER_CHANGES = g("changes", RUNNER_CHANGES); RUNNER_SEATS = Number(g("seats", RUNNER_SEATS)) || 1; RUNNER_BOTS = g("bots", RUNNER_BOTS); RUNNER_POINTS = String(g("points", RUNNER_POINTS) || "12/18/8");
     RUNNER_MAX_RACES = Number(g("max", RUNNER_MAX_RACES)) || 6;
   })();
   // =================================================
@@ -363,15 +364,21 @@ var RK = (function () {
     return out;
   }
   var PACE_WORDS = { conserve: "Conserve", neutral: "Balanced", balanced: "Balanced", push: "Push" };
-  function inputTactics(rec) {   // the first strategy, pace and defend value the recorder sent (rec.inputs = [{at, msg}])
-    var out = {};
+  function inputTactics(rec) {   // the strategy, pace and defend the race started with (rec.inputs = [{at, msg, by}]). The page re-sends its own last values when a race starts, and they are left over from the previous race's clicks; what the test runner then set is the setup that was tested, so it wins. With no runner message the first value sent is used.
+    var first = {}, ran = {};
+    function take(store, k, v) { if (!(k in store)) store[k] = v; }
     (rec.inputs || []).forEach(function (i) {
       var m = isObj(i) ? i.msg : null;
       if (!isObj(m)) return;
-      if ("aggression" in m && !("strategy" in out)) out.strategy = vocab(m.aggression, ["Safe", "Balanced", "Attack"]);
-      if ("pace" in m && !("mode" in out)) out.mode = PACE_WORDS[String(m.pace).trim().toLowerCase()] || "";
-      if ("defend" in m && !("defend" in out)) out.defend = m.defend === true ? "On" : m.defend === false ? "Off" : "";
+      var both = i.by === "runner" ? [first, ran] : [first];
+      both.forEach(function (st) {
+        if ("aggression" in m) take(st, "strategy", vocab(m.aggression, ["Safe", "Balanced", "Attack"]));
+        if ("pace" in m) take(st, "mode", PACE_WORDS[String(m.pace).trim().toLowerCase()] || "");
+        if ("defend" in m) take(st, "defend", m.defend === true ? "On" : m.defend === false ? "Off" : "");
+      });
     });
+    var out = {};
+    ["strategy", "mode", "defend"].forEach(function (k) { if (k in ran) out[k] = ran[k]; else if (k in first) out[k] = first[k]; });
     return out;
   }
   function inputLog(rec) {   // [ms since the first input, message] pairs for the run's Raw JSON (at most 40)
@@ -780,8 +787,18 @@ var RK = (function () {
   var runnerStatus = "off", runnerBusy = false;
   function rget() { try { return JSON.parse(GM_getValue("pll_runner", "{}")) || {}; } catch (_) { return {}; } }
   function rput(o) { GM_setValue("pll_runner", JSON.stringify(o)); }
+  function runnerWho() {   // the name a runner claims tests under: the label from Settings plus a short id that belongs to this browser, so two runners with the same label never share claims
+    var id = GM_getValue("pll_run_id", "");
+    if (!id) { id = Math.random().toString(36).slice(2, 6); GM_setValue("pll_run_id", id); }
+    return String(cfg().label || "runner").replace(/[^A-Za-z0-9 _.\-]/g, "").slice(0, 24) + "-" + id;
+  }
+  function releaseClaim(r) {   // a test the runner claimed but did not finish goes back to the queue at once, not after the sheet's 25-minute timeout
+    if (!r || !r.item || r.dry || !appConfigured()) return;
+    var c = cfg();
+    try { post(c.url, { key: c.key, action: "release", map: RUNNER_MAP, who: runnerWho() }, function () {}, function () {}, 20000); } catch (_) {}
+  }
   function rstop(why) {   // stop the runner; a lobby it left open is closed so the next start finds the Ranked screen
-    var r = rget(); r.on = false; rput(r); runnerStatus = "stopped: " + why;
+    var r = rget(); releaseClaim(r); r.item = null; r.on = false; rput(r); runnerStatus = "stopped: " + why;
     try { if (RUN.state() === "lobby" && !(r.stage === "racing")) { var lv = RUN.findBtn(/^leave the room$/i); if (lv) lv.click(); } } catch (_) {}
   }
   function runnerAvailable() { return DIRECT_RUNS && !!RUNNER_MAP && appConfigured(); }
@@ -798,9 +815,13 @@ var RK = (function () {
     runnerStatus = dry ? "dry run starting" : "starting";
     if (!/\/live/.test(location.pathname)) location.href = "/live";
   }
+  function stdPoints() {   // "12/18/8" -> {car, driver, crew}; anything unreadable falls back to the standard 12/18/8
+    var m = /^\s*(\d+)\s*\/\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(String(RUNNER_POINTS || ""));
+    return m ? { car: +m[1], driver: +m[2], crew: +m[3] } : { car: 12, driver: 18, crew: 8 };
+  }
   function nextItem(cb, dry) {
     var c = cfg();
-    post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY, who: cfg().label || "runner", dry: !!dry }, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
+    post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY, points: RUNNER_POINTS, who: runnerWho(), dry: !!dry }, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
   }
   (function () { var r0 = rget(); if (r0.on && Date.now() - (r0.t || 0) > 30 * 60000) { r0.on = false; rput(r0); } })();   // a runner left on by an old session does not start moving by itself
   var tState = { race: "", started: false, done: [], lap: 1, pos: null };
@@ -865,10 +886,19 @@ var RK = (function () {
         var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }, r.dry); });
         if (got.err) { rstop("could not get the next test (" + got.err + ")"); return; }
         if (got.none) { rstop(got.reason); return; }
-        r.item = got.item; r.laps = Number(got.laps) || 0; r.plan = RUN.parseKey(got.item.key);
+        r.item = got.item; r.laps = Number(got.laps) || 0; r.plan = RUN.parseKey(got.item.key); rput(r);   // saved at once: if anything stops the runner now, rstop gives the claimed test back
         if (!r.plan) { rstop("the plan row has no usable setup: " + got.item.key); return; }
+        var std = stdPoints(), bud = r.plan.budgets, over = [];   // the room is built with the standard points; the sheet has already fitted the row to them
+        if (std.car > 20) over.push("car " + std.car + " (the form allows 20)"); if (std.driver > 40) over.push("driver " + std.driver + " (the form allows 40)"); if (std.crew > 36) over.push("crew " + std.crew + " (the form allows 36)");
+        if (over.length) { rstop("the standard setup points in Settings are more than the room form allows: " + over.join(", ")); return; }
+        if (bud.car !== std.car || bud.driver !== std.driver || bud.crew !== std.crew) {
+          rstop("the plan row (" + got.item.planId + ") uses " + bud.car + "/" + bud.driver + "/" + bud.crew + " setup points but the standard is " + std.car + "/" + std.driver + "/" + std.crew +
+            ("released" in got ? ", and the sheet could not fit it" : ". The sheet script is older than this runner: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version, and it fits every row to the standard points"));
+          return;
+        }
+        if (got.fitted) ctlNote = "Plan row " + got.item.planId + " " + got.fitted + ".";
         r.t = Date.now();
-        if (bs === "reuse" && RUN.sameRoom(r, r.laps)) { r.stage = "lobby"; r.back = false; rput(r); runnerStatus = "same lobby again for " + r.item.planId; return; }   // same room, same lap count: only the setup changes
+        if (bs === "reuse" && RUN.sameRoom(r, r.laps) && (!r.roomPoints || r.roomPoints === RUNNER_POINTS)) { r.stage = "lobby"; r.back = false; rput(r); runnerStatus = "same lobby again for " + r.item.planId; return; }   // same room, same lap count: only the setup changes
         r.back = false;
         if (st === "lobby") { r.room = ""; r.stage = "leaving"; rput(r); var lv2 = RUN.findBtn(/leave the room/i); if (lv2) lv2.click(); return; }   // a different lap count needs a new room
         r.stage = "dialog"; rput(r);
@@ -901,7 +931,7 @@ var RK = (function () {
         var ready = RUN.findBtn(/^ready up$/i); if (ready) { ready.click(); await RUN.sleep(1500); }
         var go = RUN.findBtn(/^start$/i);
         if (!go) { rstop("no Start button (is this room hosted by you?)"); return; }
-        r.prev = rec ? raceId(rec) : ""; go.click(); r.stage = "racing"; r.t = Date.now(); r.room = RUN.roomOf(location.search) || r.room || ""; r.roomLaps = r.laps; rput(r);   // the room's code, to come back to after the flag
+        r.prev = rec ? raceId(rec) : ""; go.click(); r.stage = "racing"; r.t = Date.now(); r.room = RUN.roomOf(location.search) || r.room || ""; r.roomLaps = r.laps; r.roomPoints = RUNNER_POINTS; rput(r);   // the room's code, to come back to after the flag
       }
     } catch (e) { rstop("error: " + e); }
     finally { runnerBusy = false; }
@@ -951,7 +981,8 @@ var RK = (function () {
       ["url", "Sheet web app URL (Apps Script, ends in /exec)", c.url], ["key", "Upload key (same as the UPLOAD_KEY script property)", c.key], ["label", "Your name (optional)", c.label],
       ["map", "Map to test, exactly as its tab is named in PLLRanked (blank = runner off)", RUNNER_MAP], ["startkey", "Start setup key for a map with no runs yet (optional)", RUNNER_START_KEY],
       ["chassis", "Chassis when the plan row has none: formula or v1 capsule", RUNNER_CHASSIS], ["changes", "Changes during the race (optional), e.g. 3:pace=push;4:defend=on", RUNNER_CHANGES],
-      ["seats", "Player seats in the test room (1 = only this account)", String(RUNNER_SEATS)], ["bots", "AI cars in the room (blank = game default)", RUNNER_BOTS], ["max", "Stop by itself after this many races", String(RUNNER_MAX_RACES)]
+      ["seats", "Player seats in the test room (1 = only this account)", String(RUNNER_SEATS)], ["bots", "AI cars in the room (blank = game default)", RUNNER_BOTS], ["max", "Stop by itself after this many races", String(RUNNER_MAX_RACES)],
+      ["points", "Standard setup points: car/driver/crew (rooms are built with these, plan rows are fitted to them)", RUNNER_POINTS]
     ];
     modal = mk(document.body, "div", null, "position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;font:13px system-ui");
     modal.setAttribute("data-pll-ui", "1");
@@ -968,11 +999,12 @@ var RK = (function () {
     cbtn(row, "Save", function () {
       var v = {}; Object.keys(inputs).forEach(function (k) { v[k] = inputs[k].value.trim(); });
       if (v.url && !URL_OK.test(v.url)) { msg.textContent = "The URL must start with https://script.google.com/ and end in /exec."; return; }
-      GM_setValue("pll_app_url", v.url); GM_setValue("pll_app_key", v.key); GM_setValue("pll_app_label", v.label);
+      if (v.points && !/^\d+\s*\/\s*\d+\s*\/\s*\d+$/.test(v.points)) { msg.textContent = "Standard setup points are three numbers like 12/18/8 (car/driver/crew)."; return; }
+      GM_setValue("pll_app_url", v.url); GM_setValue("pll_app_key", v.key); GM_setValue("pll_app_label", v.label); GM_setValue("pll_run_points", v.points || "12/18/8");
       GM_setValue("pll_run_map", v.map); GM_setValue("pll_run_direct", !!v.map); GM_setValue("pll_run_startkey", v.startkey); GM_setValue("pll_run_chassis", v.chassis || "formula");
       GM_setValue("pll_run_changes", v.changes); GM_setValue("pll_run_seats", Number(v.seats) || 1); GM_setValue("pll_run_bots", v.bots); GM_setValue("pll_run_max", Number(v.max) || 6);
       DIRECT_RUNS = !!v.map; RUNNER_MAP = v.map; RUNNER_START_KEY = v.startkey; RUNNER_CHASSIS = v.chassis || "formula"; RUNNER_CHANGES = v.changes;
-      RUNNER_SEATS = Number(v.seats) || 1; RUNNER_BOTS = v.bots; RUNNER_MAX_RACES = Number(v.max) || 6;
+      RUNNER_POINTS = v.points || "12/18/8"; RUNNER_SEATS = Number(v.seats) || 1; RUNNER_BOTS = v.bots; RUNNER_MAX_RACES = Number(v.max) || 6;
       resetAppStatus(); modal.remove(); modal = null; ctlNote = "Saved. Press Test sheet to check the connection.";
     });
     cbtn(row, "Test sheet", function () {
@@ -1159,11 +1191,11 @@ var RK = (function () {
     ws.__pll = true; gameWs = ws; adopted++;
     ws.addEventListener("message", onMsg);
   }
-  var adopted = 0;
+  var adopted = 0, runnerSending = false;
   NativeWS.prototype.send = function (data) {   // every input the game's own page sends (your clicks) or this script sends (the test runner) is kept with the race, so the strategy, pace and defend settings are known
     try {
       if (!this.__pll) adopt(this);
-      if (this.__pll) { var m = typeof data === "string" ? JSON.parse(data) : null; if (m && m.type === "input" && rec && !done) rec.inputs.push({ at: Date.now(), tick: rec.snapshots.length ? rec.snapshots[rec.snapshots.length - 1].tick : null, msg: m }); }
+      if (this.__pll) { var m = typeof data === "string" ? JSON.parse(data) : null; if (m && m.type === "input" && rec && !done) rec.inputs.push({ at: Date.now(), tick: rec.snapshots.length ? rec.snapshots[rec.snapshots.length - 1].tick : null, msg: m, by: runnerSending ? "runner" : "page" }); }
     } catch (_) {}
     return nativeSend.apply(this, arguments);
   };
@@ -1172,9 +1204,10 @@ var RK = (function () {
     try { adopt(ws, url); } catch (_) {}
     return ws;
   }
-  function sendInput(msg) {   // test runner only: the same message the game's own race buttons send
+  function sendInput(msg) {   // test runner only: the same message the game's own race buttons send (marked as the runner's in the recording)
     if (!gameWs || gameWs.readyState !== 1) return false;
-    try { gameWs.send(JSON.stringify(msg)); return true; } catch (_) { return false; }
+    runnerSending = true;
+    try { gameWs.send(JSON.stringify(msg)); return true; } catch (_) { return false; } finally { runnerSending = false; }
   }
   PLLWS.prototype = NativeWS.prototype;
   ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach(function (key) { PLLWS[key] = NativeWS[key]; });

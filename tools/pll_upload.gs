@@ -19,9 +19,10 @@ function doPost(e) {
     var body = JSON.parse(e.postData.contents);
     var key = PropertiesService.getScriptProperties().getProperty("UPLOAD_KEY");
     if (!key || body.key !== key) return out_({ ok: false, error: "bad key" });
-    if (body.action === "ping") return out_({ ok: true, ping: true, version: "1.0-alpha.66", sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
+    if (body.action === "ping") return out_({ ok: true, ping: true, version: "1.0-alpha.69", sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
     if (body.action === "guidance") return out_(guidance_(body));   // read-only: summaries for the recorder's panel
     if (body.action === "next") { lock.waitLock(30000); return out_(nextItem_(body)); }   // PLLRanked only: the next test the runner should set up
+    if (body.action === "release") { lock.waitLock(30000); return out_(releaseAction_(body)); }   // PLLRanked only: a runner that stops gives its claimed test back at once
     if (body.action === "runs") {   // PLLRanked only: finished test runs written straight into the map tabs (see writeRuns_ below)
       lock.waitLock(30000);
       return out_(writeRuns_(body));
@@ -457,13 +458,72 @@ function reconcilePlan_(ss, planSh, rows) {   // safety net: a row ticked Done w
   });
   return changed;
 }
+function whoOf_(x) { return String(x || "runner").replace(/[^A-Za-z0-9 _.\-]/g, "").slice(0, 30) || "runner"; }
+// A runner asks for its next test only after it finished or dropped the last one, so a test it still holds on that map is dead: give it back. Claims of other runners are never touched.
+function releaseClaims_(planSh, who, map) {
+  var last = planSh.getLastRow(); if (last < PLAN_FIRST) return 0;
+  var rows = planSh.getRange(PLAN_FIRST, 1, last - PLAN_FIRST + 1, 7).getValues(), n = 0, tail = " UTC by " + who;
+  rows.forEach(function (r, i) {
+    var st = String(r[5] || "").trim(), pm = String(r[6] || "").trim();
+    if (st.indexOf("Running since ") !== 0 || st.slice(-tail.length) !== tail) return;
+    if (pm && map && pm.toLowerCase() !== String(map).toLowerCase()) return;
+    planSh.getRange(PLAN_FIRST + i, 6).setValue("Pending"); n++;
+  });
+  return n;
+}
+function releaseAction_(b) {
+  var planSh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Plan");
+  if (!planSh) return { ok: false, error: "no Plan tab" };
+  return { ok: true, released: b.dry ? 0 : releaseClaims_(planSh, whoOf_(b.who), String(b.map || "").trim()) };
+}
+// Points a setup key gives the room to spend (stats start at 1): 0 means every stat is 1 and the lobby would show no buttons; null = not a usable key.
+function keyPoints_(key) {
+  var p = String(key || "").split("|"); if (p.length < 16) return null;
+  var car = p.slice(0, 4), drv = p.slice(4, 10), crew = p.slice(12, 16), all = car.concat(drv, crew), bad = false, s = function (a) { return a.reduce(function (x, y) { return x + Number(y); }, 0); };
+  all.forEach(function (v) { var n = parseInt(String(v).trim(), 10); if (isNaN(n) || n < 1 || n > 10) bad = true; });
+  return bad ? null : (s(car) - 4) + (s(drv) - 6) + (s(crew) - 4);
+}
+// The standard setup points a test room gives: car / driver / pit crew. The runner sends its own (Settings); a plan row is fitted to them so the room has exactly enough points for the setup.
+var STD_POINTS = [12, 18, 8];
+function pointsOf_(x) { var m = /^\s*(\d+)\s*\/\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(String(x || "")); return m ? [+m[1], +m[2], +m[3]] : STD_POINTS.slice(); }
+// Each group: the key field it starts at, the order extra points are added in (Handling, Engine, Aero, Reliability / Pace, Nerve, Control, Focus, Racecraft, Intellect / Tyre gun, Fuel rig, Mechanics, Calm; points are taken away in the reverse order), and the standard build used when a group has no points at all.
+var FIT_GROUPS = [{ from: 0, n: 4, order: [1, 0, 2, 3], std: [7, 7, 1, 1] }, { from: 4, n: 6, order: [0, 5, 2, 1, 3, 4], std: [10, 1, 1, 1, 1, 10] }, { from: 12, n: 4, order: [0, 1, 2, 3], std: [6, 4, 1, 1] }];
+// Fits a setup key to the points the room gives. A group with the right number of points is left alone; an all-ones group becomes the standard build; otherwise points are added (each stat up to 10) or taken away (down to 1) in the order above. Fields after the 16th (chassis, tactics) are kept as they are.
+function fitKey_(key, pts) {
+  var p = String(key || "").split("|"), changed = false;
+  if (keyPoints_(key) === null) return { key: String(key || ""), changed: false };
+  FIT_GROUPS.forEach(function (g, gi) {
+    var v = [], base = 0, i;
+    for (i = 0; i < g.n; i++) { v.push(parseInt(p[g.from + i], 10)); base += v[i]; }
+    var have = base - g.n, want = pts[gi], sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
+    if (have === want) return;
+    if (have === 0 && sum(g.std) - g.n === want) v = g.std.slice();
+    else if (have < want) { var need = want - have; g.order.forEach(function (o) { var add = Math.min(10 - v[o], need); v[o] += add; need -= add; }); }
+    else { var excess = have - want; g.order.slice().reverse().forEach(function (o) { var take = Math.min(v[o] - 1, excess); v[o] -= take; excess -= take; }); }
+    for (i = 0; i < g.n; i++) if (String(v[i]) !== String(p[g.from + i]).trim()) { p[g.from + i] = String(v[i]); changed = true; }
+  });
+  return { key: p.join("|"), changed: changed };
+}
+// Why nothing is free for a map: who holds the open tests, how many wait for weather, whether every row is simply done.
+function noneReason_(rows, map) {
+  var mine = rows.filter(function (r) { return String(r[6] || "").trim().toLowerCase() === map.toLowerCase(); }), by = {}, running = 0, waiting = 0;
+  mine.forEach(function (r) {
+    var st = String(r[5] || "").trim(), m = /^Running since .* UTC by (.+)$/.exec(st);
+    if (m) { running++; by[m[1]] = (by[m[1]] || 0) + 1; } else if (st.toLowerCase().indexOf("waiting") === 0) waiting++;
+  });
+  var who = Object.keys(by).map(function (k) { return k + " (" + by[k] + ")"; }).join(", "), out = [];
+  if (running) out.push(running + " claimed by " + who + ": a claim frees itself after " + CLAIM_MINUTES + " minutes, or when that runner stops or asks again");
+  if (waiting) out.push(waiting + " waiting for their weather");
+  return "no test for " + map + " is free" + (out.length ? ": " + out.join("; ") : ": every row in the plan is done, and the next round could not be planned yet (it is planned from the finished runs)");
+}
 function nextItem_(b) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet(), planSh = ss.getSheetByName("Plan"), map = String(b.map || "").trim(), who = String(b.who || "runner").replace(/[^A-Za-z0-9 _.\-]/g, "").slice(0, 30);
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), planSh = ss.getSheetByName("Plan"), map = String(b.map || "").trim(), who = whoOf_(b.who);
   if (!planSh || !map) return { ok: false, error: "no Plan tab or no map" };
   var sw = planSh.getRange(4, 2).getValue();   // the remote stop switch: type STOP in Plan!B4 and every runner stops at its next ask
   if (String(planSh.getRange(4, 1).getValue()).trim() === "") { planSh.getRange(4, 1, 1, 3).setValues([["Runner switch", "ON", "Type STOP here to make every runner stop at its next test. ON lets them run."]]); sw = "ON"; }
   if (/^(stop|off|pause|paused)$/i.test(String(sw).trim())) return { ok: true, none: true, reason: "the Runner switch on the Plan tab (B4) is set to " + String(sw).trim() };
   var read = function () { var l = planSh.getLastRow(); return l >= PLAN_FIRST ? planSh.getRange(PLAN_FIRST, 1, l - PLAN_FIRST + 1, 7).getValues() : []; };
+  var freed = 0; if (!b.dry) { try { freed = releaseClaims_(planSh, who, map); } catch (e00) {} }
   var reconciled = 0; try { reconciled = reconcilePlan_(ss, planSh, read()); } catch (e0) {}
   var find = function (rows) {
     for (var i = 0; i < rows.length; i++) {
@@ -474,22 +534,25 @@ function nextItem_(b) {
   };
   var hit = find(read());
   if (!hit) { try { planMaps_(ss, [mapTabName_(map)]); } catch (e) {} hit = find(read()); }
-  if (!hit) {   // a brand-new map has no runs to plan from: start with calibration on the key the runner was given
+  if (!hit) {   // the map has rows but none is free: say who holds them. A brand-new map has no runs to plan from: start with calibration on the key the runner was given
+    var cur = read().filter(function (r) { return String(r[6] || "").trim().toLowerCase() === map.toLowerCase(); });
+    if (cur.length) return { ok: true, none: true, reason: noneReason_(read(), map) };
     var start = String(b.startKey || "");
     if (!start || start.split("|").length < 16) return { ok: true, none: true, reason: "nothing pending (other runners may hold the open tests) and no runs to plan from" };
-    var cur = read().filter(function (r) { return String(r[6] || "").trim().toLowerCase() === map.toLowerCase(); });
-    if (!cur.length) {
-      var rows0 = []; for (var k = 0; k < CAL_NEEDED; k++) rows0.push([1, "CAL", start, "none", "Calibration: the same setup in both cars measures the noise floor", "Pending", map]);
-      planSh.getRange(Math.max(planSh.getLastRow(), PLAN_FIRST - 1) + 1, 1, rows0.length, 7).setValues(rows0);
-      hit = find(read());
-    } else return { ok: true, none: true, reason: "every open test for " + map + " is claimed by a runner or waiting for weather" };
+    if (keyPoints_(start) === null) return { ok: true, none: true, reason: "the Start setup key in the runner's Settings is not a usable setup key (16 or more fields, every stat 1 to 10)" };
+    var sfit = fitKey_(start, pointsOf_(b.points)).key;   // an all-ones start key becomes the standard build: a room with no points to spend has no stat buttons to set up
+    var rows0 = []; for (var k = 0; k < CAL_NEEDED; k++) rows0.push([1, "CAL", sfit, "none", "Calibration: the same setup in both cars measures the noise floor", "Pending", map]);
+    planSh.getRange(Math.max(planSh.getLastRow(), PLAN_FIRST - 1) + 1, 1, rows0.length, 7).setValues(rows0);
+    hit = find(read());
   }
   if (!b.dry) planSh.getRange(hit.row, 6).setValue("Running since " + Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm") + " UTC by " + who);
   var intel = ss.getSheetByName("Map intel"), laps = "";
   if (intel && intel.getLastRow() >= 2) intel.getRange(2, 1, intel.getLastRow() - 1, 4).getValues().forEach(function (r) { if (String(r[0]).trim().toLowerCase() === map.toLowerCase()) laps = r[3]; });
-  var key = String(hit.r[2]);
+  var rowKey = String(hit.r[2]), key = rowKey, pts = pointsOf_(b.points);
   if (key.indexOf("(") === 0) key = String(b.startKey || key);   // calibration with no leader yet
-  return { ok: true, item: { round: hit.r[0], planId: String(hit.r[1]), key: key, why: String(hit.r[4]), map: map }, laps: laps, requeued: reconciled };
+  var fit = key.indexOf("(") === 0 ? { key: key, changed: false } : fitKey_(key, pts);
+  if (fit.changed && !b.dry && rowKey.indexOf("(") !== 0) planSh.getRange(hit.row, 3).setValue(fit.key);   // the row carries the key that is really run, so the finished race ticks it
+  return { ok: true, item: { round: hit.r[0], planId: String(hit.r[1]), key: fit.key, why: String(hit.r[4]), map: map }, laps: laps, requeued: reconciled, released: freed, fitted: fit.changed ? "was fitted to the standard " + pts.join("/") + " setup points (was " + key.split("|").slice(0, 16).join("|") + ")" : "" };
 }
 
 function doGet() { return out_({ ok: true, hello: "PLL race upload is running" }); }

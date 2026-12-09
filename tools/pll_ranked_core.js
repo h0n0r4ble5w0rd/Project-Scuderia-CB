@@ -148,15 +148,21 @@ var RK = (function () {
     return out;
   }
   var PACE_WORDS = { conserve: "Conserve", neutral: "Balanced", balanced: "Balanced", push: "Push" };
-  function inputTactics(rec) {   // the first strategy, pace and defend value the recorder sent (rec.inputs = [{at, msg}])
-    var out = {};
+  function inputTactics(rec) {   // the strategy, pace and defend the race started with (rec.inputs = [{at, msg, by}]). The page re-sends its own last values when a race starts, and they are left over from the previous race's clicks; what the test runner then set is the setup that was tested, so it wins. With no runner message the first value sent is used.
+    var first = {}, ran = {};
+    function take(store, k, v) { if (!(k in store)) store[k] = v; }
     (rec.inputs || []).forEach(function (i) {
       var m = isObj(i) ? i.msg : null;
       if (!isObj(m)) return;
-      if ("aggression" in m && !("strategy" in out)) out.strategy = vocab(m.aggression, ["Safe", "Balanced", "Attack"]);
-      if ("pace" in m && !("mode" in out)) out.mode = PACE_WORDS[String(m.pace).trim().toLowerCase()] || "";
-      if ("defend" in m && !("defend" in out)) out.defend = m.defend === true ? "On" : m.defend === false ? "Off" : "";
+      var both = i.by === "runner" ? [first, ran] : [first];
+      both.forEach(function (st) {
+        if ("aggression" in m) take(st, "strategy", vocab(m.aggression, ["Safe", "Balanced", "Attack"]));
+        if ("pace" in m) take(st, "mode", PACE_WORDS[String(m.pace).trim().toLowerCase()] || "");
+        if ("defend" in m) take(st, "defend", m.defend === true ? "On" : m.defend === false ? "Off" : "");
+      });
     });
+    var out = {};
+    ["strategy", "mode", "defend"].forEach(function (k) { if (k in ran) out[k] = ran[k]; else if (k in first) out[k] = first[k]; });
     return out;
   }
   function inputLog(rec) {   // [ms since the first input, message] pairs for the run's Raw JSON (at most 40)

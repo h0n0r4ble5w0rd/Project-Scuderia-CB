@@ -568,6 +568,11 @@ def test_input_tactics():
     assert (t["car"], t["strategy"], t["mode"], t["defend"]) == ("formula", "Attack", "Balanced", "On"), t
     assert T.tactics_of(rec, 1)["strategy"] == ""   # only the recorder's own car
     assert T.input_log(rec)[3] == [8000, {"type": "input", "pace": "push"}]
+    stale = {"hello": {"myIdx": 0, "racers": [{}]}, "snapshots": [], "events": [],
+             "inputs": [{"at": 1, "by": "page", "msg": {"type": "input", "aggression": "safe", "pace": "push", "defend": False}}, {"at": 2, "by": "runner", "msg": {"type": "input", "aggression": "balanced"}},
+                        {"at": 3, "by": "runner", "msg": {"type": "input", "pace": "neutral"}}, {"at": 90, "by": "runner", "msg": {"type": "input", "pace": "push"}}]}
+    s = T.input_tactics(stale)   # the page's leftover Safe/Push is not the setup: the runner's first value of each kind is, and a kind it never set keeps the page's
+    assert (s["strategy"], s["mode"], s["defend"]) == ("Balanced", "Balanced", "Off"), s
 
 
 def test_changes_pack_unpack():

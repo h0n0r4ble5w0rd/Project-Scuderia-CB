@@ -1,9 +1,16 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.68"
+BETA_VERSION = "1.0-alpha.69"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.69", tag="ALPHA", date="Dec 9", series="1.0 Alpha", title="Two test runners at once, and standard setup points",
+         added=["**Test runner:** a Standard setup points setting (car / driver / pit crew). Rooms are built with exactly those points and the sheet fits every plan row to them, so a row that uses a different total is adjusted instead of stopping the run. Extra points go to Handling first, then Engine, then Aero; points taken away come off in the reverse order."],
+         fixed=["Two runners on different maps could leave tests claimed with nobody running them. A runner now gives back the test it was holding when it stops, and a dead one when it asks again. When nothing is free, the message says who holds the open tests.",
+                "A race could be saved with the previous race's strategy and pace instead of the ones the runner set, so it matched no plan row and its test stayed claimed. The setup now follows what the runner set.",
+                "A start setup with no points to spend filled the plan with tests nobody could set up. It is now fitted to the standard points.",
+                "**Backend fixes:** sheet script and runner brought up to date."],
+         improved=["Recorder 3.7. Each runner has its own id, so two browsers with the same name never share claims."]),
     dict(v="1.0-alpha.68", tag="ALPHA", date="Dec 9", series="1.0 Alpha", title="One upgrade list, ladder from your game account, nicer tables",
          added=["**Car Planner:** the four views are now one list in a fixed order: every Main to 10, then the parts of Handling, Engine and Aero combos, then Pit upgrades, then dev points on Handling and Engine. Each pick is the cheapest single upgrade inside its step, and the top of the page shows what to buy next.",
                 "**Pit question:** a short form asks whether you are in Group A consistently. Yes adds the Pit upgrades to the list; No tells you to ignore them.",

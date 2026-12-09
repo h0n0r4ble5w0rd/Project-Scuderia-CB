@@ -16,7 +16,7 @@ function load(bk) {
   const g = { SpreadsheetApp: { getActiveSpreadsheet: () => bk }, LockService: { getScriptLock: () => lock }, PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null, setProperty: (k, v) => { props[k] = v; } }) },
     Utilities: { formatDate: (d, tz, f) => { const p = n => String(n).padStart(2, "0"); return d.getUTCFullYear() + "-" + p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate()) + " " + p(d.getUTCHours()) + ":" + p(d.getUTCMinutes()); }, computeDigest: (a, t) => Array.from(require("crypto").createHash("md5").update(String(t)).digest()), DigestAlgorithm: { MD5: 0 }, newBlob: () => ({}) }, ContentService: { createTextOutput: t => ({ text: t, setMimeType() { return this; } }), MimeType: { JSON: "json" } } };
   const src = fs.readFileSync("tools/pll_upload.gs", "utf8");
-  const api = new Function(...Object.keys(g), src + "\nreturn { nextItem_, writeRuns_, reconcilePlan_, matchPlan_, doPost, ensureMapTab_, mapTabName_, PLAN_FIRST: PLAN_FIRST };")(...Object.values(g));
+  const api = new Function(...Object.keys(g), src + "\nreturn { nextItem_, writeRuns_, reconcilePlan_, matchPlan_, doPost, ensureMapTab_, mapTabName_, releaseAction_, keyPoints_, fitKey_, pointsOf_, PLAN_FIRST: PLAN_FIRST };")(...Object.values(g));
   api.props = props; return api;
 }
 const planHead = Array.from({ length: 9 }, () => []).concat([["Round", "Plan ID", "Setup key to run", "Input changed", "Why", "Status", "Map"]]);
@@ -90,5 +90,56 @@ const mk = (rows) => { const tab = sheet("Albert Park Circuit", [Array(34).fill(
   assert.throws(() => S4.ensureMapTab_(bk4, NAME), /bad name/); assert.ok(!bk4.getSheets().some(w => /^Copy of/.test(w.name)), "no stray copy");
   // names the workbook keeps for itself get a suffix
   assert.strictEqual(S.mapTabName_("Changes"), "Changes (map)"); assert.strictEqual(S.mapTabName_("Run sigs"), "Run sigs (map)"); assert.strictEqual(S.mapTabName_("It's [a] map?"), "Its a map");
+})();
+
+(() => {
+  // Two runners on one map: a runner that asks again gives back the test it still holds (its race matched no row, or it stopped); the other runner's claim is never touched
+  const M = "Albert Park Circuit";
+  const bk = mk([[1, "R1-1", K, "none", "x", "Pending", M], [1, "R1-2", K, "none", "x", "Pending", M]]);
+  const S = load(bk), plan = bk.getSheetByName("Plan");
+  const a1 = S.nextItem_({ map: M, who: "A-1" }), b1 = S.nextItem_({ map: M, who: "B-1" });
+  assert.strictEqual(a1.item.planId, "R1-1"); assert.strictEqual(b1.item.planId, "R1-2");
+  const a2 = S.nextItem_({ map: M, who: "A-1" });
+  assert.strictEqual(a2.released, 1, "A's dead claim is given back"); assert.strictEqual(a2.item.planId, "R1-1");
+  assert.ok(/ by A-1$/.test(plan.rows[10][5])); assert.ok(/ by B-1$/.test(plan.rows[11][5]), "B keeps its claim");
+  // the release action (a runner that stops): exact runner only ("A" is not "A-1"), only the named map
+  assert.strictEqual(S.releaseAction_({ who: "A", map: M }).released, 0);
+  assert.strictEqual(S.releaseAction_({ who: "A-1", map: "Somewhere Else" }).released, 0);
+  assert.strictEqual(S.releaseAction_({ who: "A-1", dry: true, map: M }).released, 0);
+  assert.strictEqual(S.releaseAction_({ who: "A-1", map: M }).released, 1); assert.strictEqual(plan.rows[10][5], "Pending"); assert.ok(/ by B-1$/.test(plan.rows[11][5]));
+  // nothing free: the reason names who holds the tests
+  const c = S.nextItem_({ map: M, who: "C-1" }); assert.ok(c.item, "R1-1 is free again");
+  const d = S.nextItem_({ map: M, who: "D-1" }); assert.ok(d.none, "both rows are held"); assert.ok(/claimed by .*B-1 \(1\)/.test(d.reason) && /C-1 \(1\)/.test(d.reason), d.reason);
+})();
+(() => {
+  // The standard setup points (12/18/8) and fitting a plan row to them
+  const ONES = "1|1|1|1|1|1|1|1|1|1|hard||1|1|1|1|formula|Balanced|Balanced|Off", GOOD = "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1|formula|Balanced|Balanced|Off";
+  const bk = mk([]), S = load(bk), plan = bk.getSheetByName("Plan"), STD = [12, 18, 8];
+  assert.deepStrictEqual(S.pointsOf_(""), STD); assert.deepStrictEqual(S.pointsOf_("junk"), STD); assert.deepStrictEqual(S.pointsOf_(" 10 / 16/6 "), [10, 16, 6]);
+  assert.strictEqual(S.keyPoints_(GOOD), 38); assert.strictEqual(S.keyPoints_(ONES), 0); assert.strictEqual(S.keyPoints_("7|7|1"), null); assert.strictEqual(S.keyPoints_(GOOD.replace("7|7", "x|7")), null); assert.strictEqual(S.keyPoints_(GOOD.replace("7|7", "11|7")), null);
+  const fit = (k, pts) => S.fitKey_(k, pts || STD);
+  assert.deepStrictEqual(fit(GOOD), { key: GOOD, changed: false }, "the standard build already uses 12/18/8");
+  assert.deepStrictEqual(fit("9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||"), { key: "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", changed: false });
+  assert.deepStrictEqual(fit(ONES), { key: GOOD, changed: true }, "no points at all: the standard build");
+  assert.strictEqual(fit("9|9|1|1|10|1|1|1|1|10|hard||6|4|1|1|formula|Safe|Push|On").key, "5|9|1|1|10|1|1|1|1|10|hard||6|4|1|1|formula|Safe|Push|On", "4 points too many come off Engine first (Handling is kept); the tail is untouched");
+  assert.strictEqual(fit("4|4|1|1|10|1|1|1|1|10|hard||6|4|1|1").key, "4|10|1|1|10|1|1|1|1|10|hard||6|4|1|1", "6 points short go to Handling first");
+  assert.strictEqual(fit("7|7|1|1|10|1|1|1|1|10|hard|3|6|4|1|1").key, "7|7|1|1|10|1|1|1|1|10|hard|3|6|4|1|1", "tyre and fuel fields are never touched");
+  assert.strictEqual(fit(GOOD, [8, 12, 4]).key, "3|7|1|1|10|1|1|1|1|4|hard||5|1|1|1|formula|Balanced|Balanced|Off", "other point values: the set follows them");
+  assert.strictEqual(fit(GOOD, [20, 18, 8]).key.split("|").slice(0, 4).join("|"), "10|10|3|1", "more points than the build holds: Handling then Engine fill to 10, then Aero");
+  // handed out by next: the key is fitted, the Plan row is rewritten to match (so the race ticks it), a dry run only reports it
+  const M = "Albert Park Circuit", OVER = "9|9|1|1|10|1|1|1|1|10|hard||6|4|1|1";
+  const bk2 = mk([[1, "R1-1", OVER, "none", "x", "Pending", M]]), S2 = load(bk2), p2 = bk2.getSheetByName("Plan");
+  const d = S2.nextItem_({ map: M, who: "A-1", dry: true }); assert.ok(d.item.key.indexOf("5|9|1|1|") === 0 && /standard 12\/18\/8/.test(d.fitted), JSON.stringify(d)); assert.strictEqual(p2.rows[10][2], OVER, "a dry run changes nothing");
+  const n = S2.nextItem_({ map: M, who: "A-1" }); assert.strictEqual(n.item.key, "5|9|1|1|10|1|1|1|1|10|hard||6|4|1|1"); assert.strictEqual(p2.rows[10][2], n.item.key, "the row now carries the key that is run");
+  assert.strictEqual(S2.matchPlan_(p2.getRange(11, 1, 1, 7).getValues(), n.item.key, "dry", M), 0, "and the finished race matches it");
+  const same = S2.nextItem_({ map: M, who: "B-1" }); assert.ok(same.none);
+  const bk3 = mk([[1, "R1-1", GOOD, "none", "x", "Pending", M]]), S3 = load(bk3);
+  const o = S3.nextItem_({ map: M, who: "A-1", points: "8/12/4" }); assert.ok(o.item.key.indexOf("3|7|1|1|") === 0 && o.fitted, JSON.stringify(o));
+  const g = load(mk([[1, "R1-1", GOOD, "none", "x", "Pending", M]])).nextItem_({ map: M, who: "A-1", points: STD.join("/") }); assert.strictEqual(g.fitted, "", "nothing to fit, nothing reported");
+  // an all-ones start key on a map the workbook has never seen seeds the standard build (it used to seed rows nobody could set up); an unusable one is refused
+  const before = plan.getLastRow();
+  const bad = S.nextItem_({ map: "Nowhere Ring", who: "A-1", startKey: "7|7|1|1|ten|1|1|1|1|10|hard||6|4|1|1" }); assert.ok(bad.none && /not a usable/.test(bad.reason), bad.reason); assert.strictEqual(plan.getLastRow(), before);
+  const ok = S.nextItem_({ map: "Nowhere Ring", who: "A-1", startKey: ONES }); assert.ok(ok.item && ok.item.planId === "CAL" && ok.item.key === GOOD, JSON.stringify(ok));
+  assert.ok(plan.rows.slice(before).every(r => r[2] === GOOD), "all six seeded rows hold the standard build");
 })();
 console.log("apps script mock test ok");

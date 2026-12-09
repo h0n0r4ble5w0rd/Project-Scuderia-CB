@@ -33,6 +33,7 @@ let src = fs.readFileSync("tools/pll_recorder.user.js", "utf8").replace('var RUN
   assert.strictEqual((await p.evaluate(() => window.__sent)).length, 4, "nothing is sent twice");
   const kept = await p.evaluate(() => window.__pllRec.inputs.map(i => i.msg));
   assert.deepStrictEqual(kept, sent);
+  assert.ok((await p.evaluate(() => window.__pllRec.inputs.map(i => i.by))).every(x => x === "runner"), "every message the runner sent is marked as the runner's");
   console.log("runner tactics test ok");
   await b.close();
 })().catch(e => { console.error(e); process.exit(1); });

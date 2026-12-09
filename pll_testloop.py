@@ -106,18 +106,25 @@ PACE_WORDS = {"conserve": "Conserve", "neutral": "Balanced", "balanced": "Balanc
 
 
 def input_tactics(rec):
-    """The strategy, pace mode and defend setting the recorder sent to the game (rec['inputs'], each {at, msg}). The setting at the start of the race wins: the first value sent per kind."""
-    out = {}
+    """The strategy, pace mode and defend setting the race started with (rec['inputs'], each {at, msg, by}). The game page re-sends its own last values when a race starts (left over from the previous race's clicks); what the test runner then set is the setup that was tested, so the runner's first value of each kind wins. With none from the runner, the first value sent."""
+    first, ran = {}, {}
     for i in rec.get("inputs") or []:
         m = i.get("msg") if isinstance(i, dict) else None
         if not isinstance(m, dict):
             continue
-        if "aggression" in m and "strategy" not in out:
-            out["strategy"] = _vocab(m["aggression"], STRATEGIES)
-        if "pace" in m and "mode" not in out:
-            out["mode"] = PACE_WORDS.get(str(m["pace"]).strip().lower(), "")
-        if "defend" in m and "defend" not in out:
-            out["defend"] = "On" if m["defend"] is True else "Off" if m["defend"] is False else ""
+        for st in ([first, ran] if i.get("by") == "runner" else [first]):
+            if "aggression" in m and "strategy" not in st:
+                st["strategy"] = _vocab(m["aggression"], STRATEGIES)
+            if "pace" in m and "mode" not in st:
+                st["mode"] = PACE_WORDS.get(str(m["pace"]).strip().lower(), "")
+            if "defend" in m and "defend" not in st:
+                st["defend"] = "On" if m["defend"] is True else "Off" if m["defend"] is False else ""
+    out = {}
+    for k in ("strategy", "mode", "defend"):
+        if k in ran:
+            out[k] = ran[k]
+        elif k in first:
+            out[k] = first[k]
     return out
 
 
