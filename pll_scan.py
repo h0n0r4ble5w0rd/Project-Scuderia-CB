@@ -402,3 +402,29 @@ def rename_cells(rows, col, old, new, first_row=1):
         if len(r) > col and _clean(r[col]) == o and o != _clean(new):
             out.append((first_row + i, new))
     return out
+
+
+def redirect_target(handle, timeout=15):
+    """The handle the game redirects an old profile URL to, or '' when it does not redirect (or the page is gone)."""
+    h = (handle or "").strip().lstrip("@")
+    if not HANDLE_OK.match(h):
+        return ""
+    req = urllib.request.Request(_SITE + "/racers/" + urllib.parse.quote(h), headers={"User-Agent": "PLLAssistant/1.0 (league tracker, on request)"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https host
+            m = re.match(r"^/racers/([A-Za-z0-9_.\-]{1,40})/?$", urllib.parse.urlparse(r.geturl()).path)
+    except Exception:
+        return ""
+    return m[1] if m and m[1].lower() != h.lower() else ""
+
+
+def with_redirects(rows, redirect=redirect_target):
+    """Upgrade Suggest/Unresolved rows: when the old profile URL redirects to another handle, that is the renamed account (status Rename)."""
+    out = []
+    for r in rows:
+        if r["status"] in ("Suggest", "Unresolved"):
+            t = redirect(r["old"])
+            if t:
+                r = dict(r, new=t, status="Rename", why="The game redirects the old profile to the new handle.")
+        out.append(r)
+    return out

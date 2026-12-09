@@ -631,3 +631,10 @@ def test_plan_renames_and_cells():
     assert r["H0n0r"]["status"] == "Unresolved"
     assert r["Nathan"]["status"] == "Suggest" and "TTT" not in r
     assert S.rename_cells([["x"], ["@Honre56"], ["honre"], ["HONRE56"]], 0, "honre56", "honre", first_row=2) == [(3, "honre"), (5, "honre")]
+
+
+def test_with_redirects():
+    import pll_scan as S
+    rows = [dict(team="Snow", driver="N", old="a", new="", status="Unresolved", why=""), dict(team="Snow", driver="M", old="b", new="", status="Unresolved", why="")]
+    out = S.with_redirects(rows, redirect=lambda h: "z" if h == "a" else "")
+    assert out[0]["status"] == "Rename" and out[0]["new"] == "z" and out[1]["status"] == "Unresolved"

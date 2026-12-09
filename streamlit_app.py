@@ -2342,7 +2342,7 @@ def sync_handles_panel(d):
                         mem = SC.fetch_team(t)[1]
                         if mem:
                             found[t] = mem
-                    st.session_state["shp_ren"] = SC.plan_renames(ro, found)
+                    st.session_state["shp_ren"] = SC.with_redirects(SC.plan_renames(ro, found))
             except Exception as e:
                 save_error(e)
         ren = st.session_state.get("shp_ren")
