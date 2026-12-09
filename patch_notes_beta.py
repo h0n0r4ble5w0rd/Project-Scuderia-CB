@@ -1,9 +1,12 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.60"
+BETA_VERSION = "1.0-alpha.61"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.61", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Card and stat check no longer overflows a cell",
+         fixed=["'Check card and stat changes' failed with 'more than the maximum of 50000 characters in a single cell': the whole Skills or Sponsors snapshot was saved in one cell. It is now saved in pieces of at most 40,000 characters (a new Part column on the Catalog snapshot tab); the older one-row layout is still read, so the saved baseline is kept."],
+         improved=["Test added for splitting and rejoining a snapshot."]),
     dict(v="1.0-alpha.60", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="The recorder changes tactics during a run, and the best build is published to Ranked",
          fixed=["Other players could configure the upload but never activate the test runner: its settings (DIRECT_RUNS, map, start key) lived in the script file and its menu entries only appeared when the file had been edited. The runner entries are now always in the Tampermonkey menu, and a new 'Configure test runner' entry stores the map, start key, chassis, in-race changes, seats and race limit in Tampermonkey. Starting without the upload URL and key now says exactly what is missing.",
                 "The runner could not find the room form's PRIVATE and SETUP POINTS tiles (the game runs each tile's name into its description with no space, so the word-boundary match failed) and stopped with 'tiles were not found'. It now matches the start of the name.",

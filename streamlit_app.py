@@ -3163,16 +3163,19 @@ def catalog_changes_panel():
         return
     try:
         d = load()
-        snap_ws = _tab("Catalog snapshot", ["Table", "Snapshot JSON", "Saved"], rows=20)
-        saved = {r[0]: r[1] for r in snap_ws.get_values("A2:B10") if r and len(r) > 1}
+        snap_ws = _tab("Catalog snapshot", ["Table", "Snapshot JSON", "Saved", "Part"], rows=40)
+        saved = CHG.unpack(snap_ws.get_values("A2:D200"))
         log, now = [], dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
         for table, df in (("Skills", d["skills"]), ("Sponsors", d["sponsors"])):
             new = CHG.snapshot(df.to_dict("records"))
             old = CHG.loads(saved.get(table, ""))
             log += [[now, table, k.split("|")[0], k.split("|")[1] if "|" in k else "", kind, det] for k, kind, det in CHG.diff(old, new)]
             saved[table] = CHG.dumps(new)
-        snap_ws.batch_clear(["A2:C10"])
-        snap_ws.update(range_name="A2", values=[[t, v, now] for t, v in saved.items()], value_input_option="RAW")
+        packed = CHG.pack(saved, now)   # a table's snapshot can be longer than one cell holds (50,000 characters): it is stored in pieces
+        if snap_ws.row_count < len(packed) + 1:
+            snap_ws.add_rows(len(packed) + 1 - snap_ws.row_count)
+        snap_ws.batch_clear(["A2:D200"])
+        snap_ws.update(range_name="A2", values=packed, value_input_option="RAW")
         if log:
             _tab("Changes", ["Time (UTC)", "Table", "Card", "Rarity", "What", "Detail"], rows=1000).append_rows(log, value_input_option="RAW")
             st.warning(f"{len(log)} change(s) logged. Ratings, stash advice and test results from before this may no longer match the game.")

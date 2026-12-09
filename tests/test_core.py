@@ -568,3 +568,12 @@ def test_input_tactics():
     assert (t["car"], t["strategy"], t["mode"], t["defend"]) == ("formula", "Attack", "Balanced", "On"), t
     assert T.tactics_of(rec, 1)["strategy"] == ""   # only the recorder's own car
     assert T.input_log(rec)[3] == [8000, {"type": "input", "pace": "push"}]
+
+
+def test_changes_pack_unpack():
+    import pll_changes as C
+    big = {"Skills": "x" * 130000, "Sponsors": "{}"}
+    rows = C.pack(big, "now")
+    assert max(len(r[1]) for r in rows) <= C.CELL and len(rows) == 5
+    assert C.unpack(rows) == big
+    assert C.unpack([["Skills", '{"a":1}', "t"]]) == {"Skills": '{"a":1}'}   # the older one-row layout still reads
