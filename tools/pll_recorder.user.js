@@ -28,6 +28,13 @@
   var RUNNER_CHASSIS = "formula"; // test runner: the chassis used when the plan row's Car type part is blank: formula or v1 capsule (the lobby is switched to it and checked)
   var RUNNER_CHANGES = "";        // test runner: changes made while the race runs, for every test. lap:what=value, separated by ; e.g. 3:pace=push;4:defend=on (strategy safe|balanced|attack, pace conserve|neutral|push, defend on|off)
   var DIRECT_RUNS = false; // true only for the PLLRanked test rig: the finished race is turned into run rows here and written straight into the workbook by the script (no app sync)
+  (function () {   // settings made from the Tampermonkey menu ("Configure test runner") win over the values above, so nobody has to edit the script
+    var g = function (k, d) { try { var v = GM_getValue("pll_run_" + k, undefined); return v === undefined || v === null ? d : v; } catch (_) { return d; } };
+    DIRECT_RUNS = g("direct", DIRECT_RUNS) === true || g("direct", DIRECT_RUNS) === "true";
+    RUNNER_MAP = g("map", RUNNER_MAP); RUNNER_START_KEY = g("startkey", RUNNER_START_KEY); RUNNER_CHASSIS = g("chassis", RUNNER_CHASSIS);
+    RUNNER_CHANGES = g("changes", RUNNER_CHANGES); RUNNER_SEATS = Number(g("seats", RUNNER_SEATS)) || 1; RUNNER_BOTS = g("bots", RUNNER_BOTS);
+    RUNNER_MAX_RACES = Number(g("max", RUNNER_MAX_RACES)) || 6;
+  })();
   // =================================================
 // ==RUNNER CORE START==
 // Test-runner page helpers: read a plan row's setup key, and drive the game's room form and lobby by their visible labels (the game's own buttons, clicked one at a time).
@@ -689,7 +696,13 @@ var RK = (function () {
   }
   function runnerAvailable() { return DIRECT_RUNS && !!RUNNER_MAP && appConfigured(); }
   function runnerStart(dry) {
-    if (!runnerAvailable()) { alert("Set DIRECT_RUNS = true, RUNNER_MAP, UPLOAD_URL and UPLOAD_KEY first."); return; }
+    if (!runnerAvailable()) {
+      var miss = [];
+      if (!appConfigured()) miss.push("the upload URL and key (menu: Configure PLL app upload)");
+      if (!DIRECT_RUNS || !RUNNER_MAP) miss.push("the test runner settings: direct runs on and the map (menu: Configure test runner)");
+      alert("The test runner needs " + miss.join(" and ") + ".");
+      return;
+    }
     rput({ on: true, stage: "idle", item: null, count: 0, dry: !!dry, t: Date.now() });
     runnerStatus = dry ? "dry run starting" : "starting";
     if (!/\/live/.test(location.pathname)) location.href = "/live";
@@ -776,11 +789,23 @@ var RK = (function () {
     finally { runnerBusy = false; }
   }
   setInterval(runnerTick, 2500);
-  if (runnerAvailable()) {
-    GM_registerMenuCommand("Test runner: dry run (set up the lobby, do not start)", function () { runnerStart(true); });
-    GM_registerMenuCommand("Test runner: start", function () { runnerStart(false); });
-    GM_registerMenuCommand("Test runner: stop", function () { rstop("stopped by you"); });
-  }
+  GM_registerMenuCommand("Test runner: dry run (set up the lobby, do not start)", function () { runnerStart(true); });
+  GM_registerMenuCommand("Test runner: start", function () { runnerStart(false); });
+  GM_registerMenuCommand("Test runner: stop", function () { rstop("stopped by you"); });
+  GM_registerMenuCommand("Configure test runner", function () {   // works for anyone: the settings are stored in Tampermonkey, nothing in the script file changes
+    var ask = function (q, d) { var v = prompt(q, d); return v === null ? null : v.trim(); };
+    var map = ask("Map to test, exactly as its tab is named in PLLRanked (blank turns the test runner off):", RUNNER_MAP); if (map === null) return;
+    if (!map) { GM_setValue("pll_run_direct", false); GM_setValue("pll_run_map", ""); DIRECT_RUNS = false; RUNNER_MAP = ""; alert("Test runner turned off."); return; }
+    var sk = ask("Setup key to calibrate on when the map has no runs yet (optional):", RUNNER_START_KEY); if (sk === null) return;
+    var ch = ask("Chassis when the plan row does not say: formula or v1 capsule:", RUNNER_CHASSIS); if (ch === null) return;
+    var chg = ask("Changes during the race (optional), e.g. 3:pace=push;4:defend=on:", RUNNER_CHANGES); if (chg === null) return;
+    var seats = ask("Player seats in the test room (1 = only this account):", String(RUNNER_SEATS)); if (seats === null) return;
+    var max = ask("Stop by itself after this many races:", String(RUNNER_MAX_RACES)); if (max === null) return;
+    GM_setValue("pll_run_map", map); GM_setValue("pll_run_startkey", sk); GM_setValue("pll_run_chassis", ch || "formula"); GM_setValue("pll_run_changes", chg);
+    GM_setValue("pll_run_seats", Number(seats) || 1); GM_setValue("pll_run_max", Number(max) || 6); GM_setValue("pll_run_direct", true);
+    DIRECT_RUNS = true; RUNNER_MAP = map; RUNNER_START_KEY = sk; RUNNER_CHASSIS = ch || "formula"; RUNNER_CHANGES = chg; RUNNER_SEATS = Number(seats) || 1; RUNNER_MAX_RACES = Number(max) || 6;
+    alert("Saved. Test runner is ready for " + map + (appConfigured() ? "." : ", but the upload URL and key are not set yet (menu: Configure PLL app upload)."));
+  });
 
   GM_registerMenuCommand("Configure PLL app upload", function () {
     var url = prompt("Paste your Google Apps Script web app URL:", GM_getValue("pll_app_url", ""));
