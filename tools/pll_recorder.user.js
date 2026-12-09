@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      2.8
+// @version      2.9
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens; it never sends anything to the game.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -490,16 +490,23 @@ var RK = (function () {
     if (DIRECT_RUNS) sendRuns(rec, 0); else sendToApp(rec, false);
   }
   // Test rig: compute the run rows here and have the script write them into the map tab, the plan and Map intel. A failed send is retried; the script ignores a repeat.
+  function gameBuild() {   // which version of the game is running: the file names of its live page and layout scripts change with every deploy
+    try {
+      var names = performance.getEntriesByType("resource").map(function (e) { return e.name; }), pick = function (re) { for (var i = 0; i < names.length; i++) { var m = re.exec(names[i]); if (m) return m[1]; } return ""; };
+      var live = pick(/\/app\/live\/page-([0-9a-f]+)\.js/), lay = pick(/\/app\/layout-([0-9a-f]+)\.js/);
+      return live || lay ? "live-" + (live || "?") + "/layout-" + (lay || "?") : "";
+    } catch (_) { return ""; }
+  }
   function sendRuns(race, attempt) {
     var c = cfg();
     if (!c.url || !c.key) { appStatus = "Run upload: not configured (fill in UPLOAD_URL and UPLOAD_KEY)"; return; }
     var id = raceId(race), runs;
     try { runs = RK.runRows(race, id); } catch (e) { appStatus = "Run upload: could not read the race (" + e + ")"; return; }
     if (!runs.length) { appStatus = "Run upload: no lap times in this race, nothing written"; return; }
-    var payload = { key: c.key, action: "runs", raceId: id, intel: RK.mapIntel(race), runs: runs.map(function (r) { return { track: r.track, key: r.key, weather: r.weather, raw: r.raw, cells: RK.sheetCells(r), tail: RK.tailCells(r) }; }) };
+    var payload = { key: c.key, action: "runs", raceId: id, build: gameBuild(), intel: RK.mapIntel(race), runs: runs.map(function (r) { return { track: r.track, key: r.key, weather: r.weather, raw: r.raw, cells: RK.sheetCells(r), tail: RK.tailCells(r) }; }) };
     appStatus = "Run upload: sending";
     post(c.url, payload, function (r, resp) {
-      if (r && r.ok) { lastSentId = id; appStatus = "Run upload: " + r.added + " run(s) written" + (r.duplicates ? ", " + r.duplicates + " already there" : "") + (r.newMaps && r.newMaps.length ? ", new map tab: " + r.newMaps.join(", ") : "") + (r.planTicked ? ", plan ticked" : ""); }
+      if (r && r.ok) { lastSentId = id; appStatus = "Run upload: " + r.added + " run(s) written" + (r.duplicates ? ", " + r.duplicates + " already there" : "") + (r.newMaps && r.newMaps.length ? ", new map tab: " + r.newMaps.join(", ") : "") + (r.planTicked ? ", plan ticked" : "") + (r.notes ? ", NOTE: " + r.notes : "") + (r.errors && r.errors.length ? ", WARNING: " + r.errors.join("; ").slice(0, 160) : ""); }
       else if (r && r.error) appStatus = "Run upload rejected: " + (r.error === "no id" ? "the PLLRanked script is out of date (paste the latest pll_upload.gs and deploy a new version)" : r.error) + (r.error === "bad key" ? " (check the key)" : "");
       else retry("HTTP " + (resp && resp.status));
     }, function (why) { retry(why); }, 120000);
@@ -591,7 +598,8 @@ var RK = (function () {
           if (r.count >= RUNNER_MAX_RACES) { rstop(r.count + " races done"); return; }
           runnerStatus = "race " + r.count + " saved; next one in a few seconds";
           setTimeout(function () { location.href = "/live"; }, 5000);
-        } else if (/rejected/.test(appStatus)) rstop("the sheet script rejected the race: " + appStatus);
+        } else if (done && /no lap times|could not read/.test(appStatus)) rstop("the race could not be turned into a run: " + appStatus);
+        else if (/rejected/.test(appStatus)) rstop("the sheet script rejected the race: " + appStatus);
         else if (Date.now() - r.t > 20 * 60000) rstop("the race did not finish and save within 20 minutes");
         else runnerStatus = "race " + ((r.count || 0) + 1) + " of " + RUNNER_MAX_RACES + (r.item ? " (" + r.item.planId + ")" : "") + " running";
         return;
@@ -599,7 +607,7 @@ var RK = (function () {
       if (r.stage === "idle") {
         if (st === "other" && !/\/live/.test(location.pathname)) { location.href = "/live"; return; }
         if (st === "lobby" && !r.item) { var lv = RUN.findBtn(/leave the room/i); if (lv) { runnerStatus = "leaving the previous room"; lv.click(); return; } }
-        if (st !== "live" && st !== "lobby") return;
+        if (st !== "live" && st !== "lobby") { if (Date.now() - (r.t || 0) > 90000) rstop("the game page is not on the Ranked screen (is a race or another page open?)"); return; }
         runnerStatus = "asking the sheet for the next test";
         var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }); });
         if (got.err) { rstop("could not get the next test (" + got.err + ")"); return; }

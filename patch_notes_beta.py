@@ -1,9 +1,16 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.54"
+BETA_VERSION = "1.0-alpha.55"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.55", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Hardening pass, stash-size card advice, no more duplicate rows",
+         added=["Stash page: card advice now depends on the size of your stash (Auto, or pick Small / Standard / Large). A small stash only sells clearly weak cards (1 star, Gold or lower) and ranks the keep list by performance; a large stash sells more low and mid tier cards and the spare copies beyond what you need (3 of a 5 star, 2 of a 4 star, 1 of a 3 star). Cards in your current loadout are never sold.",
+                "PLLRanked gets a Changes tab: when the game ships a new build (the recorder sends its page and layout file ids), the change is logged with how many runs came before it, and every run row records the build it ran on (column AV)."],
+         fixed=["PLL Inventory no longer gets an identical row on every sync; a row is added only when something changed. PLL Cards is only rewritten when the card list changed, and is written before the old tail is cleared so a failure cannot lose it.",
+                "The script no longer loses a batch when one run fails: each run is written on its own, its signature is saved only after its row is in, and the reply lists any errors. Map tabs grow past 1000 rows.",
+                "Recorder 2.9: shows script warnings, stops the runner when a race could not be turned into a run or the game is not on the Ranked screen.",
+                "Removed copies of Accounts, PLL Links, Feedback, Claim Codes and Discord Aliases that were left in PLLStats after the move to PLLTrack, and two stale driver tabs in PLLDrivers (tinypickleguy and bigpickleguy, replaced by Tinypick and Bigpickl)."]),
     dict(v="1.0-alpha.54", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Plan rows now tick off and the runner finds the right button",
          fixed=["A finished test never ticked its Plan row when the plan's setup key had 16 parts and the run's had 20 (blank tactics), or when tyre was spelt 'Hard' in one and 'hard' in the other. The row stayed Pending, so no new round was planned and the runner would have repeated the same test. Keys now compare as the same setup in both cases (app and script).",
                 "The runner clicks the room form's own Create room button, not the button that opens the form."]),

@@ -131,7 +131,7 @@ function prune_(sh) {
 var RESERVED = ["findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs"];
 var PLAN_FIRST = 11;   // the Plan tab's queue starts under its header row 10
 var INTEL_COLS = 11;
-var TAIL_HEADER = ["Race ID", "Car type", "Strategy (Safe/Balanced/Attack)", "Pace mode (Conserve/Balanced/Push)", "Defend (On/Off)", "Nitro uses", "Nitro where (lap, % of lap)", "Fuel at start", "Fuel at end", "Fuel used", "Fuel per lap", "Fuel added (pit)", "Fuel left by lap"];
+var TAIL_HEADER = ["Race ID", "Car type", "Strategy (Safe/Balanced/Attack)", "Pace mode (Conserve/Balanced/Push)", "Defend (On/Off)", "Nitro uses", "Nitro where (lap, % of lap)", "Fuel at start", "Fuel at end", "Fuel used", "Fuel per lap", "Fuel added (pit)", "Fuel left by lap", "Game build"];
 
 function mapTabName_(name) {
   var n = String(name || "").replace(/[\[\]:*?\/\\'"]/g, "").trim().slice(0, 90).trim() || "Unknown map";
@@ -187,6 +187,23 @@ function nextRunNo_(ws) {
   for (var i = 1; i < v.length; i++) if (String(v[i][0]).trim() !== "") last = i + 1;
   return { row: last + 1, no: (last >= 2 ? Number(ws.getRange(last, 1).getValue()) || (last - 1) : 0) + 1 };
 }
+function logChange_(ss, what, detail) {   // the Changes tab: one row per thing that changed under the tests (game build, setup rules...), so old and new runs are not mixed up unknowingly
+  var sh = ss.getSheetByName("Changes");
+  if (!sh) { sh = ss.insertSheet("Changes"); sh.getRange(1, 1, 1, 4).setValues([["Time (UTC)", "What", "Detail", "Runs before this on all map tabs"]]); }
+  var rows = 0; ss.getSheets().forEach(function (w) { if (w.getRange(1, 35).getValue() === "Race ID") rows += Math.max(0, w.getLastRow() - 1); });
+  sh.getRange(sh.getLastRow() + 1, 1, 1, 4).setValues([[Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), what, detail, rows]]);
+}
+function checkBuild_(ss, build) {
+  build = String(build || "").slice(0, 80);
+  if (!build) return "";
+  var props = PropertiesService.getScriptProperties(), last = props.getProperty("LAST_BUILD") || "";
+  if (last === build) return "";
+  props.setProperty("LAST_BUILD", build);
+  if (!last) return "";   // first one seen: nothing changed yet
+  logChange_(ss, "Game build changed", last + " to " + build + ". Runs before this may not be comparable: check the Findings before trusting them.");
+  return "game build changed";
+}
+function ensureRows_(ws, need) { var have = ws.getMaxRows(); if (need > have) ws.insertRowsAfter(have, Math.max(200, need - have)); }
 function writeRuns_(b) {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), runs = b.runs || [], rid = String(b.raceId || "").replace(/[^A-Za-z0-9:_.\-]/g, "").slice(0, 60);
   if (!runs.length) return { ok: false, error: "no runs" };
@@ -196,31 +213,43 @@ function writeRuns_(b) {
   if (sigSh.getLastRow() > 1) sigSh.getRange(2, 1, sigSh.getLastRow() - 1, 1).getValues().forEach(function (r) { seen[r[0]] = 1; });
   var planSh = ss.getSheetByName("Plan"), intelSh = ss.getSheetByName("Map intel");
   var plan = planSh && planSh.getLastRow() >= PLAN_FIRST ? planSh.getRange(PLAN_FIRST, 1, planSh.getLastRow() - PLAN_FIRST + 1, 7).getValues() : [];
-  var added = 0, dupes = 0, tabs = [], now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), planDone = 0, newSigs = [];
-  runs.forEach(function (r) {
-    var sg = sig_(r.raw);
-    if (sg && seen[sg]) { dupes++; return; }
-    if (sg) { seen[sg] = 1; newSigs.push([sg, rid, now]); }
-    var mt = ensureMapTab_(ss, r.track), ws = mt.ws;
-    if (mt.made) tabs.push(ws.getName());
-    var i = matchPlan_(plan, String(r.key), String(r.weather || ""), ws.getName()), rnd = "", pid = "";
-    if (i >= 0) { rnd = plan[i][0]; pid = plan[i][1]; plan[i][5] = "Done (" + rid + ")"; planSh.getRange(PLAN_FIRST + i, 6).setValue(plan[i][5]); planDone++; }
-    var pos = nextRunNo_(ws), cells = [pos.no].concat(r.cells);   // r.cells = columns B..AF
-    cells[24] = rnd; cells[25] = pid;   // Y Round, Z Plan ID
-    ws.getRange(pos.row, 1, 1, 32).setValues([cells]);
-    ws.getRange(pos.row, 35, 1, r.tail.length).setValues([r.tail]);
-    added++;
-  });
-  if (newSigs.length) sigSh.getRange(sigSh.getLastRow() + 1, 1, newSigs.length, 3).setNumberFormat("@").setValues(newSigs);
+  var added = 0, dupes = 0, tabs = [], now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), planDone = 0, newSigs = [], errors = [], touched = {}, build = String(b.build || "").slice(0, 80);
+  var buildNote = ""; try { buildNote = checkBuild_(ss, build); } catch (e0) { errors.push("build check: " + e0); }
+  try {
+    runs.forEach(function (r) {
+      try {
+        var sg = sig_(r.raw);
+        if (sg && seen[sg]) { dupes++; return; }
+        var mt = ensureMapTab_(ss, r.track), ws = mt.ws;
+        if (mt.made) tabs.push(ws.getName());
+        var i = matchPlan_(plan, String(r.key), String(r.weather || ""), ws.getName()), rnd = "", pid = "";
+        if (i >= 0) { rnd = plan[i][0]; pid = plan[i][1]; }
+        var pos = nextRunNo_(ws), cells = [pos.no].concat(r.cells);   // r.cells = columns B..AF
+        cells[24] = rnd; cells[25] = pid;   // Y Round, Z Plan ID
+        ensureRows_(ws, pos.row + 5);
+        if (ws.getMaxColumns() < 48) ws.insertColumnsAfter(ws.getMaxColumns(), 48 - ws.getMaxColumns());
+        ws.getRange(pos.row, 1, 1, 32).setValues([cells]);
+        ws.getRange(pos.row, 35, 1, r.tail.length).setValues([r.tail]);
+        if (build) ws.getRange(pos.row, 35 + r.tail.length).setValue(build);
+        added++; touched[ws.getName()] = 1;
+        if (sg) { seen[sg] = 1; newSigs.push([sg, rid, now]); }   // recorded only after the row is really in the sheet
+        if (i >= 0) { plan[i][5] = "Done (" + rid + ")"; try { planSh.getRange(PLAN_FIRST + i, 6).setValue(plan[i][5]); planDone++; } catch (e1) { errors.push("plan tick: " + e1); } }
+      } catch (e2) { errors.push(String(r.track || "?") + ": " + e2); }
+    });
+  } finally {
+    if (newSigs.length) { try { sigSh.getRange(sigSh.getLastRow() + 1, 1, newSigs.length, 3).setNumberFormat("@").setValues(newSigs); } catch (e3) { errors.push("run sigs: " + e3); } }
+  }
   if (b.intel && b.intel.map && intelSh && added) {
-    var iv = intelSh.getLastRow() >= 2 ? intelSh.getRange(2, 1, intelSh.getLastRow() - 1, INTEL_COLS).getValues() : [], at = -1;
-    for (var k = 0; k < iv.length; k++) if (String(iv[k][0]).trim().toLowerCase() === b.intel.map.trim().toLowerCase()) { at = k; break; }
-    var m = mergeIntel_(at >= 0 ? iv[at] : null, b.intel, rid);
-    intelSh.getRange(at >= 0 ? at + 2 : iv.length + 2, 1, 1, INTEL_COLS).setValues([m]);
+    try {
+      var iv = intelSh.getLastRow() >= 2 ? intelSh.getRange(2, 1, intelSh.getLastRow() - 1, INTEL_COLS).getValues() : [], at = -1;
+      for (var k = 0; k < iv.length; k++) if (String(iv[k][0]).trim().toLowerCase() === b.intel.map.trim().toLowerCase()) { at = k; break; }
+      var m = mergeIntel_(at >= 0 ? iv[at] : null, b.intel, rid);
+      intelSh.getRange(at >= 0 ? at + 2 : iv.length + 2, 1, 1, INTEL_COLS).setValues([m]);
+    } catch (e4) { errors.push("map intel: " + e4); }
   }
   var planned = 0;
-  if (added) { var touched = {}; runs.forEach(function (r) { touched[mapTabName_(r.track)] = 1; }); try { planned = planMaps_(ss, Object.keys(touched)); } catch (e) { planned = "plan failed: " + e; } }
-  return { ok: true, added: added, duplicates: dupes, newMaps: tabs, planTicked: planDone, planned: planned };
+  if (added) { try { planned = planMaps_(ss, Object.keys(touched)); } catch (e5) { planned = 0; errors.push("plan: " + e5); } }
+  return { ok: added > 0 || dupes > 0, added: added, duplicates: dupes, newMaps: tabs, planTicked: planDone, planned: planned, notes: buildNote, errors: errors, error: added === 0 && dupes === 0 ? (errors[0] || "nothing written") : undefined };
 }
 
 // ---------------------------------------------------------------- Planner (port of pll_testloop.py plan_round): decides the next round and writes it to the Plan tab.

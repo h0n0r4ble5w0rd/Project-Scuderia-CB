@@ -485,3 +485,23 @@ def test_keys_match_ignores_missing_tactics_and_case():
     import pll_testloop as T
     assert T.keys_match("9|5|1|1|10|1|1|1|1|10|Hard||6|4|1|1", "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||")
     assert not T.keys_match("9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1", "9|4|1|1|10|1|1|1|1|10|hard||6|4|1|1||||")
+
+
+def test_stash_profiles():
+    import pll_stash as S
+    assert S.profile(10) == "thin" and S.profile(30) == "standard" and S.profile(70) == "deep" and S.profile(30, 200) == "deep"
+    assert S.profile(70, 0, "thin") == "thin" and S.profile(5, 0, "bogus") == "thin"
+    # thin: only 1 star up to Gold is sold, 2 star Bronze stays
+    assert S.advise(1, "Gold", "thin", 2)[0] == "Sell" and S.advise(1, "Platinum", "thin", 2)[0] == "Keep"
+    assert S.advise(2, "Bronze", "thin", 2)[0] == "Keep"
+    # standard keeps the old rule
+    assert S.advise(2, "Platinum", "standard", 1)[0] == "Sell" and S.advise(4, "Bronze", "standard", 1)[0] == "Keep"
+    # deep sells more, and trims spare copies of keepers
+    assert S.advise(2, "Platinum", "deep", 3)[0] == "Sell" and S.advise(3, "Platinum", "deep", 3)[0] == "Sell"
+    v = S.advise(5, "Diamond", "deep", 5)
+    assert v[0] == "Surplus" and v[1] == 2
+    assert S.advise(5, "Diamond", "deep", 3)[0] == "Keep"
+    # never sell what is in the loadout, in any profile
+    assert all(S.advise(1, "Bronze", p, 4, using=True)[0] == "Keep" for p in S.PROFILES)
+    assert S.advise(0, "Bronze", "deep", 4)[0] == ""
+    assert S.perf_score(5, "Bronze") > S.perf_score(3, "Diamond")

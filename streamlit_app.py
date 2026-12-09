@@ -37,6 +37,7 @@ def _refresh_local_modules():
 
 _refresh_local_modules()
 import pll_logic as L
+import pll_stash as STASH
 import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
@@ -2041,8 +2042,9 @@ def tab_stash(d, name):
         m2.metric("Total cards", sum(e["Uses"] for e in ents))
         m3.metric("Skills / Sponsors", f"{sum(e['Type'] == 'Skill' for e in ents)} / {sum(e['Type'] == 'Sponsor' for e in ents)}")
         sells = d.get("sells")
+        prof_ = STASH.profile(len(ents), sum(e["Uses"] for e in ents))
         worth = sum(e["Uses"] * (L.sell_price(card_row(d, e["Type"], e["Name"], e["Rarity"]), e["Rarity"], sells) or 0) for e in ents
-                    if L.sell_advice(d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower()), e["Rarity"]) == "Sell")
+                    if STASH.advise(d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower()), e["Rarity"], prof_, None, (e["Type"], e["Name"], e["Rarity"]) in in_lo)[0] == "Sell")
         m4.metric("Worth selling", f"{worth:,.0f}" if worth else "—", help="Coins from cards your ratings say to sell (1 star: any rarity, 2: Platinum and below, 3: Gold and below).")
         f1, f2 = st.columns(2)
         tf = f1.radio("Show", ["All", "Skill", "Sponsor"], horizontal=True, key=f"stash_tf_{name}")
@@ -2057,7 +2059,7 @@ def tab_stash(d, name):
             known = L.skill_profile(row) if e["Type"] == "Skill" else L.sponsor_profile(row)
             rows.append({"Type": e["Type"], "Card": e["Name"], "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"]), "Count": e["Uses"],
                          "Stacks": L.uses_text(e["Uses"], L.stack_size(row)) if L.stack_size(row) else "", "Sell value": L.sell_price(row, e["Rarity"], d.get("sells")),
-                         "Advice": L.sell_advice(d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower()), e["Rarity"]),
+                         "Advice": STASH.advise(d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower()), e["Rarity"], prof_, None, (e["Type"], e["Name"], e["Rarity"]) in in_lo)[0],
                          "In loadout": "✔" if (e["Type"], e["Name"], e["Rarity"]) in in_lo else "", "Card data": "✔" if known else "—"})
         if rows:
             ed = st.data_editor(pd.DataFrame(rows), hide_index=True, width="stretch", key=f"stash_ed_{name}_{len(ents)}_{tf}_{so}",
@@ -2676,24 +2678,29 @@ def reco_stash(d, name):
         empty_state("garage", "Nothing in the stash yet. Sync your game account under Profile, Account and your cards show up here.")
         return
     sells, sell_rows, keep_rows, unrated = d.get("sells"), [], [], []
-    for e in sorted(ents, key=lambda e: (-L.rarity_index(e["Rarity"]), e["Name"])):
+    mode = st.radio("Stash size", ["Auto", "Small stash", "Standard", "Large stash"], horizontal=True, key=f"stash_mode_{name}",
+                    help="Small: you need every card that performs, so only clearly weak ones are sold and the keep list is ranked by performance. Large: you can sell more low and mid tier cards and the spare copies. Auto picks from how many different cards you hold.")
+    prof = STASH.profile(len(ents), sum(e["Uses"] for e in ents), {"Small stash": "thin", "Standard": "standard", "Large stash": "deep"}.get(mode, ""))
+    st.caption({"thin": "Small stash: keeping everything that performs, selling only clearly weak cards.",
+                "standard": "Standard stash: the usual keep line.",
+                "deep": "Large stash: selling more low and mid tier cards plus spare copies."}[prof] + f" ({len(ents)} different cards)")
+    order = (lambda e: (-STASH.perf_score(d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower()), e["Rarity"]), e["Name"])) if prof == "thin" else (lambda e: (-L.rarity_index(e["Rarity"]), e["Name"]))
+    for e in sorted(ents, key=order):
         row = card_row(d, e["Type"], e["Name"], e["Rarity"])
         rating = d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower())
-        adv = L.sell_advice(rating, e["Rarity"])
         size = L.stack_size(row)
         copies = e["Uses"] // size if size else None
         price = L.sell_price(row, e["Rarity"], sells)
         using = (e["Type"], e["Name"], e["Rarity"]) in in_lo
+        verdict, n_sell, why = STASH.advise(rating, e["Rarity"], prof, copies, using)
         base = {"Card": f"{e['Name']} {e['Type'].lower()}", "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"])}
         if not rating:
             unrated.append(f"{e['Name']} {e['Rarity']}")
-        elif adv == "Sell" and not using:
-            n = copies if copies else e["Uses"]
-            sell_rows.append({**base, "Sell": f"{n} card{'s' if n != 1 else ''}" if copies else f"{e['Uses']} uses", "Coins": (price * copies) if (price is not None and copies) else None,
-                              "Why": f"{rating} star card, {e['Rarity']} is below the keep line"})
+        elif verdict in ("Sell", "Surplus"):
+            n = n_sell if n_sell else (copies if copies else e["Uses"])
+            sell_rows.append({**base, "Sell": (f"{n} card{'s' if n != 1 else ''}" if copies else f"{e['Uses']} uses"), "Coins": (price * n) if (price is not None and copies) else None, "Why": why})
         else:
-            keep_rows.append({**base, "Keep": f"{copies} card{'s' if copies != 1 else ''}" if copies else f"{e['Uses']} uses",
-                              "Why": "In your current loadout" if using else ("Rated well enough to keep" if adv == "Keep" else "")})
+            keep_rows.append({**base, "Keep": f"{copies} card{'s' if copies != 1 else ''}" if copies else f"{e['Uses']} uses", "Why": why})
     total = sum(r["Coins"] or 0 for r in sell_rows)
     m1, m2, m3 = st.columns(3)
     m1.metric("Sell", len(sell_rows), help="Cards your star ratings say to sell. Cards in your current loadout are never listed.")
@@ -2702,10 +2709,12 @@ def reco_stash(d, name):
     st.markdown("**Sell these**")
     if sell_rows:
         st.dataframe(pd.DataFrame(sell_rows), hide_index=True, width="stretch")
-        st.caption("Rule: 1 star, sell at any rarity. 2 stars, Platinum and below. 3 stars, Gold and below. 4 and 5 stars are kept.")
+        st.caption({"thin": "Rule (small stash): only 1 star cards up to Gold. Everything else stays.",
+                    "standard": "Rule: 1 star, sell at any rarity. 2 stars, Platinum and below. 3 stars, Gold and below. 4 and 5 stars are kept.",
+                    "deep": "Rule (large stash): 1 and 2 stars at any rarity, 3 stars up to Platinum, 4 stars up to Gold, plus copies beyond 3 (5 stars), 2 (4 stars) or 1 (3 stars)."}[prof])
     else:
         st.success("Nothing to sell right now.")
-    with st.expander(f"Keep these ({len(keep_rows)})"):
+    with st.expander(f"Keep these ({len(keep_rows)})" + (", best performers first" if prof == "thin" else "")):
         if keep_rows:
             st.dataframe(pd.DataFrame(keep_rows), hide_index=True, width="stretch")
         else:
@@ -3441,21 +3450,35 @@ def _tab(name, header, rows=2000, key="PLLSTATS_ID"):
     return ws
 
 
+_INV_LAST = {}   # owner -> signature of the last inventory row written by this process (a restart can cost one repeated row, never more)
+
+
 def inv_log(owner, g, inv, ident=None, tracked=""):
-    """One row per sync on the PLL Inventory tab, and the latest card list per owner on the PLL Cards tab."""
+    """One row per CHANGE on the PLL Inventory tab (identical syncs are skipped), and the latest card list per owner on the PLL Cards tab (rewritten only when it changed)."""
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M")
     car, lad, ss, bal = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}, g.get("ballast") or {}
-    _tab("PLL Inventory", INV_HEADER).append_row([now, owner, g.get("coins"), g.get("pit_bucks"), (g.get("driver") or {}).get("level"), lad.get("rank"), lad.get("tier"), ss.get("rank"),
-                                                  bal.get("pct"), car.get("engine"), car.get("handling"), car.get("aero"), car.get("reliability"), car.get("nitro"),
-                                                  sum(c["Copies"] for c in (inv or {}).get("cards", [])),
-                                                  (ident or {}).get("handle", ""), (f"{ident['team']} [{ident['tag']}]" if (ident or {}).get("team") and ident.get("tag") else (ident or {}).get("team", "")), tracked], value_input_option="RAW")
+    cards = (inv or {}).get("cards", [])
+    vals = [g.get("coins"), g.get("pit_bucks"), (g.get("driver") or {}).get("level"), lad.get("rank"), lad.get("tier"), ss.get("rank"),
+            bal.get("pct"), car.get("engine"), car.get("handling"), car.get("aero"), car.get("reliability"), car.get("nitro"),
+            sum(c["Copies"] for c in cards),
+            (ident or {}).get("handle", ""), (f"{ident['team']} [{ident['tag']}]" if (ident or {}).get("team") and ident.get("tag") else (ident or {}).get("team", "")), tracked]
+    sig = repr(vals)
+    if _INV_LAST.get(owner) != sig:
+        _tab("PLL Inventory", INV_HEADER).append_row([now, owner] + vals, value_input_option="RAW")
+        _INV_LAST[owner] = sig
     if inv:
         ws = _tab("PLL Cards", CARD_HEADER, rows=3000)
-        keep = [r for r in ws.get_values("A2:I3000") if r and r[0] != owner]
-        new = [[owner, c["Type"], c["Name"], c["Rarity"], c["Copies"], c["Uses left"], c["Uses total"], c["Equipped"], now] for c in inv["cards"]]
-        ws.batch_clear(["A2:I3000"])
-        if keep + new:
-            ws.update(range_name="A2", values=keep + new, value_input_option="RAW")
+        rows = [r for r in ws.get_values("A2:I3000") if r and r[0]]
+        mine = [r for r in rows if r[0] == owner]
+        keep = [r for r in rows if r[0] != owner]
+        new = [[owner, c["Type"], c["Name"], c["Rarity"], c["Copies"], c["Uses left"], c["Uses total"], c["Equipped"], now] for c in cards]
+        key = lambda r: tuple(str(x) for x in (list(r) + [""] * 9)[:8])
+        if sorted(map(key, mine)) == sorted(map(key, new)):
+            return   # nothing changed: no rewrite, no new timestamp, no quota
+        out = keep + new
+        ws.update(range_name="A2", values=out, value_input_option="RAW")   # write first, then clear only the leftover tail: a failure never loses the list
+        if len(rows) > len(out):
+            ws.batch_clear([f"A{len(out) + 2}:I3000"])
 
 
 PLLDRIVERS_DEFAULT = "1FQRoGhpEXUEZa54PVW0XirSQJ49XIPd7mrzm5optPUA"
