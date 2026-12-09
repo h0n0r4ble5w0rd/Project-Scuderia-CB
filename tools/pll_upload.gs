@@ -19,6 +19,7 @@ function doPost(e) {
     var body = JSON.parse(e.postData.contents);
     var key = PropertiesService.getScriptProperties().getProperty("UPLOAD_KEY");
     if (!key || body.key !== key) return out_({ ok: false, error: "bad key" });
+    if (body.action === "ping") return out_({ ok: true, ping: true, version: "1.0-alpha.65", sheet: SpreadsheetApp.getActiveSpreadsheet().getName() });   // the recorder's "Test sheet connection"
     if (body.action === "guidance") return out_(guidance_(body));   // read-only: summaries for the recorder's panel
     if (body.action === "next") { lock.waitLock(30000); return out_(nextItem_(body)); }   // PLLRanked only: the next test the runner should set up
     if (body.action === "runs") {   // PLLRanked only: finished test runs written straight into the map tabs (see writeRuns_ below)

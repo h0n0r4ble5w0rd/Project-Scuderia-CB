@@ -60,7 +60,7 @@ var RUN = (function () {
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function txt(el) { return (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim(); }
-  function buttons(doc) { return Array.prototype.slice.call((doc || document).querySelectorAll("button")); }
+  function buttons(doc) { return Array.prototype.slice.call((doc || document).querySelectorAll("button")).filter(function (b) { return !b.closest("[data-pll-ui]"); }); }   // the recorder's own buttons are never the game's
   function findBtn(re, doc) { var all = buttons(doc).filter(function (b) { return re.test(txt(b)) && !b.disabled; }); return all.length ? all[all.length - 1] : null; }
   function setNative(el, value) {
     var proto = el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype, d = Object.getOwnPropertyDescriptor(proto, "value");

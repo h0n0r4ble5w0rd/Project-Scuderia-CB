@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      3.2
+// @version      3.3
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -10,11 +10,18 @@
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @grant        unsafeWindow
+// @grant        GM.xmlHttpRequest
+// @grant        GM.getValue
+// @grant        GM.setValue
+// @noframes
+// @inject-into  page
 // @connect      127.0.0.1
 // @connect      script.google.com
 // @connect      script.googleusercontent.com
+// @connect      googleusercontent.com
+// @connect      google.com
 // ==/UserScript==
-(function () {
+(function (GM_getValue, GM_setValue, GM_registerMenuCommand, GM_xmlhttpRequest, unsafeWindow) {
   "use strict";
   // ===== SET THESE TWO LINES (keep the quotes) =====
   var UPLOAD_URL = ""; // your Apps Script web app URL, ends in /exec
@@ -98,7 +105,7 @@ var RUN = (function () {
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function txt(el) { return (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim(); }
-  function buttons(doc) { return Array.prototype.slice.call((doc || document).querySelectorAll("button")); }
+  function buttons(doc) { return Array.prototype.slice.call((doc || document).querySelectorAll("button")).filter(function (b) { return !b.closest("[data-pll-ui]"); }); }   // the recorder's own buttons are never the game's
   function findBtn(re, doc) { var all = buttons(doc).filter(function (b) { return re.test(txt(b)) && !b.disabled; }); return all.length ? all[all.length - 1] : null; }
   function setNative(el, value) {
     var proto = el.tagName === "SELECT" ? HTMLSelectElement.prototype : HTMLInputElement.prototype, d = Object.getOwnPropertyDescriptor(proto, "value");
@@ -549,8 +556,9 @@ var RK = (function () {
   var tyreNames = { 0: "Soft", 1: "Medium", 2: "Hard", 3: "Intermediate", 4: "Wet" };
 
   function cfg() {
-    return { url: UPLOAD_URL || GM_getValue("pll_app_url", ""), key: UPLOAD_KEY || GM_getValue("pll_app_key", ""), label: UPLOAD_LABEL || GM_getValue("pll_app_label", "") };
+    return { url: GM_getValue("pll_app_url", "") || UPLOAD_URL, key: GM_getValue("pll_app_key", "") || UPLOAD_KEY, label: GM_getValue("pll_app_label", "") || UPLOAD_LABEL };
   }
+  var URL_OK = /^https:\/\/script\.google\.com\/(?:a\/macros\/[A-Za-z0-9.\-]+|macros(?:\/u\/\d+)?)\/s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/;   // also the Google Workspace form: /a/macros/<domain>/s/<id>/exec
   function appConfigured() { var c = cfg(); return !!(c.url && c.key); }
   function resetAppStatus() { appStatus = appConfigured() ? "App upload: ready" : "App upload: not configured (fill in UPLOAD_URL and UPLOAD_KEY)"; }
   resetAppStatus();
@@ -630,10 +638,48 @@ var RK = (function () {
   }
   // Smaller upload: round long decimals (3 places is far finer than the telemetry needs).
   function compact(race) { return JSON.stringify(race, function (k, v) { return typeof v === "number" && !Number.isInteger(v) ? Math.round(v * 1000) / 1000 : v; }); }
+  var netWhy = "";   // the last reason a request got no usable answer, in plain words (shown by "Test sheet connection")
+  function classify(r) {   // what a reply that is not the script's JSON means
+    var t = String((r && r.responseText) || ""), st = r && r.status;
+    if (/accounts\.google\.com|ServiceLogin|Sign in/i.test(t)) return "Google asked for a sign-in: in Apps Script use Deploy > Manage deployments > edit, set Who has access to Anyone, and Deploy a new version";
+    if (/Script function not found|doPost/i.test(t)) return "the deployment has no doPost: paste the latest pll_upload.gs and Deploy a new version";
+    if (st === 404 || /Page Not Found|not found/i.test(t)) return "Google answered 404: the web app URL is wrong or the deployment was removed";
+    if (st === 401 || st === 403) return "Google answered " + st + ": the web app is not shared with Anyone";
+    if (/^\s*</.test(t)) return "Google sent a web page, not the script's answer (HTTP " + st + "): check the URL ends in /exec and Who has access is Anyone";
+    return "the answer was not readable (HTTP " + st + ")";
+  }
   function post(url, obj, ok, fail, timeout) {
-    GM_xmlhttpRequest({ method: "POST", url: url, timeout: timeout, headers: { "Content-Type": "text/plain" }, data: JSON.stringify(obj),
-      onload: function (r) { var j = null; try { j = JSON.parse(r.responseText); } catch (_) {} ok(j, r); },
-      onerror: function () { fail("no connection"); }, ontimeout: function () { fail("timed out"); } });
+    var data = JSON.stringify(obj), finished = false, tried = [];
+    function good(r) { if (finished) return; finished = true; var j = null; try { j = JSON.parse(r.responseText); } catch (_) {} netWhy = j ? "" : classify(r); ok(j, r); }
+    function bad(why) { if (finished) return; finished = true; netWhy = why; fail(why); }
+    function viaFetch(why) {   // the same request made by the page itself: needs no userscript-manager permission
+      tried.push(why);
+      if (typeof fetch !== "function") return bad(tried.join("; "));
+      var ctl = typeof AbortController === "function" ? new AbortController() : null, tm = ctl ? setTimeout(function () { ctl.abort(); }, timeout || 60000) : 0;
+      fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: data, redirect: "follow", signal: ctl ? ctl.signal : undefined })
+        .then(function (res) { return res.text().then(function (t) { clearTimeout(tm); good({ responseText: t, status: res.status }); }); })
+        .catch(function (e) { clearTimeout(tm); bad("no connection (" + tried.join("; ") + "; then the page's own request failed: " + ((e && e.message) || e) + "). Check that the Apps Script web app is deployed with access Anyone and that this computer is online"); });
+    }
+    if (typeof GM_xmlhttpRequest !== "function") return viaFetch("this userscript manager gives no request permission");
+    try {
+      GM_xmlhttpRequest({ method: "POST", url: url, timeout: timeout, headers: { "Content-Type": "text/plain" }, data: data,
+        onload: function (r) { good(r); },
+        onerror: function () { viaFetch("the userscript manager refused or lost the request (allow script.google.com and script.googleusercontent.com when it asks)"); },
+        ontimeout: function () { bad("timed out"); } });
+    } catch (e) { viaFetch("request error: " + e); }
+  }
+  // "Test sheet connection": one small request that says exactly where a failure is (URL, access, key, or an old script).
+  function testConnection(done) {
+    var c = cfg();
+    if (!c.url) return done("No web app URL yet. Open Settings and paste the Apps Script URL.");
+    if (!URL_OK.test(c.url)) return done("The URL does not look like an Apps Script web app URL (it must start with https://script.google.com/ and end in /exec).");
+    if (!c.key) return done("No upload key yet. Open Settings and enter the same key as the UPLOAD_KEY script property.");
+    post(c.url, { key: c.key, action: "ping" }, function (r) {
+      if (r && r.ok) done("Connected: the sheet script answered and accepted the key" + (r.sheet ? " (" + r.sheet + ")" : "") + (r.version ? ", script version " + r.version : "") + ".");
+      else if (r && r.error === "bad key") done("Reached the script, but the key is wrong. It must match the UPLOAD_KEY script property exactly.");
+      else if (r && r.error) done("Reached the script and the key works. It is an older version (" + r.error + "): paste the latest pll_upload.gs and Deploy a new version to get the test runner and this check.");
+      else done("Not connected: " + (netWhy || "no usable answer") + ".");
+    }, function (why) { done("Not connected: " + why + "."); }, 30000);
   }
   function raceId(race) {
     return race.recordedAt.replace(/[^0-9A-Za-z]/g, "").slice(0, 17) + "-" + String((race.hello || {}).room || "race").replace(/[^0-9A-Za-z]/g, "").slice(0, 20) + "-" + String((race.hello || {}).myIdx ?? "unknown") + (race.finish || race.endedBy ? "" : "-partial");   // a mid-race send never blocks the finished one
@@ -698,9 +744,10 @@ var RK = (function () {
   function runnerStart(dry) {
     if (!runnerAvailable()) {
       var miss = [];
-      if (!appConfigured()) miss.push("the upload URL and key (menu: Configure PLL app upload)");
-      if (!DIRECT_RUNS || !RUNNER_MAP) miss.push("the test runner settings: direct runs on and the map (menu: Configure test runner)");
-      alert("The test runner needs " + miss.join(" and ") + ".");
+      if (!appConfigured()) miss.push("the sheet URL and key (Settings)");
+      if (!DIRECT_RUNS || !RUNNER_MAP) miss.push("the map to test (Settings)");
+      runnerStatus = "cannot start: needs " + miss.join(" and ");
+      ctlNote = "The test runner needs " + miss.join(" and ") + ". Press Settings.";
       return;
     }
     rput({ on: true, stage: "idle", item: null, count: 0, dry: !!dry, t: Date.now() });
@@ -709,8 +756,9 @@ var RK = (function () {
   }
   function nextItem(cb, dry) {
     var c = cfg();
-    post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY, who: UPLOAD_LABEL || "runner", dry: !!dry }, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
+    post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY, who: cfg().label || "runner", dry: !!dry }, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
   }
+  (function () { var r0 = rget(); if (r0.on && Date.now() - (r0.t || 0) > 30 * 60000) { r0.on = false; rput(r0); } })();   // a runner left on by an old session does not start moving by itself
   var tState = { race: "", started: false, done: [], lap: 1, pos: null };
   function myLap() {   // the lap the driver is on: a snapshot's s[i] is the position on the lap, so a drop of more than half a lap since the last look is a new lap
     try {
@@ -745,6 +793,7 @@ var RK = (function () {
           setTimeout(function () { location.href = "/live"; }, 5000);
         } else if (done && /no lap times|could not read/.test(appStatus)) rstop("the race could not be turned into a run: " + appStatus);
         else if (/rejected/.test(appStatus)) rstop("the sheet script rejected the race: " + appStatus);
+        else if ((!rec || !rec.n) && Date.now() - r.t > 90000) rstop("the race started but this script heard nothing from it (the page opened its race connection before the script ran). Reload the game page so the script loads first; in Tampermonkey set Settings > Config mode > Advanced > Inject mode to Instant");
         else if (Date.now() - r.t > 20 * 60000) rstop("the race did not finish and save within 20 minutes");
         else runnerStatus = "race " + ((r.count || 0) + 1) + " of " + RUNNER_MAX_RACES + (r.item ? " (" + r.item.planId + ")" : "") + " running";
         return;
@@ -789,6 +838,85 @@ var RK = (function () {
     finally { runnerBusy = false; }
   }
   setInterval(runnerTick, 2500);
+
+  // ===== On-page controls: every action of the userscript-manager menu, as buttons on the page, so nothing depends on finding the menu =====
+  var ctl = null, ctlStatus = null, ctlSheet = null, ctlNoteEl = null, ctlBody = null, ctlChip = null, ctlNote = "", modal = null;
+  function mk(parent, tag, text, css) { var e = document.createElement(tag); if (text != null) e.textContent = text; if (css) e.style.cssText = css; if (parent) parent.appendChild(e); return e; }
+  function cbtn(parent, label, fn) {
+    var b = mk(parent, "button", label, "padding:5px 9px;border-radius:8px;border:1px solid #4a4f5a;background:#1d2128;color:#f4f5f8;font:12px system-ui;cursor:pointer;margin:2px 4px 2px 0");
+    b.addEventListener("click", function (ev) { ev.stopPropagation(); ev.preventDefault(); try { fn(); } catch (e) { ctlNote = "Error: " + e; } refreshCtl(); });
+    return b;
+  }
+  function buildCtl() {
+    ctl = mk(null, "div", null, "position:fixed;left:12px;bottom:12px;z-index:2147483647;font:12px system-ui;color:#f4f5f8;background:#12151b;border:1px solid #30343d;border-radius:12px;padding:8px 10px;width:290px;max-width:calc(100vw - 30px)");
+    ctl.setAttribute("data-pll-ui", "1");
+    var head = mk(ctl, "div", null, "display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer");
+    mk(head, "strong", "PLL auto runner", "font-size:13px");
+    ctlChip = mk(head, "span", "off", "border-radius:12px;padding:2px 8px;background:#272b33;color:#c2c5cc;font-size:11px");
+    ctlBody = mk(ctl, "div", null, "margin-top:8px");
+    head.addEventListener("click", function () { var open = ctlBody.style.display === "none"; ctlBody.style.display = open ? "" : "none"; GM_setValue("pll_ctl_open", open); });
+    if (GM_getValue("pll_ctl_open", true) === false) ctlBody.style.display = "none";
+    ctlStatus = mk(ctlBody, "div", "", "padding:2px 0;word-break:break-word");
+    ctlSheet = mk(ctlBody, "div", "", "padding:2px 0;color:#a4a7b0;word-break:break-word");
+    ctlNoteEl = mk(ctlBody, "div", "", "padding:2px 0;color:#edb512;word-break:break-word");
+    var row = mk(ctlBody, "div", null, "margin-top:6px");
+    cbtn(row, "Start", function () { ctlNote = ""; runnerStart(false); });
+    cbtn(row, "Dry run", function () { ctlNote = ""; runnerStart(true); });
+    cbtn(row, "Stop", function () { rstop("stopped by you"); });
+    var row2 = mk(ctlBody, "div", null, "");
+    cbtn(row2, "Settings", openSettings);
+    cbtn(row2, "Test sheet", function () { ctlNote = "Testing the sheet connection..."; testConnection(function (m) { ctlNote = m; refreshCtl(); }); });
+  }
+  function refreshCtl() {
+    if (!ctl) return;
+    var on = !!rget().on;
+    ctlChip.textContent = on ? "RUNNING" : "off"; ctlChip.style.background = on ? "#3a2f08" : "#272b33"; ctlChip.style.color = on ? "#edb512" : "#c2c5cc";
+    ctlStatus.textContent = "Runner: " + runnerStatus + (RUNNER_MAP ? "  |  map: " + RUNNER_MAP : "  |  no map set");
+    ctlSheet.textContent = "Sheet: " + appStatus;
+    ctlNoteEl.textContent = ctlNote;
+  }
+  function openSettings() {
+    if (modal) { modal.remove(); modal = null; return; }
+    var c = cfg();
+    var fields = [
+      ["url", "Sheet web app URL (Apps Script, ends in /exec)", c.url], ["key", "Upload key (same as the UPLOAD_KEY script property)", c.key], ["label", "Your name (optional)", c.label],
+      ["map", "Map to test, exactly as its tab is named in PLLRanked (blank = runner off)", RUNNER_MAP], ["startkey", "Start setup key for a map with no runs yet (optional)", RUNNER_START_KEY],
+      ["chassis", "Chassis when the plan row has none: formula or v1 capsule", RUNNER_CHASSIS], ["changes", "Changes during the race (optional), e.g. 3:pace=push;4:defend=on", RUNNER_CHANGES],
+      ["seats", "Player seats in the test room (1 = only this account)", String(RUNNER_SEATS)], ["bots", "AI cars in the room (blank = game default)", RUNNER_BOTS], ["max", "Stop by itself after this many races", String(RUNNER_MAX_RACES)]
+    ];
+    modal = mk(document.body, "div", null, "position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;font:13px system-ui");
+    modal.setAttribute("data-pll-ui", "1");
+    var box = mk(modal, "div", null, "background:#12151b;color:#f4f5f8;border:1px solid #30343d;border-radius:14px;padding:16px;width:420px;max-width:calc(100vw - 30px);max-height:90vh;overflow:auto");
+    mk(box, "strong", "PLL recorder settings", "font-size:15px;display:block;margin-bottom:8px");
+    var inputs = {};
+    fields.forEach(function (f) {
+      mk(box, "label", f[1], "display:block;margin:8px 0 3px;color:#a4a7b0;font-size:12px");
+      var i = mk(box, "input", null, "width:100%;box-sizing:border-box;padding:6px 8px;border-radius:7px;border:1px solid #4a4f5a;background:#0c0e12;color:#f4f5f8;font:13px system-ui");
+      i.type = f[0] === "key" ? "password" : "text"; i.value = f[2] == null ? "" : String(f[2]); i.autocomplete = "off"; inputs[f[0]] = i;
+    });
+    var msg = mk(box, "div", "", "margin-top:10px;color:#edb512;min-height:16px;word-break:break-word");
+    var row = mk(box, "div", null, "margin-top:8px");
+    cbtn(row, "Save", function () {
+      var v = {}; Object.keys(inputs).forEach(function (k) { v[k] = inputs[k].value.trim(); });
+      if (v.url && !URL_OK.test(v.url)) { msg.textContent = "The URL must start with https://script.google.com/ and end in /exec."; return; }
+      GM_setValue("pll_app_url", v.url); GM_setValue("pll_app_key", v.key); GM_setValue("pll_app_label", v.label);
+      GM_setValue("pll_run_map", v.map); GM_setValue("pll_run_direct", !!v.map); GM_setValue("pll_run_startkey", v.startkey); GM_setValue("pll_run_chassis", v.chassis || "formula");
+      GM_setValue("pll_run_changes", v.changes); GM_setValue("pll_run_seats", Number(v.seats) || 1); GM_setValue("pll_run_bots", v.bots); GM_setValue("pll_run_max", Number(v.max) || 6);
+      DIRECT_RUNS = !!v.map; RUNNER_MAP = v.map; RUNNER_START_KEY = v.startkey; RUNNER_CHASSIS = v.chassis || "formula"; RUNNER_CHANGES = v.changes;
+      RUNNER_SEATS = Number(v.seats) || 1; RUNNER_BOTS = v.bots; RUNNER_MAX_RACES = Number(v.max) || 6;
+      resetAppStatus(); modal.remove(); modal = null; ctlNote = "Saved. Press Test sheet to check the connection.";
+    });
+    cbtn(row, "Test sheet", function () {
+      var v = {}; Object.keys(inputs).forEach(function (k) { v[k] = inputs[k].value.trim(); });
+      if (v.url && !URL_OK.test(v.url)) { msg.textContent = "The URL must start with https://script.google.com/ and end in /exec."; return; }
+      GM_setValue("pll_app_url", v.url); GM_setValue("pll_app_key", v.key); msg.textContent = "Testing...";
+      testConnection(function (m) { msg.textContent = m; });
+    });
+    cbtn(row, "Close", function () { modal.remove(); modal = null; });
+  }
+  GM_registerMenuCommand("Settings (sheet connection and test runner)", openSettings);
+  GM_registerMenuCommand("Test sheet connection", function () { testConnection(function (m) { ctlNote = m; try { alert(m); } catch (_) {} }); });
+  setInterval(refreshCtl, 1000);
   GM_registerMenuCommand("Test runner: dry run (set up the lobby, do not start)", function () { runnerStart(true); });
   GM_registerMenuCommand("Test runner: start", function () { runnerStart(false); });
   GM_registerMenuCommand("Test runner: stop", function () { rstop("stopped by you"); });
@@ -811,7 +939,7 @@ var RK = (function () {
     var url = prompt("Paste your Google Apps Script web app URL:", GM_getValue("pll_app_url", ""));
     if (url === null) return;
     url = url.trim();
-    if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec(?:\?.*)?$/.test(url)) { alert("Use the HTTPS Apps Script deployment URL ending in /exec."); return; }
+    if (!URL_OK.test(url)) { alert("Use the HTTPS Apps Script deployment URL ending in /exec."); return; }
     var key = prompt("Enter your Apps Script upload key:", "");
     if (key === null || !key.trim()) return;
     var label = prompt("Optional recorder name (for example your driver name):", GM_getValue("pll_app_label", ""));
@@ -887,15 +1015,19 @@ var RK = (function () {
     if (!button) {
       button = document.createElement("button");
       button.style.cssText = "position:fixed;right:12px;bottom:12px;z-index:2147483647;padding:8px 12px;border-radius:10px;border:1px solid #888;background:#1b1b1f;color:#eee;font:12px system-ui;cursor:pointer";
+      button.setAttribute("data-pll-ui", "1");
       button.addEventListener("click", onClick);
       button.textContent = "PLL telemetry: Waiting for race";
     }
     if (!button.isConnected) document.body.appendChild(button);
     if (!panel) {
       panel = document.createElement("div");
+      panel.setAttribute("data-pll-ui", "1");
       panel.style.cssText = "position:fixed;right:12px;bottom:55px;z-index:2147483646;padding:18px;background:#12151b;color:#f4f5f8;border:1px solid #30343d;border-radius:16px;width:340px;max-width:calc(100vw - 60px);max-height:70vh;overflow:auto;box-sizing:border-box;font:12px/1.45 system-ui;box-shadow:0 12px 40px #0008";
     }
     if (!panel.isConnected) document.body.appendChild(panel);
+    if (!ctl) buildCtl();
+    if (!ctl.isConnected) document.body.appendChild(ctl);
     return true;
   }
   function showButton(message, ready) {
@@ -1012,18 +1144,25 @@ var RK = (function () {
     element(panel,"div","Advisory only. You control the car.","color:#a4a7b0;margin-top:10px");
   }
   var gameWs = null;
+  var nativeSend = NativeWS.prototype.send;
+  function adopt(ws, url) {   // listen to the game's race socket; works for one made after this script and, through send(), for one the page opened before it
+    if (!ws || ws.__pll) return;
+    var u = String(url || ws.url || "");
+    if (u.indexOf("/rt") < 0) return;
+    ws.__pll = true; gameWs = ws; adopted++;
+    ws.addEventListener("message", onMsg);
+  }
+  var adopted = 0;
+  NativeWS.prototype.send = function (data) {   // every input the game's own page sends (your clicks) or this script sends (the test runner) is kept with the race, so the strategy, pace and defend settings are known
+    try {
+      if (!this.__pll) adopt(this);
+      if (this.__pll) { var m = typeof data === "string" ? JSON.parse(data) : null; if (m && m.type === "input" && rec && !done) rec.inputs.push({ at: Date.now(), tick: rec.snapshots.length ? rec.snapshots[rec.snapshots.length - 1].tick : null, msg: m }); }
+    } catch (_) {}
+    return nativeSend.apply(this, arguments);
+  };
   function PLLWS(url, protocols) {
     var ws = protocols === undefined ? new NativeWS(url) : new NativeWS(url, protocols);
-    try {
-      if (String(url).indexOf("/rt") >= 0) {
-        ws.addEventListener("message", onMsg);
-        gameWs = ws;
-        ws.send = function (data) {   // every input the game's own page sends (your clicks) or this script sends (the test runner) is kept with the race, so the strategy, pace and defend settings are known
-          try { var m = typeof data === "string" ? JSON.parse(data) : null; if (m && m.type === "input" && rec && !done) rec.inputs.push({ at: Date.now(), tick: rec.snapshots.length ? rec.snapshots[rec.snapshots.length - 1].tick : null, msg: m }); } catch (_) {}
-          return NativeWS.prototype.send.apply(this, arguments);
-        };
-      }
-    } catch (_) {}
+    try { adopt(ws, url); } catch (_) {}
     return ws;
   }
   function sendInput(msg) {   // test runner only: the same message the game's own race buttons send
@@ -1037,4 +1176,11 @@ var RK = (function () {
   setInterval(flushQueue, 15000);
   // A stalled stream remains paused. Use the menu to save a partial recording.
   flushQueue();
-})();
+})(
+  // The script keeps working when a userscript manager (or a reformatted copy) does not provide a GM_ function: settings fall back to the page's own storage, the menu to nothing, requests to fetch.
+  typeof GM_getValue === "function" ? GM_getValue : function (k, d) { try { var v = localStorage.getItem("pll_gm_" + k); return v === null ? d : JSON.parse(v); } catch (_) { return d; } },
+  typeof GM_setValue === "function" ? GM_setValue : function (k, v) { try { localStorage.setItem("pll_gm_" + k, JSON.stringify(v)); } catch (_) {} },
+  typeof GM_registerMenuCommand === "function" ? GM_registerMenuCommand : function () {},
+  typeof GM_xmlhttpRequest === "function" ? GM_xmlhttpRequest : (typeof GM !== "undefined" && GM && typeof GM.xmlHttpRequest === "function" ? function (o) { return GM.xmlHttpRequest(o); } : null),
+  typeof unsafeWindow !== "undefined" ? unsafeWindow : window
+);

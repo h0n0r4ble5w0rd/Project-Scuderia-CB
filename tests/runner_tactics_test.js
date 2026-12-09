@@ -5,7 +5,7 @@ let src = fs.readFileSync("tools/pll_recorder.user.js", "utf8").replace('var RUN
   const b = await chromium.launch(), p = await (await b.newContext()).newPage();
   await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: "<body></body>" }));
   await p.addInitScript(() => {
-    window.__store = { pll_runner: JSON.stringify({ on: true, stage: "racing", count: 0, plan: { tactics: { aggression: "attack", pace: "neutral", defend: true } } }) };
+    window.__store = { pll_runner: JSON.stringify({ on: true, stage: "racing", count: 0, t: Date.now(), plan: { tactics: { aggression: "attack", pace: "neutral", defend: true } } }) };
     window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
     window.GM_registerMenuCommand = () => {}; window.unsafeWindow = window; window.GM_xmlhttpRequest = () => {};
     window.__sent = [];
