@@ -131,7 +131,7 @@ var RUN = (function () {
   async function fillDialog(plan, track, laps, doc, pause, seats, bots) {   // the Create room form: PRIVATE + SETUP POINTS tiles, seats, bots, laps, track, pit racing (the point budgets are set in the lobby; older builds had sliders for them here)
     doc = doc || document; pause = pause === undefined ? 120 : pause;
     var set = function (re, v) { var r = rangeBy(re, doc); if (r) { setNative(r, Math.max(Number(r.min || 0), Math.min(Number(r.max || v), v))); } return !!r; };
-    var priv = modeBtn(/^private\b/i, doc), sp = modeBtn(/^setup points\b/i, doc);
+    var priv = modeBtn(/^private/i, doc), sp = modeBtn(/^setup points/i, doc);
     if (!priv || !sp) return "the room form's PRIVATE / SETUP POINTS tiles were not found";
     priv.click(); sp.click();
     await sleep(pause);
