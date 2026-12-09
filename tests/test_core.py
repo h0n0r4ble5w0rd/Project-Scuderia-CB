@@ -547,3 +547,13 @@ def test_insights():
     assert "tyres at 95 %+" in rk[kb] and "DNF" in rk[kb] and "fuel nearly out" in rk[kb]
     assert I.weather_leaders(runs)[0]["Best setup"] == ka
     assert {c["Field"]: c["All runs %"] for c in I.coverage(runs)}["Top speed"] == 100 and I.coverage(runs)[0]["All runs %"] == 0
+
+
+def test_backfill_plan():
+    import pll_backfill as BF
+    import pll_testloop as T
+    head = ["Run #", "Race ID", "Fastest Lap"] + [""] * 44 + ["Car model"]
+    rows = [head, ["1", "R1", "30.100"], ["2", "R1", "31.000"], ["3", "R2", "30.100"], ["4", "R1", "30.100"] + [""] * 44 + ["formula"]]
+    run = {"race_id": "R1", "car": "", "strategy": "", "mode": "", "defend": "", "nitro_n": 0, "nitro_where": "", "fuel": {}, "fastest": 30.1, "extra": ["formula"] + [1] * 21}
+    plan = BF.plan(rows, {"R1": [run]})
+    assert [n for n, _ in plan] == [2] and len(plan[0][1]) == len(T.EXTRA_HEADER) and plan[0][1][0] == "formula"   # row 3: other lap time, row 4: other race, row 5: already filled

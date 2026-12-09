@@ -40,6 +40,7 @@ import pll_logic as L
 import pll_stash as STASH
 import pll_changes as CHG
 import pll_insights as INS
+import pll_backfill as BF
 import pll_scan as SC
 import pll_accounts as AC
 import pll_session as SS
@@ -3214,6 +3215,25 @@ def insights_panel():
                 st.session_state["ins_runs"] = (pick, INS.read(_with_retry(lambda: sh.worksheet(pick).get_values("A1:CC2000"))))
             except Exception as e:
                 st.error(f"Could not read the map: {why(e, 160)}")
+        if st.button("Fill the new columns on older runs", key="ins_fill", help="Re-reads the stored recording of each older run on this map and fills the columns that were not tracked then (car model, tyre wear, contacts, finish...). Rows with no stored recording stay blank."):
+            try:
+                ws_up = sh.worksheet("PLL Race Uploads")
+                idx = [e for e in read_upload_index(ws_up) if e["complete"] and e.get("short")]
+                ws_map = sh.worksheet(pick)
+                vals = _with_retry(lambda: ws_map.get_values("A1:CC2000"))
+                hi = vals[0].index("Race ID") if vals and "Race ID" in vals[0] else None
+                need = {str(r[hi]).strip() for r in vals[1:] if hi is not None and r and len(r) > hi and str(r[0]).strip() and (len(r) <= 47 or not str(r[47]).strip())}
+                nums = {int(k[1:]) for k in need if k[:1] == "R" and k[1:].isdigit()}
+                recs = []
+                for e in sorted(idx, key=lambda e: e["short"]):
+                    if e["short"][1:].isdigit() and any(abs(int(e["short"][1:]) - k) <= 1 for k in nums):
+                        recs.append((e["short"], PTL.load(UP.decode([c[0] if c else "" for c in ws_up.get(f"F{e['first']}:F{e['last']}")]))))
+                todo = BF.plan(vals, BF.candidates(recs))
+                for n, cells in todo:
+                    _with_retry(lambda n=n, cells=cells: ws_map.update(range_name=f"AV{n}:BQ{n}", values=[cells], value_input_option="USER_ENTERED"))
+                st.success(f"Filled {len(todo)} run(s).")
+            except Exception as e:
+                st.error(f"Could not fill: {why(e, 160)}")
         got = st.session_state.get("ins_runs")
         if not got or got[0] != pick:
             return
