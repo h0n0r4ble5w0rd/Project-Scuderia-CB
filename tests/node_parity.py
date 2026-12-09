@@ -13,6 +13,9 @@ def recs():
             s["fuel"] = [20 - k * 0.004 + (5 if k > 3000 else 0), 18]
             s["nitro"] = [max(0, 3 - (k % 700) / 200), 3]
     a["hello"]["racers"][0].update({"strategy": "Attack", "paceMode": "Push", "defend": "on", "cartype": "Balanced"})
+    a["hello"]["myIdx"] = 0
+    a["hello"]["racers"][0]["model"] = "formula"
+    a["inputs"] = [{"at": 5000, "msg": {"type": "input", "pace": "push"}}, {"at": 5100, "msg": {"type": "input", "defend": False}}]
     a["finish"] = {"results": [{"racerIdx": 0, "finishPos": 1, "bestLap": 9.9, "stops": 1}, {"racerIdx": 1, "finishPos": 2, "bestLap": 10.5, "dnf": False}]}
     b = _fake_race([10, 10, 10], [11, 11, 11])
     b["hello"]["perspectives"] = [{"idx": 1, "youStats": {"stats": {"engine": 5}, "tyres": "Hard", "fuelStart": 9}}]

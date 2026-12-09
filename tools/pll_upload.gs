@@ -249,7 +249,69 @@ function writeRuns_(b) {
   }
   var planned = 0;
   if (added) { try { planned = planMaps_(ss, Object.keys(touched)); } catch (e5) { planned = 0; errors.push("plan: " + e5); } }
-  return { ok: added > 0 || dupes > 0, added: added, duplicates: dupes, newMaps: tabs, planTicked: planDone, planned: planned, notes: buildNote, errors: errors, error: added === 0 && dupes === 0 ? (errors[0] || "nothing written") : undefined };
+  var published = [];
+  if (added) { try { published = publishMaps_(ss, Object.keys(touched), errors); } catch (e6) { errors.push("publish: " + e6); } }
+  return { ok: added > 0 || dupes > 0, published: published, added: added, duplicates: dupes, newMaps: tabs, planTicked: planDone, planned: planned, notes: buildNote, errors: errors, error: added === 0 && dupes === 0 ? (errors[0] || "nothing written") : undefined };
+}
+
+// ---------------------------------------------------------------- Publishing (port of pll_testloop.py best_build / publish_fields): the best build to date becomes the only build on the map's row of PLLStats' Ranked tab.
+// Needs the script property STATS_ID (the PLLStats workbook's id). Without it nothing is published. PUBLISH_LAPS (default 6) is the run length the tyre plan is written for.
+var PUBLISH_MIN_RUNS = 3, AUTO_TAG = "Auto:", RANKED_LAPS = [4, 6, 8, 10], LETTER_ = { soft: "S", medium: "M", hard: "H" };
+function bestBuild_(runs) {
+  var st = stats_(runs, noiseFloor_(runs)), best = null;
+  Object.keys(st).forEach(function (k) { if (st[k].n >= PUBLISH_MIN_RUNS && (best === null || st[k].score < st[best].score)) best = k; });
+  return best === null ? null : { key: best, entry: st[best] };
+}
+function tireText_(key) {
+  var p = key.split("|"), c = LETTER_[String(p[10] || "").trim().toLowerCase()] || "";
+  if (!c) return "";
+  var mode = String(p[18] || "").trim(); if (mode === "Neutral") mode = "Balanced";
+  return mode ? c + "(" + mode + ")" : c;
+}
+function publishFields_(key, entry, header, row, laps, runsN) {   // {column: text or null}; null clears the cell
+  var p = key.split("|"), out = {};
+  if (p.length < 16) return out;
+  for (var i = 0; i < 10; i++) out[SETUP_COLS[i]] = String(p[i]).trim();
+  out["Pits"] = [12, 13, 14, 15].map(function (j) { return String(p[j]).trim() || "1"; }).join("/");
+  var fuel = num_(p[11]), have = fuel !== null && fuel > 0, col = laps + " Lap tires" + (have ? "/w fuel" : "");
+  if (RANKED_LAPS.indexOf(laps) >= 0) {
+    RANKED_LAPS.forEach(function (n) { out[n + " Lap tires"] = null; out[n + " Lap tires/w fuel"] = null; });
+    var t = tireText_(key);
+    if (have && t) t = t.indexOf("(") >= 0 ? t.replace("(", "/" + t.charAt(0) + "(") : t + "/" + t;
+    out[col] = t || null;
+  }
+  var NC = "Notes, Comments, Future Testing";
+  if (header.indexOf(NC) >= 0) {
+    var old = String(row[NC] || "").trim(), human = old.split("|").map(function (x) { return x.trim(); }).filter(function (x) { return x && x.indexOf(AUTO_TAG) !== 0; }).join(" | ");
+    var note = AUTO_TAG + " best build of " + entry.n + " runs" + (runsN ? " (of " + runsN + " on this map)" : "") + ", median " + (entry.median >= 0 ? "+" : "") + entry.median.toFixed(3) + "s" + (entry.delta ? " vs the other car" : "");
+    out[NC] = (human ? human + " | " : "") + note;
+  }
+  var res = {}; Object.keys(out).forEach(function (k) { if (header.indexOf(k) >= 0) res[k] = out[k]; });
+  return res;
+}
+function publishMaps_(ss, titles, errors) {
+  var props = PropertiesService.getScriptProperties(), sid = props.getProperty("STATS_ID");
+  if (!sid) return [];
+  var laps = parseInt(props.getProperty("PUBLISH_LAPS") || "6", 10) || 6, done = [], target;
+  try { target = SpreadsheetApp.openById(sid).getSheetByName("Ranked"); } catch (e) { errors.push("publish: cannot open PLLStats (" + e + ")"); return []; }
+  if (!target) { errors.push("publish: PLLStats has no Ranked tab"); return []; }
+  titles.forEach(function (t) {
+    var ws = ss.getSheetByName(t);
+    if (!ws || ws.getLastRow() < 2) return;
+    var runs = runsFromSheet_(ws.getRange(1, 1, Math.min(ws.getLastRow(), 2000), 47).getValues()), best = bestBuild_(runs);
+    if (!best) return;
+    var vals = target.getRange(1, 1, Math.max(target.getLastRow(), 1), Math.max(target.getLastColumn(), 1)).getValues(), header = vals[0].map(function (h) { return String(h).trim(); }), at = -1;
+    for (var i = 1; i < vals.length; i++) if (String(vals[i][0]).trim().toLowerCase() === t.trim().toLowerCase()) { at = i; break; }
+    var row = {}; if (at >= 0) header.forEach(function (h, j) { row[h] = vals[at][j]; });
+    var f = publishFields_(best.key, best.entry, header, row, laps, runs.length), same = at >= 0 && Object.keys(f).every(function (k) { return String(row[k] == null ? "" : row[k]).trim() === String(f[k] == null ? "" : f[k]).trim(); });
+    if (same) return;
+    var r = at >= 0 ? at + 1 : Math.max(target.getLastRow(), 1) + 1;
+    if (at < 0) { ensureRows_(target, r); target.getRange(r, 1).setValue(t); }
+    Object.keys(f).forEach(function (k) { target.getRange(r, header.indexOf(k) + 1).setValue(f[k] === null ? "" : f[k]); });
+    logChange_(ss, "Best build published: " + t, "Before: " + header.filter(function (h) { return h in f && String(row[h] == null ? "" : row[h]).trim(); }).map(function (h) { return h + "=" + row[h]; }).join(", ").slice(0, 300) + ". Now: " + best.key.split("|").slice(0, 16).join("|"));
+    done.push(t);
+  });
+  return done;
 }
 
 // ---------------------------------------------------------------- Planner (port of pll_testloop.py plan_round): decides the next round and writes it to the Plan tab.

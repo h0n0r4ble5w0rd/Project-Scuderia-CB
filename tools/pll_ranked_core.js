@@ -139,7 +139,32 @@ var RK = (function () {
         } else if (!out.car && (/cartype$/.test(n) || ["cartypeid", "cartypename", "carclass", "carmodel", "carname", "chassistype"].indexOf(n) >= 0)) out.car = String(v).trim().slice(0, 40);
       });
     });
+    if (!out.car) {   // the chassis the game reports for the racer (formula, v1 capsule ...)
+      for (var q = 0; q < flats.length && !out.car; q++) { var mdl = flats[q].model; if (typeof mdl === "string" && mdl.trim()) out.car = mdl.trim().toLowerCase().slice(0, 40); }
+    }
+    if (h.myIdx === idx) {   // what this recorder sent to the game during the race (the stream does not carry strategy, pace or defend)
+      var sent = inputTactics(rec);
+      ["strategy", "mode", "defend"].forEach(function (k) { if (!out[k] && sent[k]) out[k] = sent[k]; });
+    }
     return out;
+  }
+  var PACE_WORDS = { conserve: "Conserve", neutral: "Balanced", balanced: "Balanced", push: "Push" };
+  function inputTactics(rec) {   // the first strategy, pace and defend value the recorder sent (rec.inputs = [{at, msg}])
+    var out = {};
+    (rec.inputs || []).forEach(function (i) {
+      var m = isObj(i) ? i.msg : null;
+      if (!isObj(m)) return;
+      if ("aggression" in m && !("strategy" in out)) out.strategy = vocab(m.aggression, ["Safe", "Balanced", "Attack"]);
+      if ("pace" in m && !("mode" in out)) out.mode = PACE_WORDS[String(m.pace).trim().toLowerCase()] || "";
+      if ("defend" in m && !("defend" in out)) out.defend = m.defend === true ? "On" : m.defend === false ? "Off" : "";
+    });
+    return out;
+  }
+  function inputLog(rec) {   // [ms since the first input, message] pairs for the run's Raw JSON (at most 40)
+    var ins = (rec.inputs || []).filter(function (i) { return isObj(i) && isObj(i.msg); });
+    if (!ins.length) return [];
+    var t0 = ins[0].at || 0;
+    return ins.slice(0, 40).map(function (i) { return [Math.floor((i.at || t0) - t0), i.msg]; });
   }
   function nitroUses(rec, idx) {
     var h = rec.hello || {}, length = Number((h.track || {}).length || 0), snaps = sortedSnaps(rec), ticks = snaps.map(function (x) { return x.tick; });
@@ -301,6 +326,8 @@ var RK = (function () {
       SETUP_COLS.concat(EXTRA_COLS).forEach(function (k, n) { setupObj[k] = full[n]; });
       var raw = { race: raceId, track: track, laps: L.laps, driver: names[i], weather: weather, weatherChanged: changed, weatherByLap: wxl, setup: setupObj, nitro: { uses: nit[0], where: nit[1] }, fuel: fuel, times: times, dropped: c.dropped, others: {}, result: res[names[i]] || {} };
       names.forEach(function (nm, j) { if (j !== i) raw.others[nm] = L.times.map(function (row) { return row[j]; }); });
+      var ilog = h.myIdx === i ? inputLog(rec) : [];
+      if (ilog.length) raw.inputs = ilog;
       var text = JSON.stringify(raw);
       if (text.length > 45000) { delete raw.others; text = JSON.stringify(raw); }
       var sum = valid.reduce(function (a, b) { return a + b; }, 0);

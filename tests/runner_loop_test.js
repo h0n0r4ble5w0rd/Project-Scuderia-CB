@@ -4,25 +4,26 @@ let src = fs.readFileSync("tools/pll_recorder.user.js", "utf8");
 src = src.replace('var UPLOAD_URL = "";', 'var UPLOAD_URL = "https://script.example/exec";').replace('var UPLOAD_KEY = "";', 'var UPLOAD_KEY = "k";').replace("var DIRECT_RUNS = false;", "var DIRECT_RUNS = true;").replace('var RUNNER_MAP = "";', 'var RUNNER_MAP = "Albert Park Circuit";');
 const stats = { car: ["engine", "handling", "aero", "reliability"], driver: ["pace", "focus", "control", "racecraft", "intellect", "nerve"], crew: ["tyre gun", "fuel rig", "mechanics", "calm"] };
 const page = `<body><div id=root></div><script>
-var S={},B={car:12,driver:18,crew:8},G=${JSON.stringify(stats)},mode='live',started=0;Object.keys(G).forEach(g=>G[g].forEach(n=>S[n]=1));window.__S=S;
+var S={},B={car:12,driver:18,crew:8},G=${JSON.stringify(stats)},mode='live',started=0,chassis='V1 CAPSULE';window.__chassis=()=>chassis;Object.keys(G).forEach(g=>G[g].forEach(n=>S[n]=1));window.__S=S;
 function left(g){return B[g]-G[g].reduce((a,n)=>a+S[n]-1,0)}
 function draw(){var h='';
  if(mode=='live')h='<button id=cr>Create room</button>';
  if(mode=='dialog')h='<button id=pv onclick="window.__m=(window.__m||[]).concat(1)">PRIVATE Invite-only</button><button id=sp2 onclick="window.__m=(window.__m||[]).concat(2)">SETUP POINTS Level field</button><label>PLAYER SEATS: 4<input type=range min=1 max=4 value=4 id=seats></label><label>BOTS: 2<input type=range min=0 max=3 value=2></label><label>LAPS: 4<input type=range min=2 max=12 value=4 id=laps></label><select><option>Albert Park Circuit · PIT LANE</option></select><label><input type=checkbox> Pit racing</label><button id=cr2>Create room</button>';
- if(mode=='lobby'){h='<button>SOFT</button><button>MED</button><button>HARD</button>';Object.keys(G).forEach(g=>{h+='<div>'+left(g)+' points left</div>';G[g].forEach(n=>{h+='<button aria-label="remove point from '+n+'">-</button><button aria-label="add point to '+n+'">+</button>'})});h+='<button id=ru>Ready up</button><button id=st>Start</button>'}
+ if(mode=='lobby'){h='<div>YOUR CAR</div><div>'+chassis+'</div><button class=ch>V1 CAPSULE</button><button class=ch>FORMULA</button><button>SOFT</button><button>MED</button><button>HARD</button>';Object.keys(G).forEach(g=>{h+='<div>'+left(g)+' points left</div>';G[g].forEach(n=>{h+='<button aria-label="remove point from '+n+'">-</button><button aria-label="add point to '+n+'">+</button>'})});h+='<button id=ru>Ready up</button><button id=st>Start</button>'}
  if(mode=='race')h='<div>LIVE RACE</div>';
  document.getElementById('root').innerHTML=h;
  var q=id=>document.getElementById(id);
  if(q('cr'))q('cr').onclick=()=>{mode='dialog';draw()};
  if(q('cr2'))q('cr2').onclick=()=>{window.__form={laps:q('laps').value,seats:q('seats').value,m:(window.__m||[]).join()};mode='lobby';draw()};
  if(q('st'))q('st').onclick=()=>{started++;mode='race';draw()};
+ document.querySelectorAll('button.ch').forEach(b=>b.onclick=()=>{chassis=b.textContent;draw()});
  document.querySelectorAll('button[aria-label]').forEach(b=>b.onclick=()=>{var m=/^(add|remove) point (?:to|from) (.+)$/.exec(b.getAttribute('aria-label'));var n=m[2],g=Object.keys(G).find(k=>G[k].includes(n));
   if(m[1]=='add'&&S[n]<10&&left(g)>0)S[n]++;if(m[1]=='remove'&&S[n]>1)S[n]--;var y=scrollY;draw()})}
 window.__mode=()=>mode;window.__started=()=>started;draw();</script></body>`;
 (async () => {
   const b = await chromium.launch();
   for (const dry of [true, false]) {
-    const ctx = await b.newContext(); const p = await ctx.newPage();
+    const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message)); p.on("console", m => { if (/error|fail/i.test(m.text())) console.log("CONSOLE", m.text()); });
     await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
     await p.addInitScript(() => {   // the userscript's grants
       window.__store = {}; window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
@@ -34,10 +35,11 @@ window.__mode=()=>mode;window.__started=()=>started;draw();</script></body>`;
     await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
     await p.evaluate(`(window.__menu["Test runner: ${dry ? "dry run (set up the lobby, do not start)" : "start"}"])()`);
     for (let i = 0; i < 40 && (await p.evaluate(() => window.__mode())) !== (dry ? "lobby" : "race"); i++) await p.waitForTimeout(500);
-    await p.waitForTimeout(dry ? 9000 : 500);
+    await p.waitForTimeout(dry ? 14000 : 500);
     const S = await p.evaluate(() => window.__S), form = await p.evaluate(() => window.__form), asked = await p.evaluate(() => window.__asked), started = await p.evaluate(() => window.__started());
     const rs = await p.evaluate(() => JSON.parse(window.__store.pll_runner));
     assert.deepStrictEqual(asked, ["next"]);
+    assert.strictEqual(await p.evaluate(() => window.__chassis()), "FORMULA");
     assert.deepStrictEqual(form, { laps: "6", seats: "1", m: "1,2" });
     assert.deepStrictEqual([S.engine, S.handling, S.pace, S.nerve, S["tyre gun"], S["fuel rig"]], [9, 5, 10, 10, 6, 4]);
     if (dry) { assert.strictEqual(started, 0); assert.strictEqual(rs.on, false); }

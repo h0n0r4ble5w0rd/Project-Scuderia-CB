@@ -3215,6 +3215,12 @@ def insights_panel():
                 st.session_state["ins_runs"] = (pick, INS.read(_with_retry(lambda: sh.worksheet(pick).get_values("A1:CC2000"))))
             except Exception as e:
                 st.error(f"Could not read the map: {why(e, 160)}")
+        if is_admin() and st.button("Publish the best build to the Ranked tab", key="ins_pub", help="Writes the setup with the best score (at least 3 counted runs) on this map's Ranked row and clears the tyre plans of other builds, so the best build to date is the only one listed. Your own notes and the Priority stay."):
+            try:
+                st.success(ranked_publish_best(pick, _with_retry(lambda: sh.worksheet(pick).get_values("A1:CC2000")), int(st.session_state.get("ins_pub_laps", 6))))
+            except Exception as e:
+                st.error(f"Could not publish: {why(e, 160)}")
+        st.number_input("Run length for the published tyre plan (laps)", 4, 10, 6, 2, key="ins_pub_laps")
         if st.button("Fill the new columns on older runs", key="ins_fill", help="Re-reads the stored recording of each older run on this map and fills the columns that were not tracked then (car model, tyre wear, contacts, finish...). Rows with no stored recording stay blank."):
             try:
                 ws_up = sh.worksheet("PLL Race Uploads")
@@ -4648,11 +4654,27 @@ def ranked_write_map(map_name, fields):
         fields = {"Map": name, **fields}
         if r > ws.row_count:
             ws.add_rows(r - ws.row_count + 10)
-    ups = [{"range": rowcol_to_a1(r, hdr.index(c) + 1), "values": [[str(v).strip()]]} for c, v in fields.items() if c in hdr]
+    ups = [{"range": rowcol_to_a1(r, hdr.index(c) + 1), "values": [["" if v is None else str(v).strip()]]} for c, v in fields.items() if c in hdr]
     if ups:
         _with_retry(lambda: ws.batch_update(ups, value_input_option="USER_ENTERED"))
     load.clear()
     return r
+
+
+def ranked_publish_best(map_name, values, laps=6):
+    """Admin: put the best build the tests found for this map on its Ranked row, so it is the only build listed for the map. `values` = the map tab's values (header first).
+    Returns a short message. Nothing is written until a setup has enough runs counted in its score."""
+    runs = TL.runs_from_sheet(values)
+    key, ent = TL.best_build(runs)
+    if not key:
+        return f"No setup has {TL.PUBLISH_MIN_RUNS} counted runs yet, nothing published."
+    ws = book("PLLSTATS_ID").worksheet("Ranked")
+    vals = _with_retry(lambda: ws.get_values("A1:V200"))
+    hdr = vals[0]
+    row = next((dict(zip(hdr, r)) for i, r in enumerate(vals) if i > 0 and r and r[0].strip().lower() == map_name.strip().lower()), {})
+    fields = TL.publish_fields(key, ent, hdr, row, laps, len(runs))
+    ranked_write_map(map_name, fields)
+    return f"Published the best build ({ent['n']} runs) to the Ranked row for {map_name}."
 
 
 def ranked_notes_rows():

@@ -48,5 +48,17 @@ const dialog = `<button id=trig>Create room</button><div id=dlg><button id=open>
   const bad = Object.assign({}, parsed, { stats: { car: [9, 5, 1, 1], driver: [10, 1, 1, 1, 1, 9], crew: [6, 4, 1, 1] } });
   const err2 = await p.evaluate(async (pl) => RUN.applyLobby(pl, document, 0), bad);
   assert.ok(/points left/.test(err2), err2);
+  // in-race tactics: the plan's own settings go out once at the start, scheduled changes at their lap
+  const tm = await p.evaluate(() => {
+    const ch = RUN.parseChanges("4:defend=on; 3:pace=push;2:strategy=safe;9:bogus=1;5:pace=balanced"), st = { started: false, done: [] };
+    const plan = { aggression: "attack", pace: "conserve", defend: false };
+    return { ch: ch.map(c => c.lap), a: RUN.tacticMessages(plan, ch, 1, st), b: RUN.tacticMessages(plan, ch, 1, st), c: RUN.tacticMessages(plan, ch, 3, st), d: RUN.tacticMessages(plan, ch, 6, st), e: RUN.tacticMessages(plan, ch, 9, st) };
+  });
+  assert.deepStrictEqual(tm.ch, [2, 3, 4, 5]);
+  assert.deepStrictEqual(tm.a, [{ type: "input", aggression: "attack" }, { type: "input", pace: "conserve" }, { type: "input", defend: false }]);
+  assert.deepStrictEqual(tm.b, []);
+  assert.deepStrictEqual(tm.c, [{ type: "input", aggression: "safe" }, { type: "input", pace: "push" }]);
+  assert.deepStrictEqual(tm.d, [{ type: "input", defend: true }, { type: "input", pace: "neutral" }]);
+  assert.deepStrictEqual(tm.e, []);
   console.log("runner DOM test ok"); await b.close();
 })().catch(e => { console.error(e); process.exit(1); });

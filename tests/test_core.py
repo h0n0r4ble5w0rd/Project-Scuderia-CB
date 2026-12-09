@@ -557,3 +557,14 @@ def test_backfill_plan():
     run = {"race_id": "R1", "car": "", "strategy": "", "mode": "", "defend": "", "nitro_n": 0, "nitro_where": "", "fuel": {}, "fastest": 30.1, "extra": ["formula"] + [1] * 21}
     plan = BF.plan(rows, {"R1": [run]})
     assert [n for n, _ in plan] == [2] and len(plan[0][1]) == len(T.EXTRA_HEADER) and plan[0][1][0] == "formula"   # row 3: other lap time, row 4: other race, row 5: already filled
+
+
+def test_input_tactics():
+    import pll_testloop as T
+    rec = {"hello": {"myIdx": 0, "racers": [{"model": "formula"}, {}]}, "snapshots": [], "events": [],
+           "inputs": [{"at": 1000, "msg": {"type": "input", "aggression": "attack"}}, {"at": 1010, "msg": {"type": "input", "pace": "neutral"}},
+                      {"at": 1020, "msg": {"type": "input", "defend": True}}, {"at": 9000, "msg": {"type": "input", "pace": "push"}}]}
+    t = T.tactics_of(rec, 0)
+    assert (t["car"], t["strategy"], t["mode"], t["defend"]) == ("formula", "Attack", "Balanced", "On"), t
+    assert T.tactics_of(rec, 1)["strategy"] == ""   # only the recorder's own car
+    assert T.input_log(rec)[3] == [8000, {"type": "input", "pace": "push"}]

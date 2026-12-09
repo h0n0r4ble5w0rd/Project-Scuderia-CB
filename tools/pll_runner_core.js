@@ -13,7 +13,50 @@ var RUN = (function () {
     if (car.concat(drv, crew).some(function (v) { return v === null || v < 1 || v > 10; })) return null;
     var sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
     return { stats: { car: car, driver: drv, crew: crew }, comp: COMP[String(p[10]).trim().toLowerCase()] || "", fuel: n_(p[11]),
-             budgets: { car: sum(car) - 4, driver: sum(drv) - 6, crew: sum(crew) - 4 } };
+             budgets: { car: sum(car) - 4, driver: sum(drv) - 6, crew: sum(crew) - 4 },
+             chassis: chassisOf(p[16]), tactics: { aggression: normAggr(p[17]), pace: normPace(p[18]), defend: normDefend(p[19]) } };
+  }
+  // ---- what the game takes during a race: {type:"input", aggression:"safe|balanced|attack"}, {type:"input", pace:"conserve|neutral|push"}, {type:"input", defend:true|false} (seen on the live race screen)
+  function chassisOf(x) { var t = String(x || "").trim().toLowerCase(); return /formula/.test(t) ? "formula" : /capsule|v1/.test(t) ? "v1 capsule" : ""; }
+  function normAggr(x) { var t = String(x || "").trim().toLowerCase(); return t === "safe" || t === "balanced" || t === "attack" ? t : ""; }
+  function normPace(x) { var t = String(x || "").trim().toLowerCase(); return t === "conserve" || t === "push" ? t : t === "balanced" || t === "neutral" ? "neutral" : ""; }
+  function normDefend(x) { var t = String(x || "").trim().toLowerCase(); return ["on", "true", "yes", "defend"].indexOf(t) >= 0 ? true : ["off", "false", "no"].indexOf(t) >= 0 ? false : null; }
+  // "3:pace=push;4:defend=on;2:strategy=safe" -> [{lap, msg}] sorted by lap (a change made from that lap on, while the race runs)
+  function parseChanges(text) {
+    var out = [];
+    String(text || "").split(";").forEach(function (tok) {
+      var m = /^\s*(\d+)\s*:\s*(strategy|pace|defend)\s*=\s*([a-z]+)\s*$/i.exec(tok);
+      if (!m) return;
+      var k = m[2].toLowerCase(), v = m[3], msg = { type: "input" };
+      if (k === "strategy") { v = normAggr(v); if (!v) return; msg.aggression = v; }
+      else if (k === "pace") { v = normPace(v); if (!v) return; msg.pace = v; }
+      else { v = normDefend(v); if (v === null) return; msg.defend = v; }
+      out.push({ lap: parseInt(m[1], 10), msg: msg });
+    });
+    return out.sort(function (a, b) { return a.lap - b.lap; });
+  }
+  // The messages to send now. state = {started: false, done: []}: the plan's own tactics go out once when the race starts, each scheduled change once when its lap comes.
+  function tacticMessages(tactics, changes, lap, state) {
+    var out = [];
+    if (!state.started) {
+      state.started = true;
+      if (tactics && tactics.aggression) out.push({ type: "input", aggression: tactics.aggression });
+      if (tactics && tactics.pace) out.push({ type: "input", pace: tactics.pace });
+      if (tactics && tactics.defend !== null && tactics.defend !== undefined) out.push({ type: "input", defend: tactics.defend });
+    }
+    (changes || []).forEach(function (c, i) { if (lap >= c.lap && state.done.indexOf(i) < 0) { state.done.push(i); out.push(c.msg); } });
+    return out;
+  }
+  // The chassis tile the lobby shows as chosen ("YOUR CAR" then the name), and the tile to click for a wanted chassis.
+  function chassisNow(doc) { var t = ((doc || document).body.innerText || ""), m = /YOUR CAR\s*\n\s*([^\n]+)/i.exec(t); return m ? chassisOf(m[1]) : ""; }
+  async function chooseChassis(want, doc, pause) {   // "" when the lobby shows the wanted chassis afterwards, else why not
+    doc = doc || document; pause = pause === undefined ? 300 : pause;
+    if (!want) return "";
+    if (chassisNow(doc) === want) return "";
+    var re = want === "formula" ? /^formula/i : /^v1 capsule/i, tile = buttons(doc).filter(function (b) { return re.test(txt(b)); })[0];
+    if (!tile) return "the " + want + " chassis tile was not found";
+    tile.click(); await sleep(pause);
+    return chassisNow(doc) === want ? "" : "the lobby did not switch to the " + want + " chassis";
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function txt(el) { return (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim(); }
@@ -95,6 +138,6 @@ var RUN = (function () {
     return errs.join("; ");
   }
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { parseKey: parseKey, dialogSubmit: dialogSubmit, state: state, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+  return { parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==

@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      3.1
-// @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens; it never sends anything to the game.
+// @version      3.2
+// @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
@@ -25,6 +25,8 @@
   var RUNNER_MAX_RACES = 6; // the runner stops by itself after this many races each time it is started
   var RUNNER_SEATS = 1;   // player seats in the test room (1 = just this account; raise it when other accounts join the room by code to test in tandem)
   var RUNNER_BOTS = "";   // AI cars in the room; blank keeps the game's default
+  var RUNNER_CHASSIS = "formula"; // test runner: the chassis used when the plan row's Car type part is blank: formula or v1 capsule (the lobby is switched to it and checked)
+  var RUNNER_CHANGES = "";        // test runner: changes made while the race runs, for every test. lap:what=value, separated by ; e.g. 3:pace=push;4:defend=on (strategy safe|balanced|attack, pace conserve|neutral|push, defend on|off)
   var DIRECT_RUNS = false; // true only for the PLLRanked test rig: the finished race is turned into run rows here and written straight into the workbook by the script (no app sync)
   // =================================================
 // ==RUNNER CORE START==
@@ -42,7 +44,50 @@ var RUN = (function () {
     if (car.concat(drv, crew).some(function (v) { return v === null || v < 1 || v > 10; })) return null;
     var sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
     return { stats: { car: car, driver: drv, crew: crew }, comp: COMP[String(p[10]).trim().toLowerCase()] || "", fuel: n_(p[11]),
-             budgets: { car: sum(car) - 4, driver: sum(drv) - 6, crew: sum(crew) - 4 } };
+             budgets: { car: sum(car) - 4, driver: sum(drv) - 6, crew: sum(crew) - 4 },
+             chassis: chassisOf(p[16]), tactics: { aggression: normAggr(p[17]), pace: normPace(p[18]), defend: normDefend(p[19]) } };
+  }
+  // ---- what the game takes during a race: {type:"input", aggression:"safe|balanced|attack"}, {type:"input", pace:"conserve|neutral|push"}, {type:"input", defend:true|false} (seen on the live race screen)
+  function chassisOf(x) { var t = String(x || "").trim().toLowerCase(); return /formula/.test(t) ? "formula" : /capsule|v1/.test(t) ? "v1 capsule" : ""; }
+  function normAggr(x) { var t = String(x || "").trim().toLowerCase(); return t === "safe" || t === "balanced" || t === "attack" ? t : ""; }
+  function normPace(x) { var t = String(x || "").trim().toLowerCase(); return t === "conserve" || t === "push" ? t : t === "balanced" || t === "neutral" ? "neutral" : ""; }
+  function normDefend(x) { var t = String(x || "").trim().toLowerCase(); return ["on", "true", "yes", "defend"].indexOf(t) >= 0 ? true : ["off", "false", "no"].indexOf(t) >= 0 ? false : null; }
+  // "3:pace=push;4:defend=on;2:strategy=safe" -> [{lap, msg}] sorted by lap (a change made from that lap on, while the race runs)
+  function parseChanges(text) {
+    var out = [];
+    String(text || "").split(";").forEach(function (tok) {
+      var m = /^\s*(\d+)\s*:\s*(strategy|pace|defend)\s*=\s*([a-z]+)\s*$/i.exec(tok);
+      if (!m) return;
+      var k = m[2].toLowerCase(), v = m[3], msg = { type: "input" };
+      if (k === "strategy") { v = normAggr(v); if (!v) return; msg.aggression = v; }
+      else if (k === "pace") { v = normPace(v); if (!v) return; msg.pace = v; }
+      else { v = normDefend(v); if (v === null) return; msg.defend = v; }
+      out.push({ lap: parseInt(m[1], 10), msg: msg });
+    });
+    return out.sort(function (a, b) { return a.lap - b.lap; });
+  }
+  // The messages to send now. state = {started: false, done: []}: the plan's own tactics go out once when the race starts, each scheduled change once when its lap comes.
+  function tacticMessages(tactics, changes, lap, state) {
+    var out = [];
+    if (!state.started) {
+      state.started = true;
+      if (tactics && tactics.aggression) out.push({ type: "input", aggression: tactics.aggression });
+      if (tactics && tactics.pace) out.push({ type: "input", pace: tactics.pace });
+      if (tactics && tactics.defend !== null && tactics.defend !== undefined) out.push({ type: "input", defend: tactics.defend });
+    }
+    (changes || []).forEach(function (c, i) { if (lap >= c.lap && state.done.indexOf(i) < 0) { state.done.push(i); out.push(c.msg); } });
+    return out;
+  }
+  // The chassis tile the lobby shows as chosen ("YOUR CAR" then the name), and the tile to click for a wanted chassis.
+  function chassisNow(doc) { var t = ((doc || document).body.innerText || ""), m = /YOUR CAR\s*\n\s*([^\n]+)/i.exec(t); return m ? chassisOf(m[1]) : ""; }
+  async function chooseChassis(want, doc, pause) {   // "" when the lobby shows the wanted chassis afterwards, else why not
+    doc = doc || document; pause = pause === undefined ? 300 : pause;
+    if (!want) return "";
+    if (chassisNow(doc) === want) return "";
+    var re = want === "formula" ? /^formula/i : /^v1 capsule/i, tile = buttons(doc).filter(function (b) { return re.test(txt(b)); })[0];
+    if (!tile) return "the " + want + " chassis tile was not found";
+    tile.click(); await sleep(pause);
+    return chassisNow(doc) === want ? "" : "the lobby did not switch to the " + want + " chassis";
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
   function txt(el) { return (el.getAttribute("aria-label") || el.textContent || "").replace(/\s+/g, " ").trim(); }
@@ -124,7 +169,7 @@ var RUN = (function () {
     return errs.join("; ");
   }
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { parseKey: parseKey, dialogSubmit: dialogSubmit, state: state, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+  return { parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==
 
@@ -269,7 +314,32 @@ var RK = (function () {
         } else if (!out.car && (/cartype$/.test(n) || ["cartypeid", "cartypename", "carclass", "carmodel", "carname", "chassistype"].indexOf(n) >= 0)) out.car = String(v).trim().slice(0, 40);
       });
     });
+    if (!out.car) {   // the chassis the game reports for the racer (formula, v1 capsule ...)
+      for (var q = 0; q < flats.length && !out.car; q++) { var mdl = flats[q].model; if (typeof mdl === "string" && mdl.trim()) out.car = mdl.trim().toLowerCase().slice(0, 40); }
+    }
+    if (h.myIdx === idx) {   // what this recorder sent to the game during the race (the stream does not carry strategy, pace or defend)
+      var sent = inputTactics(rec);
+      ["strategy", "mode", "defend"].forEach(function (k) { if (!out[k] && sent[k]) out[k] = sent[k]; });
+    }
     return out;
+  }
+  var PACE_WORDS = { conserve: "Conserve", neutral: "Balanced", balanced: "Balanced", push: "Push" };
+  function inputTactics(rec) {   // the first strategy, pace and defend value the recorder sent (rec.inputs = [{at, msg}])
+    var out = {};
+    (rec.inputs || []).forEach(function (i) {
+      var m = isObj(i) ? i.msg : null;
+      if (!isObj(m)) return;
+      if ("aggression" in m && !("strategy" in out)) out.strategy = vocab(m.aggression, ["Safe", "Balanced", "Attack"]);
+      if ("pace" in m && !("mode" in out)) out.mode = PACE_WORDS[String(m.pace).trim().toLowerCase()] || "";
+      if ("defend" in m && !("defend" in out)) out.defend = m.defend === true ? "On" : m.defend === false ? "Off" : "";
+    });
+    return out;
+  }
+  function inputLog(rec) {   // [ms since the first input, message] pairs for the run's Raw JSON (at most 40)
+    var ins = (rec.inputs || []).filter(function (i) { return isObj(i) && isObj(i.msg); });
+    if (!ins.length) return [];
+    var t0 = ins[0].at || 0;
+    return ins.slice(0, 40).map(function (i) { return [Math.floor((i.at || t0) - t0), i.msg]; });
   }
   function nitroUses(rec, idx) {
     var h = rec.hello || {}, length = Number((h.track || {}).length || 0), snaps = sortedSnaps(rec), ticks = snaps.map(function (x) { return x.tick; });
@@ -431,6 +501,8 @@ var RK = (function () {
       SETUP_COLS.concat(EXTRA_COLS).forEach(function (k, n) { setupObj[k] = full[n]; });
       var raw = { race: raceId, track: track, laps: L.laps, driver: names[i], weather: weather, weatherChanged: changed, weatherByLap: wxl, setup: setupObj, nitro: { uses: nit[0], where: nit[1] }, fuel: fuel, times: times, dropped: c.dropped, others: {}, result: res[names[i]] || {} };
       names.forEach(function (nm, j) { if (j !== i) raw.others[nm] = L.times.map(function (row) { return row[j]; }); });
+      var ilog = h.myIdx === i ? inputLog(rec) : [];
+      if (ilog.length) raw.inputs = ilog;
       var text = JSON.stringify(raw);
       if (text.length > 45000) { delete raw.others; text = JSON.stringify(raw); }
       var sum = valid.reduce(function (a, b) { return a + b; }, 0);
@@ -477,7 +549,7 @@ var RK = (function () {
   resetAppStatus();
 
   function fresh(hello) {
-    rec = { v: 1, app: "pll-recorder", recordedAt: new Date().toISOString(), url: location.href, hello: hello, snapshots: [], events: [], phases: [], finish: null, n: 0 };
+    rec = { v: 1, app: "pll-recorder", recordedAt: new Date().toISOString(), url: location.href, hello: hello, snapshots: [], events: [], phases: [], inputs: [], finish: null, n: 0 };
     page.__pllRec = rec;
     latest = {};
     done = false; retries = 0; warnCache = []; warnAt = 0;
@@ -626,6 +698,26 @@ var RK = (function () {
     var c = cfg();
     post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY, who: UPLOAD_LABEL || "runner", dry: !!dry }, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
   }
+  var tState = { race: "", started: false, done: [], lap: 1, pos: null };
+  function myLap() {   // the lap the driver is on: a snapshot's s[i] is the position on the lap, so a drop of more than half a lap since the last look is a new lap
+    try {
+      var h = rec.hello, len = Number((h.track || {}).length) || 0, last = rec.snapshots[rec.snapshots.length - 1];
+      if (!last || !len || !Array.isArray(last.s) || typeof last.s[h.myIdx] !== "number") return tState.lap;
+      var pos = last.s[h.myIdx];
+      if (tState.pos !== null && pos < tState.pos - len / 2) tState.lap++;
+      tState.pos = pos;
+    } catch (_) {}
+    return tState.lap;
+  }
+  function tacticTick() {   // while a test race runs: send the plan's strategy, pace and defend once at the start, then each change at its lap
+    var r = rget();
+    if (!r.on || r.stage !== "racing" || !rec || done || !rec.n) return;
+    var id = raceId(rec);
+    if (tState.race !== id) tState = { race: id, started: false, done: [], lap: 1, pos: null };
+    var changes = RUN.parseChanges(RUNNER_CHANGES), plan = r.plan || {}, msgs = RUN.tacticMessages(plan.tactics, changes, myLap(), tState);
+    msgs.forEach(function (m) { if (!sendInput(m)) { tState.started = false; tState.done = []; } });   // socket not ready: try again next second
+  }
+  setInterval(tacticTick, 1000);
   async function runnerTick() {
     var r = rget();
     if (!r.on || runnerBusy) return;
@@ -672,6 +764,8 @@ var RK = (function () {
         runnerStatus = "setting up " + r.item.planId + " (" + r.item.key.split("|").slice(0, 16).join("|") + ")";
         var err = await RUN.applyLobby(r.plan);
         if (err) { rstop("lobby setup did not match the plan: " + err); return; }
+        var cerr = await RUN.chooseChassis(r.plan.chassis || RUN.parseKey("1|1|1|1|1|1|1|1|1|1|hard||1|1|1|1|" + RUNNER_CHASSIS).chassis);
+        if (cerr) { rstop(cerr); return; }
         if (r.dry) { rstop("dry run done: the lobby is set up, nothing was started"); return; }
         var ready = RUN.findBtn(/^ready up$/i); if (ready) { ready.click(); await RUN.sleep(1500); }
         var go = RUN.findBtn(/^start$/i);
@@ -892,10 +986,24 @@ var RK = (function () {
     if(syncStatus) row("Local",syncStatus);
     element(panel,"div","Advisory only. You control the car.","color:#a4a7b0;margin-top:10px");
   }
+  var gameWs = null;
   function PLLWS(url, protocols) {
     var ws = protocols === undefined ? new NativeWS(url) : new NativeWS(url, protocols);
-    try { if (String(url).indexOf("/rt") >= 0) ws.addEventListener("message", onMsg); } catch (_) {}
+    try {
+      if (String(url).indexOf("/rt") >= 0) {
+        ws.addEventListener("message", onMsg);
+        gameWs = ws;
+        ws.send = function (data) {   // every input the game's own page sends (your clicks) or this script sends (the test runner) is kept with the race, so the strategy, pace and defend settings are known
+          try { var m = typeof data === "string" ? JSON.parse(data) : null; if (m && m.type === "input" && rec && !done) rec.inputs.push({ at: Date.now(), tick: rec.snapshots.length ? rec.snapshots[rec.snapshots.length - 1].tick : null, msg: m }); } catch (_) {}
+          return NativeWS.prototype.send.apply(this, arguments);
+        };
+      }
+    } catch (_) {}
     return ws;
+  }
+  function sendInput(msg) {   // test runner only: the same message the game's own race buttons send
+    if (!gameWs || gameWs.readyState !== 1) return false;
+    try { gameWs.send(JSON.stringify(msg)); return true; } catch (_) { return false; }
   }
   PLLWS.prototype = NativeWS.prototype;
   ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach(function (key) { PLLWS[key] = NativeWS[key]; });

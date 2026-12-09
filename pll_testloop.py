@@ -88,7 +88,46 @@ def tactics_of(rec, idx):
                 out["defend"] = "On" if t in ("on", "true", "1", "yes", "active", "defend") else "Off" if t in ("off", "false", "0", "no", "none") else ""
             elif not out["car"] and (n.endswith("cartype") or n in ("cartypeid", "cartypename", "carclass", "carmodel", "carname", "chassistype")):
                 out["car"] = str(v).strip()[:40]
+    if not out["car"]:   # the chassis the game reports for the racer (formula, v1 capsule ...)
+        for f in flats:
+            m = f.get("model")
+            if isinstance(m, str) and m.strip():
+                out["car"] = m.strip().lower()[:40]
+                break
+    if h.get("myIdx") == idx:   # what this recorder sent to the game during the race (the game's stream does not carry the strategy, pace or defend setting)
+        sent = input_tactics(rec)
+        for k in ("strategy", "mode", "defend"):
+            if not out[k] and sent.get(k):
+                out[k] = sent[k]
     return out
+
+
+PACE_WORDS = {"conserve": "Conserve", "neutral": "Balanced", "balanced": "Balanced", "push": "Push"}
+
+
+def input_tactics(rec):
+    """The strategy, pace mode and defend setting the recorder sent to the game (rec['inputs'], each {at, msg}). The setting at the start of the race wins: the first value sent per kind."""
+    out = {}
+    for i in rec.get("inputs") or []:
+        m = i.get("msg") if isinstance(i, dict) else None
+        if not isinstance(m, dict):
+            continue
+        if "aggression" in m and "strategy" not in out:
+            out["strategy"] = _vocab(m["aggression"], STRATEGIES)
+        if "pace" in m and "mode" not in out:
+            out["mode"] = PACE_WORDS.get(str(m["pace"]).strip().lower(), "")
+        if "defend" in m and "defend" not in out:
+            out["defend"] = "On" if m["defend"] is True else "Off" if m["defend"] is False else ""
+    return out
+
+
+def input_log(rec, limit=40):
+    """The recorder's own inputs as short [ms since the first one, message] pairs for the run's Raw JSON."""
+    ins = [i for i in rec.get("inputs") or [] if isinstance(i, dict) and isinstance(i.get("msg"), dict)]
+    if not ins:
+        return []
+    t0 = ins[0].get("at") or 0
+    return [[int((i.get("at") or t0) - t0), i["msg"]] for i in ins[:limit]]
 
 
 EXTRA_HEADER = ["Car model", "Nitro charges", "Start fuel setting", "Tyre wear end %", "Tyre wear by lap %", "Min health", "Max damage", "Max pressure", "Top speed", "Mistakes", "Contacts",
@@ -322,6 +361,9 @@ def run_rows(rec, race_id=""):
         raw = {"race": race_id, "track": track, "laps": L["laps"], "driver": names[i], "weather": weather, "weatherChanged": changed, "weatherByLap": wx_laps, "setup": dict(zip(SETUP_COLS + EXTRA_COLS, full)), "nitro": {"uses": nit_n, "where": nit_where}, "fuel": fuel,
                "times": times, "dropped": c["dropped"], "others": {names[j]: [row[j] for row in L["times"]] for j in range(len(names)) if j != i},
                "result": res.get(names[i]) or {}}
+        log = input_log(rec) if (h.get("myIdx") == i) else []
+        if log:
+            raw["inputs"] = log
         text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
         if len(text) > 45000:
             raw.pop("others")
@@ -610,3 +652,60 @@ def merge_intel(row, intel, race_id):
     return [intel["map"], intel["id"] or row[1], intel["length"] or row[2], intel["laps"] or row[3], int(_f(row[4]) or 0) + 1, race_id,
             new_best if new_best is not None else row[6], intel["by"] if new_best is not None else row[7], ", ".join(weather),
             "yes" if intel["ranked"] or str(row[9]) == "yes" else "", intel["data"] or row[10]]
+
+
+# ---------------------------------------------------------------- publishing the best build to the app's Ranked tab
+PUBLISH_MIN_RUNS = 3
+AUTO_TAG = "Auto:"
+RANKED_LAPS = (4, 6, 8, 10)
+_LETTER = {"soft": "S", "medium": "M", "hard": "H"}
+
+
+def best_build(runs, min_runs=PUBLISH_MIN_RUNS):
+    """The setup with the best score so far that has at least `min_runs` runs counted in its score -> (key, stats entry) or (None, None)."""
+    st = stats(runs, noise_floor(runs)) if runs else {}
+    ok = {k: v for k, v in st.items() if v["n"] >= min_runs}
+    k = leader(ok)
+    return (k, ok[k]) if k else (None, None)
+
+
+def tire_text(key):
+    """'H(Push)' for the plan without fuel, 'H/H(Push)' style is the game's own pattern; with a fuel load the plan is written start/finish compound with the pace mode in brackets."""
+    p = key.split("|")
+    c = _LETTER.get(p[10].strip().lower(), "") if len(p) > 10 else ""
+    if not c:
+        return ""
+    mode = p[18].strip() if len(p) > 18 else ""
+    mode = {"Neutral": "Balanced"}.get(mode, mode)
+    return f"{c}({mode})" if mode else c
+
+
+def publish_fields(key, entry, header, row, laps=6, runs_n=None):
+    """What to write on a map's Ranked row so the build the tests found best is the only one there. -> {column: text or None}; None clears the cell.
+    Stats and pits come from the key. The tyre plan goes in the column for this run length (with fuel when the setup carries a fuel load), and the
+    other run lengths' cells are cleared: they belong to other builds. Priority and human notes are kept; our own note (starts with 'Auto:') is replaced."""
+    p = key.split("|")
+    if len(p) < 16:
+        return {}
+    out = {}
+    for i, name in enumerate(SETUP_COLS[:10]):
+        out[name] = p[i].strip()
+    out["Pits"] = "/".join(p[i].strip() or "1" for i in (12, 13, 14, 15))
+    fuel = _f(p[11]) if len(p) > 11 else None
+    have = fuel is not None and fuel > 0
+    col = f"{int(laps)} Lap tires/w fuel" if have else f"{int(laps)} Lap tires"
+    if int(laps) in RANKED_LAPS:
+        for n in RANKED_LAPS:
+            for c in (f"{n} Lap tires", f"{n} Lap tires/w fuel"):
+                out[c] = None
+        txt = tire_text(key)
+        if have and txt:
+            txt = txt.replace("(", f"/{txt[0]}(", 1) if "(" in txt else f"{txt}/{txt}"   # start/finish compound, e.g. S/S(Push)
+        out[col] = txt or None
+    note = f"{AUTO_TAG} best build of {entry['n']} runs" + (f" (of {runs_n} on this map)" if runs_n else "") + f", median {entry['median']:+.3f}s" + (" vs the other car" if entry.get("delta") else "")
+    old = ""
+    if "Notes, Comments, Future Testing" in header:
+        old = str(row.get("Notes, Comments, Future Testing", "") or "").strip()
+        human = " | ".join(x.strip() for x in old.split("|") if x.strip() and not x.strip().startswith(AUTO_TAG))
+        out["Notes, Comments, Future Testing"] = (human + " | " if human else "") + note
+    return {k: v for k, v in out.items() if k in header}
