@@ -120,17 +120,19 @@ var RUN = (function () {
     await sleep(pause);
     return "";
   }
-  async function applyLobby(plan, doc, pause) {   // tyre, fuel and every stat: reset to 1, then add up to the target. Returns "" when all three budgets end at 0 left.
+  async function applyLobby(plan, doc, pause) {   // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
     doc = doc || document; pause = pause === undefined ? 40 : pause;
     if (plan.comp) { var tb = buttons(doc).filter(function (b) { return txt(b).toUpperCase() === plan.comp; })[0]; if (tb) tb.click(); await sleep(pause); }
     if (plan.fuel) { var fr = rangeBy(/fuel load/i, doc); if (fr) setNative(fr, Math.max(Number(fr.min || 0), Math.min(Number(fr.max || plan.fuel), plan.fuel))); }
-    var errs = [];
+    var errs = [], todo = [];
     for (var g in GROUPS) for (var i = 0; i < GROUPS[g].length; i++) {
-      var name = GROUPS[g][i], rem = findBtnAny("remove point from " + name, doc), add = findBtnAny("add point to " + name, doc);
-      if (!rem || !add) { errs.push("no buttons for " + name); continue; }
-      for (var k = 0; k < 9; k++) { rem.click(); await sleep(pause); }
-      for (k = 1; k < plan.stats[g][i]; k++) { add.click(); await sleep(pause); }
+      var name = GROUPS[g][i];
+      if (!findBtnAny("remove point from " + name, doc) || !findBtnAny("add point to " + name, doc)) { errs.push("no buttons for " + name); continue; }
+      todo.push({ g: g, i: i, name: name });
     }
+    // Every stat back to 1 first, then the adds: a lobby that is reused still holds the last test's points, so adding to one stat before the others are reset can run out of points
+    for (var t = 0; t < todo.length; t++) { var rem = findBtnAny("remove point from " + todo[t].name, doc); for (var k = 0; k < 9; k++) { if (rem) rem.click(); await sleep(pause); } }
+    for (t = 0; t < todo.length; t++) { var add = findBtnAny("add point to " + todo[t].name, doc); for (k = 1; k < plan.stats[todo[t].g][todo[t].i]; k++) { if (add) add.click(); await sleep(pause); } }
     await sleep(200);
     var left = pointsLeft(doc);
     if (!left) errs.push("could not read 'points left'");

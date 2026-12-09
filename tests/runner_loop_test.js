@@ -4,7 +4,7 @@ let src = fs.readFileSync("tools/pll_recorder.user.js", "utf8");
 src = src.replace('var UPLOAD_URL = "";', 'var UPLOAD_URL = "https://script.example/exec";').replace('var UPLOAD_KEY = "";', 'var UPLOAD_KEY = "k";').replace("var DIRECT_RUNS = false;", "var DIRECT_RUNS = true;").replace('var RUNNER_MAP = "";', 'var RUNNER_MAP = "Albert Park Circuit";');
 const stats = { car: ["engine", "handling", "aero", "reliability"], driver: ["pace", "focus", "control", "racecraft", "intellect", "nerve"], crew: ["tyre gun", "fuel rig", "mechanics", "calm"] };
 const page = `<body><div id=root></div><script>
-var S={},B={car:12,driver:18,crew:8},G=${JSON.stringify(stats)},mode='live',started=0,chassis='V1 CAPSULE';window.__chassis=()=>chassis;Object.keys(G).forEach(g=>G[g].forEach(n=>S[n]=1));window.__S=S;
+var S={},B={car:12,driver:18,crew:8},G=${JSON.stringify(stats)},mode='live',started=0,chassis='V1 CAPSULE';window.__chassis=()=>chassis;Object.keys(G).forEach(g=>G[g].forEach(n=>S[n]=1));window.__S=S;if(/[?&]pre=1/.test(location.search)){S.engine=8;S.handling=6}
 function left(g){return B[g]-G[g].reduce((a,n)=>a+S[n]-1,0)}
 function draw(){var h='';
  if(mode=='live')h='<button id=cr>Create room</button>';
@@ -56,7 +56,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     await ctx.close();
   }
   // coming back to the room after a saved race: same room, same laps -> no new room form, just the setup and the start
-  for (const sc of [{ name: "same room", roomLaps: 6, wantForm: undefined, wantLeft: 0 }, { name: "different laps", roomLaps: 4, wantForm: { laps: "6", seats: "1", m: "1,2" }, wantLeft: 1 }]) {
+  for (const sc of [{ name: "same room (lobby still holds the last test: engine 8, handling 6)", roomLaps: 6, wantForm: undefined, wantLeft: 0, pre: true }, { name: "different laps", roomLaps: 4, wantForm: { laps: "6", seats: "1", m: "1,2" }, wantLeft: 1 }]) {
     const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message));
     await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
     await p.addInitScript((roomLaps) => {
@@ -66,7 +66,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
       window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); window.__asked = (window.__asked || []).concat(a.action);
         setTimeout(() => o.onload({ responseText: JSON.stringify({ ok: true, item: { round: 2, planId: "CAL", key: "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", why: "x", map: "Albert Park Circuit" }, laps: 6 }) }), 10); };
     }, sc.roomLaps);
-    await p.goto("https://racing.mdesigns.dk/live?room=ABC123&results=1");
+    await p.goto("https://racing.mdesigns.dk/live?room=ABC123&results=1" + (sc.pre ? "&pre=1" : ""));
     await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
     for (let i = 0; i < 60 && (await p.evaluate(() => window.__mode())) !== "race"; i++) await p.waitForTimeout(500);
     const form = await p.evaluate(() => window.__form), left = await p.evaluate(() => window.__left), started = await p.evaluate(() => window.__started());
@@ -113,6 +113,42 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     for (let i = 0; i < 20 && /room=/.test(p.url()); i++) await p.waitForTimeout(500);
     assert.ok(!/room=/.test(p.url()), "no way back: went to the Ranked screen, at " + p.url());
     console.log("no way back ok (gave up after its time and went to the Ranked screen)");
+    await ctx.close();
+  }
+  // Two races in the same page (it is no longer reloaded between races): the second race must not be counted as finished from the first one's recording, and the runner does not press anything while it records
+  {
+    const fx = JSON.parse(fs.readFileSync("tests/fixtures/new_map_race.json", "utf8")), K = "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||";
+    const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message));
+    await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
+    await p.addInitScript(([K]) => {
+      window.__store = { pll_runner: JSON.stringify({ on: true, stage: "racing", item: { planId: "CAL1", key: K }, plan: null, count: 0, room: "ABC123", roomLaps: 6, laps: 6, prev: "", t: Date.now() }) };
+      window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
+      window.GM_registerMenuCommand = () => {}; window.unsafeWindow = window; window.__asked = [];
+      window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); window.__asked.push(a.action || (a.data ? "upload" : "check")); let r = { ok: true, shortId: "R1" };
+        if (a.action === "next") r = { ok: true, item: { round: 2, planId: "CAL2", key: K, why: "x", map: "Albert Park Circuit" }, laps: 6 };
+        else if (a.action === "runs") r = { ok: true, added: 1, duplicates: 0 }; else if (a.action === "guidance") r = { ok: false, error: "no" };
+        setTimeout(() => o.onload({ status: 200, responseText: JSON.stringify(r) }), 10); };
+      window.WebSocket = class { constructor(u) { this.url = u; this.readyState = 1; this.L = []; window.__ws = this; } addEventListener(t, f) { this.L.push(f); } send() {} };
+      window.__early = new WebSocket("wss://racing.mdesigns.dk/rt?room=ABC123");
+    }, [K]);
+    await p.goto("https://racing.mdesigns.dk/live?room=ABC123&results=1");
+    await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
+    const feed = () => p.evaluate(fxr => { const w = window.__early; w.send("{}");
+      w.L.forEach(f => f({ data: JSON.stringify({ type: "hello", room: "ABC123", myIdx: 0, laps: 6, track: { name: "T", length: 1000 }, racers: [{ name: "a" }] }) }));
+      Object.assign(window.__pllRec, { hello: fxr.hello, snapshots: fxr.snapshots, events: fxr.events });
+      w.L.forEach(f => f({ data: JSON.stringify(Object.assign({ type: "finish" }, fxr.finish)) })); }, fx);
+    const rs = () => p.evaluate(() => JSON.parse(window.__store.pll_runner));
+    await feed();
+    for (let i = 0; i < 120 && !((await rs()).stage === "racing" && (await rs()).count === 1 && (await p.evaluate(() => window.__started())) === 1); i++) await p.waitForTimeout(500);
+    let r1 = await rs();
+    assert.strictEqual(r1.count, 1, "first race counted"); assert.strictEqual(r1.stage, "racing", "second race started in the same room");
+    assert.ok((await p.evaluate(() => window.__toLobby)) >= 1, "pressed Back to lobby after the first race"); assert.ok(r1.prev, "the first race's recording is remembered");
+    await p.waitForTimeout(6500);   // two runner ticks with the first race's finished recording still held
+    r1 = await rs(); assert.strictEqual(r1.count, 1, "the held recording of the last race was not counted as this race"); assert.strictEqual(r1.stage, "racing");
+    await p.waitForTimeout(1500); await feed();
+    for (let i = 0; i < 30 && (await rs()).count < 2; i++) await p.waitForTimeout(500);
+    r1 = await rs(); assert.strictEqual(r1.count, 2, "second race counted when it finished"); assert.strictEqual(r1.back, true);
+    console.log("two races in one page ok (the last recording is not counted for the next race)");
     await ctx.close();
   }
   await b.close();
