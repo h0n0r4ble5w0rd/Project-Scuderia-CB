@@ -79,6 +79,20 @@ def coin_cost(costs, group: str, cur: int, tgt: int) -> float:
     return sum(costs["level"].get(l, {}).get(col, 0.0) for l in range(int(cur) + 1, min(int(tgt), 10) + 1))
 
 
+DEV_PARTS = ("Engine", "Handling")   # the helper only recommends dev upgrades (levels 11+) on these Main parts
+COMBO_RANK = {"H": 0, "E": 1, "A": 2, "R": 3}            # combo priority: Handling first, then Engine, then Aero (Reliability last)
+COMBO_WEIGHT = {"H": 1.6, "E": 1.3, "A": 1.1, "R": 0.9}   # how much a point of combo strength is worth, by what the combo improves
+
+
+def combo_rank(cats: str) -> int:
+    """Priority of a combo from its E/H/A/R letters: the best-ranked letter wins. 9 when it has none."""
+    return min((COMBO_RANK[x] for x in cats if x in COMBO_RANK), default=9)
+
+
+def combo_weight(cats: str) -> float:
+    return max((COMBO_WEIGHT[x] for x in cats if x in COMBO_WEIGHT), default=1.0)
+
+
 DEV_CAP = 60  # a car can hold at most 60 dev points; the sheet lists one price for each of them
 
 CATEGORY = {"E": "Engine", "H": "Handling", "A": "Aero", "R": "Reliability", "P": "Pit"}
@@ -182,19 +196,22 @@ def plan_breakdown(costs, current: dict, target: dict, dev_made=None):
     return rows
 
 
-def upgrade_path(costs, current: dict, target: dict, combos: list[dict], dev_made=None):
+def upgrade_path(costs, current: dict, target: dict, combos: list[dict], dev_made=None, assign=None):
     """Ordered list of upgrades that takes the car from current to target.
 
     Order: 1) bring parts to 5 (unlocks combos), 2) bring parts to 10, 3) dev upgrades above 10.
-    Inside a phase, parts that sit in more combos go first, then the cheaper ones. Each step says which combos it moves.
+    Inside a phase, parts of Handling combos go first, then Engine, then Aero combos, then parts that sit in more combos, then the cheaper ones; dev upgrades go to Engine and Handling first. Each step says which combos it moves.
     Returns (steps, total coins, total new dev points, dev points after the plan)."""
     used0 = dev_used(costs, current) if dev_made is None else dev_made
     seq = dev_sequence(costs, int(used0) + 300)
     lv = dict(current)
     in_combo = {p: 0 for p in target}
+    rank = {p: 9 for p in target}   # the best-priority combo each part feeds (Handling, then Engine, then Aero)
     for c in combo_status({p: 10 for p in target}, combos):
+        r = combo_rank(combo_categories(c["name"], c["parts"], assign))
         for p in c["parts"]:
             in_combo[p] = in_combo.get(p, 0) + 1
+            rank[p] = min(rank.get(p, 9), r)
     phases = [(5, "Unlock combos (level 5)"), (10, "Fill out (level 10)"), (20, "Dev upgrades (11+)")]
     steps, cum, spent = [], 0.0, 0.0
     for limit, label in phases:
@@ -207,8 +224,8 @@ def upgrade_path(costs, current: dict, target: dict, combos: list[dict], dev_mad
             if hi > lo:
                 g = part_group(p)
                 cost = coin_cost(costs, g, lo, hi) if limit < 20 else 0.0
-                cand.append((-in_combo.get(p, 0), cost, p, lo, hi))
-        for _, _, p, lo, hi in sorted(cand):
+                cand.append((rank.get(p, 9) if limit < 20 else (0 if p in DEV_PARTS else 1), -in_combo.get(p, 0), cost, p, lo, hi))
+        for _, _, _, p, lo, hi in sorted(cand):
             g = part_group(p)
             coins = coin_cost(costs, g, lo, hi)
             pts = dev_points(costs, lo, hi) if g == "Main" else 0.0
@@ -311,7 +328,9 @@ def targets_for_combo(levels: dict, parts: list[str], target: int) -> dict:
 RARITY_ORDER = ["Bronze", "Silver", "Gold", "Platinum", "Diamond"]
 SKILL_EFFECTS = ["Top Speed", "Acceleration", "Cornering Grip", "Racing line", "Braking", "Hazard Reaction", "Tow", "Draft",
                  "Slingshot", "Traffic Read", "Comeback", "Pace Lost to Damage", "Nitro Power", "Nitro Charge", "Coin Bonus",
-                 "Points", "Jackpot Cut", "Crash Risk", "Mistake rate", "Form Swing"]
+                 "Points", "Jackpot Cut", "Crash Risk", "Mistake rate", "Form Swing",
+                 "Wheel-to-wheel Attack", "Defence", "Nerve Under Pressure", "Spin-to-Crash Risk", "Direction Change", "Off-line Grip",
+                 "Chance of Being Spun", "Lunge Commitment", "Reaches Top Speed Sooner"]
 ECON_EFFECTS = {"Coin Bonus", "Points", "Jackpot Cut"}
 HELPFUL_MULT = {"Tow"}              # the one multiplier that helps (Guide tab)
 COUNT_WEIGHT = 3.0                  # Nitro Charge / Traffic Read are counts: each counts as 3 percentage points
@@ -417,7 +436,9 @@ def _top_effects(d: dict, n=2):
 DEFAULT_EFFECT_CAT = {"Top Speed": "E", "Acceleration": "E", "Nitro Power": "E", "Nitro Charge": "E", "Comeback": "E",
                       "Cornering Grip": "H", "Racing line": "H", "Braking": "H", "Traffic Read": "H", "Mistake rate": "H",
                       "Tow": "A", "Draft": "A", "Slingshot": "A", "Hazard Reaction": "R", "Pace Lost to Damage": "R", "Crash Risk": "R",
-                      "Coin Bonus": "$", "Points": "$", "Jackpot Cut": "$", "Form Swing": "-"}
+                      "Coin Bonus": "$", "Points": "$", "Jackpot Cut": "$", "Form Swing": "-",
+                      "Wheel-to-wheel Attack": "H", "Defence": "H", "Nerve Under Pressure": "H", "Spin-to-Crash Risk": "R", "Direction Change": "H",
+                      "Off-line Grip": "H", "Chance of Being Spun": "R", "Lunge Commitment": "H", "Reaches Top Speed Sooner": "E"}
 
 
 def parse_effect_map(rows) -> dict:
@@ -715,7 +736,10 @@ def auto_driver_build(stats: dict, points: int, trends: dict):
     return {"stats": st_, "added": {k: v for k, v in added.items() if v}, "why": why, "weights": w}
 
 
-def auto_car_plan(costs, current: dict, combos: list[dict], budget: float, trends: dict | None = None):
+PART_W = {"H": 1.2, "E": 1.1, "A": 1.0, "R": 0.9}   # a part's own stat gain, by the area it feeds
+
+
+def auto_car_plan(costs, current: dict, combos: list[dict], budget: float, trends: dict | None = None, assign=None):
     """Greedy build for a coin budget. Value per coin from: base gain of each part (more when it is below what the better
     drivers run or what Ranked maps ask for), combo strength gained, and dev upgrades last. Combos are bought as bundles because a
     combo only gains strength when its lowest part rises. Returns targets plus a short reason list."""
@@ -725,7 +749,8 @@ def auto_car_plan(costs, current: dict, combos: list[dict], budget: float, trend
     seq = dev_sequence(costs, 400)
     used = dev_used(costs, lv)
     spent = 0.0
-    top_of = lambda p: 20 if part_group(p) == "Main" else 10
+    top_of = lambda p: 20 if p in DEV_PARTS else 10   # dev upgrades are only recommended on Engine and Handling
+    cw = {c["name"]: combo_weight(combo_categories(c["name"], c["parts"], assign)) for c in combo_status({p: 10 for p in lv}, combos)}
 
     def advance(l, u, p):  # cost and dev points of one more level on p
         g, cur = part_group(p), l[p]
@@ -749,8 +774,8 @@ def auto_car_plan(costs, current: dict, combos: list[dict], budget: float, trend
                 if used + pts <= DEV_CAP:
                     after = dict(lv)
                     after[p] += 1
-                    gain = sum(strength(after)[k] - s0[k] for k in s0) / 10
-                    options.append(((base_value(p, lv[p]) + 3 * gain) / max(c, 100), c, {p: 1}, p))
+                    gain = sum((strength(after)[k] - s0[k]) * cw.get(k, 1.0) for k in s0) / 10
+                    options.append(((base_value(p, lv[p]) * PART_W.get(PART_CAT.get(p, ""), 1.0) + 3 * gain) / max(c, 100), c, {p: 1}, p))
         for c_ in combo_status(lv, combos):
             if c_["lowest"] >= 10:
                 continue
@@ -765,7 +790,7 @@ def auto_car_plan(costs, current: dict, combos: list[dict], budget: float, trend
                     base += base_value(p, sim[p])
                     cost, u, sim[p] = cost + c, u + pts, sim[p] + 1
             if ok and u <= DEV_CAP and cost > 0:
-                gain = sum(strength(sim)[k] - s0[k] for k in s0) / 10
+                gain = sum((strength(sim)[k] - s0[k]) * cw.get(k, 1.0) for k in s0) / 10
                 options.append(((base + 3 * gain) / max(cost, 100), cost, {p: sim[p] - lv[p] for p in c_["parts"] if sim[p] > lv[p]}, f"combo {c_['name']}"))
         options = [o for o in options if spent + o[1] <= budget]
         if not options:
@@ -785,7 +810,7 @@ def auto_car_plan(costs, current: dict, combos: list[dict], budget: float, trend
 
 
 # ---------------------------------------------------------------- card screenshot scanning
-SPONSOR_FIELDS = ["Placement Gains", "Flat Coins", "Point Bonus", "Race form"]
+SPONSOR_FIELDS = ["Placement Gains", "Flat Coins", "Point Bonus", "Race form", "Place Bonus Cap", "Prize Flat Coins", "DNF Payout", "Pre-race DNF Risk", "Mid-race Failure Risk"]
 
 
 def validate_scan(raw) -> list[dict]:

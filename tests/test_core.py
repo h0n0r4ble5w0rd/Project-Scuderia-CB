@@ -577,3 +577,34 @@ def test_changes_pack_unpack():
     assert max(len(r[1]) for r in rows) <= C.CELL and len(rows) == 5
     assert C.unpack(rows) == big
     assert C.unpack([["Skills", '{"a":1}', "t"]]) == {"Skills": '{"a":1}'}   # the older one-row layout still reads
+
+
+def test_helper_dev_and_combo_priority():
+    import pll_logic as L, pll_advice as AD
+    parts = ["Engine", "Handling", "Aerodynamics", "Reliability", "Compressor", "Anti-Roll", "Diffuser"]
+    costs = {"level": {l: {"Main/Pit": 1000.0 * l, "Sub": 500.0 * l, **{f"Dev {k}": 5000.0 + 400 * (10 * (k - 1) + l) for k in range(1, 7)}} for l in range(1, 21)},
+             "dev_points": {l: float(l - 10) for l in range(11, 21)}, "combos": [], "totals": {}}
+    combos = [{"name": "Rotation", "boosts": "", "requires": "Anti-Roll + Handling"}, {"name": "Big Turbo", "boosts": "", "requires": "Compressor + Engine"},
+              {"name": "Sealed", "boosts": "", "requires": "Diffuser + Aerodynamics"}]
+    assign = {"Rotation": "H", "Big Turbo": "E", "Sealed": "A"}
+    cur = {p: 1 for p in parts}
+    steps, *_ = L.upgrade_path(costs, cur, {p: 5 for p in parts}, combos, assign=assign)
+    first = [s["Part"] for s in steps[:2]]
+    assert set(first) == {"Handling", "Anti-Roll"}, first   # Handling combo first
+    assert {s["Part"] for s in steps[2:4]} == {"Engine", "Compressor"}   # then Engine
+    assert {s["Part"] for s in steps[4:6]} == {"Aerodynamics", "Diffuser"}   # then Aero
+    full = {p: 10 for p in parts}
+    res = L.auto_car_plan(costs, full, combos, 10 ** 9, {}, assign)
+    over = {p: v for p, v in res["targets"].items() if v > 10}
+    assert over and set(over) <= {"Engine", "Handling"}, over   # dev upgrades only on Engine and Handling
+    rows = AD.combo_takes(costs, cur, combos, assign)
+    assert [r["Area"] for r in rows] == ["H", "E", "A"]
+    assert all(r["_p"] in ("Engine", "Handling") or r["_to"] <= 10 for r in AD.value_steps(costs, full, combos, {}, top=50, assign=assign))
+
+
+def test_changes_ignore_fills():
+    import pll_changes as C
+    old = {"A|Gold": {"Braking": "", "Top Speed": "3%"}}
+    new = {"A|Gold": {"Braking": "5%", "Top Speed": "3%"}}
+    assert C.diff(old, new) == []   # a blank cell filled in is not a game change
+    assert C.diff(old, {"A|Gold": {"Braking": "", "Top Speed": "4%"}})[0][1] == "Changed"

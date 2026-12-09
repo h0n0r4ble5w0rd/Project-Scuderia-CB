@@ -1,9 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.61"
+BETA_VERSION = "1.0-alpha.62"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.62", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Helper: Handling and Engine first, dev upgrades only there; card values read from the game",
+         changed=["The helper only recommends dev upgrades (levels 11+) on Engine and Handling. Aero and Reliability stop at 10 in the auto build, the value steps and the advice.",
+                  "Combos are prioritised Handling first, then Engine, then Aero (Reliability last): the combo advice is ordered that way, the upgrade path buys Handling-combo parts first, and the auto build and value steps weigh Handling combos most. Your own targets on the Car tab are not limited."],
+         fixed=["The card sheets were mostly blank, so the card values are now read straight from the Cards page of the game (every card in the collection) and written to the Skills and Sponsors tabs, including each card's max uses. Cards not in the collection stay as they were.",
+                "'Check card and stat changes' no longer reports a blank cell that gets filled in as a game change."],
+         added=["New Skills columns: Wheel-to-wheel Attack, Defence, Nerve Under Pressure, Spin-to-Crash Risk, Direction Change, Off-line Grip, Chance of Being Spun, Lunge Commitment, Reaches Top Speed Sooner. New Sponsors columns: Place Bonus Cap, Prize Flat Coins, DNF Payout, Pre-race DNF Risk, Mid-race Failure Risk. The app reads and the scanner knows them."]),
     dict(v="1.0-alpha.61", tag="ALPHA", date="Dec 8", series="1.0 Alpha", title="Card and stat check no longer overflows a cell",
          fixed=["'Check card and stat changes' failed with 'more than the maximum of 50000 characters in a single cell': the whole Skills or Sponsors snapshot was saved in one cell. It is now saved in pieces of at most 40,000 characters (a new Part column on the Catalog snapshot tab); the older one-row layout is still read, so the saved baseline is kept."],
          improved=["Test added for splitting and rejoining a snapshot."]),

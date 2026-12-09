@@ -26,7 +26,8 @@ def diff(old, new):
         elif k not in new:
             out.append((k, "Removed", ""))
         else:
-            ch = [f"{c}: {old[k].get(c, '')} to {new[k].get(c, '')}" for c in sorted(set(old[k]) | set(new[k])) if old[k].get(c, "") != new[k].get(c, "")]
+            # a blank cell that gets a value is somebody filling the sheet in, not the game changing a card
+            ch = [f"{c}: {old[k].get(c, '')} to {new[k].get(c, '')}" for c in sorted(set(old[k]) | set(new[k])) if old[k].get(c, "") != new[k].get(c, "") and old[k].get(c, "") != ""]
             if ch:
                 out.append((k, "Changed", "; ".join(ch)))
     return out

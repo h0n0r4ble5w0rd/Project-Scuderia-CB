@@ -1,6 +1,6 @@
 """Upgrade advice for the car and the driver, from several angles. Pure functions, no streamlit.
 Every take answers the same question, "what should I buy next?", but ranks by a different idea:
-  combos        cheapest path to switch on or finish a combo
+  combos        cheapest path to switch on or finish a combo (Handling combos first, then Engine, then Aero)
   section       which of Engine, Handling, Aero, Reliability, Pit is worth feeding
   value now     the single step that gives the most for its coins today (base gain, what better drivers run, what Ranked maps ask, combos moved)
 Nothing here writes anything."""
@@ -12,7 +12,7 @@ RANKED_COL = {"E": "Engine", "H": "Handling", "A": "Aero", "R": "Reliability"}
 
 
 def _top(p):
-    return 20 if L.part_group(p) == "Main" else 10
+    return 20 if p in L.DEV_PARTS else 10   # dev upgrades (11+) are only recommended on Engine and Handling
 
 
 def _next_target(cur):
@@ -32,11 +32,16 @@ def _data_note(p, cur, trends):
     return f"data asks {want:.1f} (" + ", ".join(f"{lab} {v:.1f}" for lab, v in reads) + f"), you are at {cur}"
 
 
+def _weights(levels, combos, assign):
+    """combo name -> how much a point of its strength counts: Handling combos most, then Engine, then Aero, Reliability least."""
+    return {c["name"]: L.combo_weight(L.combo_categories(c["name"], c["parts"], assign)) for c in L.combo_status({p: 10 for p in levels}, combos)}
+
+
 def _strength(levels, combos):
     return {c["name"]: c["strength"] for c in L.combo_status(levels, combos)}
 
 
-def _step(costs, levels, combos, trends, p, tgt):
+def _step(costs, levels, combos, trends, p, tgt, assign=None):
     """One part to tgt: coins, dev points, combo changes and a value score. None when it cannot be bought."""
     cur = levels[p]
     by, total, pts = L.plan_cost(costs, levels, {p: tgt})
@@ -46,8 +51,9 @@ def _step(costs, levels, combos, trends, p, tgt):
     after[p] = tgt
     b, a = _strength(levels, combos), _strength(after, combos)
     moved = [(n, b[n], a[n]) for n in a if a[n] != b.get(n, 0)]
-    gain = sum(x[2] - x[1] for x in moved) / 10
-    score = (_base_value(p, cur, trends) + 3 * gain) / max(total, 100) * 1000
+    w = _weights(levels, combos, assign)
+    gain = sum((x[2] - x[1]) * w.get(x[0], 1.0) for x in moved) / 10
+    score = (_base_value(p, cur, trends) * L.PART_W.get(L.PART_CAT.get(p, ""), 1.0) + 3 * gain) / max(total, 100) * 1000
     why = []
     note = _data_note(p, cur, trends)
     if note:
@@ -60,7 +66,7 @@ def _step(costs, levels, combos, trends, p, tgt):
             "Why": "; ".join(why), "Value": round(score, 2), "_p": p, "_to": tgt, "_gain": gain, "_moves": {p: tgt}}
 
 
-def value_steps(costs, levels, combos, trends=None, top=8):
+def value_steps(costs, levels, combos, trends=None, top=8, assign=None):
     """Best single steps right now, by value for the coins. Each part is tried at its next milestone (5, then 10, then each dev level) and one level up."""
     trends, rows, seen = trends or {}, [], set()
     for p, cur in levels.items():
@@ -70,7 +76,7 @@ def value_steps(costs, levels, combos, trends=None, top=8):
             if tgt > _top(p) or (p, tgt) in seen:
                 continue
             seen.add((p, tgt))
-            r = _step(costs, levels, combos, trends, p, tgt)
+            r = _step(costs, levels, combos, trends, p, tgt, assign)
             if r:
                 rows.append(r)
     for c in L.combo_status(levels, combos):  # a combo only gains strength when its lowest part rises, so price the whole bundle
@@ -86,7 +92,8 @@ def value_steps(costs, levels, combos, trends=None, top=8):
         after = {**levels, **moves}
         b, a = _strength(levels, combos), _strength(after, combos)
         moved = [(n, b[n], a[n]) for n in a if a[n] != b.get(n, 0)]
-        gain = sum(x[2] - x[1] for x in moved) / 10
+        w = _weights(levels, combos, assign)
+        gain = sum((x[2] - x[1]) * w.get(x[0], 1.0) for x in moved) / 10
         base = sum(_base_value(p, levels[p], trends) for p in moves)
         why = [f"{n} unlocks at {y}%" if x == 0 else f"{n} {x}%→{y}%" for n, x, y in moved]
         rows.append({"Step": f"{c['name']}: " + ", ".join(f"{p} {levels[p]}→{t}" for p, t in moves.items()), "Coins": total,
@@ -114,8 +121,8 @@ def combo_takes(costs, levels, combos, assign=None):
         rows.append({"Combo": c["name"], "Step": "Unlock (all parts to 5)" if tgt == 5 else "Complete (all parts to 10)",
                      "Raise": ", ".join(f"{p} {levels[p]}→{tgt}" for p in c["parts"] if levels[p] < tgt), "Coins": cost,
                      "Strength": f"{c['strength']}%→{tgt * 10}%", "Coins per 10%": round(cost / (gain / 10), 0) if gain else None,
-                     "Boost": c["boosts"], "Also lifts": ", ".join(also) or "-", "_parts": c["parts"], "_target": tgt, "_gain": gain})
-    rows.sort(key=lambda r: (r["Coins per 10%"] is None, r["Coins per 10%"] or 0))
+                     "Area": L.combo_categories(c["name"], c["parts"], assign), "Boost": c["boosts"], "Also lifts": ", ".join(also) or "-", "_parts": c["parts"], "_target": tgt, "_gain": gain})
+    rows.sort(key=lambda r: (L.combo_rank(r["Area"]), r["Coins per 10%"] is None, r["Coins per 10%"] or 0))   # Handling combos first, then Engine, then Aero, then the rest; cheapest first inside each
     return rows
 
 
@@ -134,7 +141,7 @@ def section_rows(costs, levels, combos, trends=None, ranked_rows=None, assign=No
         name = L.CATEGORY[c]
         leaning = sum(1 for r in ranked_rows if str(r.get("Priority", "")).strip().lower() == RANKED_COL.get(c, "").lower()) if c in RANKED_COL else 0
         fed = sum(1 for s in status if any(p in s["parts"] for p in parts))
-        nxt = [s for s in (value_steps(costs, {p: levels[p] for p in levels}, combos, trends, top=60)) if len(s["_moves"]) == 1 and L.PART_CAT.get(s["_p"]) == c]
+        nxt = [s for s in (value_steps(costs, {p: levels[p] for p in levels}, combos, trends, top=60, assign=assign)) if len(s["_moves"]) == 1 and L.PART_CAT.get(s["_p"]) == c]
         best = nxt[0] if nxt else None
         c5, c10 = L.unlock_cost(costs, levels, parts, 5), L.unlock_cost(costs, levels, parts, 10)
         need = (10 - avg) / 10
@@ -170,7 +177,7 @@ def compare_takes(costs, levels, combos, trends=None, ranked_rows=None, assign=N
         r = sec[0]
         out.append({"Take": "Section", "Pick": f"{r['Section']}: {r['Best next step']}", "Coins": r.get("_coins"),
                     "Why": f"weakest area for what the maps ask ({r['Maps leaning on it']} maps lean on it, average level {r['Average level']})"})
-    v = value_steps(costs, levels, combos, trends, top=1)
+    v = value_steps(costs, levels, combos, trends, top=1, assign=assign)
     if v:
         r = v[0]
         out.append({"Take": "Best value now", "Pick": r["Step"], "Coins": r["Coins"], "Why": r["Why"]})

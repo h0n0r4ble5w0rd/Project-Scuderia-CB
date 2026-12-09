@@ -992,7 +992,7 @@ def _load_once():
 
     ovr_g = _vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0]
     teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I9", "Pairs!F1:O58", "Synergy!A4:E100"])
-    core = ["Driver!A1:I400", "Car!A1:Z400", "Car!AA1:AJ100", "Skills!A1:AD400", "Sponsors!A1:AD200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
+    core = ["Driver!A1:I400", "Car!A1:Z400", "Car!AA1:AJ100", "Skills!A1:AN400", "Sponsors!A1:AN200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
     opt = ["Stash!A1:G3000", "Settings!A1:P400"]
     try:
         got = _vals(stats, core + opt)
@@ -1680,7 +1680,7 @@ def tab_planner(d, name):
         trends = {}
     ranked_rows = d["ranked"].to_dict("records") if "ranked" in d and not d["ranked"].empty else []
     rec = AD.combo_takes(costs_, sheet_cur, combos_, d.get("assign"))
-    val = AD.value_steps(costs_, sheet_cur, combos_, trends, top=8)
+    val = AD.value_steps(costs_, sheet_cur, combos_, trends, top=8, assign=d.get("assign"))
     sec = AD.section_rows(costs_, sheet_cur, combos_, trends, ranked_rows, d.get("assign"))
     st.markdown("**What to upgrade next: four ways to look at it**")
     if trends.get("drivers_with_data"):
@@ -1737,7 +1737,7 @@ def tab_planner(d, name):
                 budget = int(st.number_input("Coins to spend", 0, 100_000_000, 100_000, 5_000, key=f"auto_budget_{name}"))
                 if st.button("Suggest a build", key=f"auto_go_{name}"):
                     tr = trends_for(d)
-                    res = L.auto_car_plan(d["costs"], sheet_cur, d["costs"]["combos"], budget, tr)
+                    res = L.auto_car_plan(d["costs"], sheet_cur, d["costs"]["combos"], budget, tr, d.get("assign"))
                     st.session_state[auto_key] = {**res, "n": tr["drivers_with_data"]}
                 a = st.session_state.get(auto_key)
                 if a:
@@ -1788,9 +1788,9 @@ def tab_planner(d, name):
         st.markdown("**Cost of each upgrade in this plan**")
         st.dataframe(pd.DataFrame(br), hide_index=True, width="stretch", column_config={
             "Coins": st.column_config.NumberColumn("Coins", format="%d"), "of which dev": st.column_config.NumberColumn("of which dev", format="%d")})
-        steps, _, _, _ = L.upgrade_path(d["costs"], cur2, tgt, d["costs"]["combos"], dev_made=made)
+        steps, _, _, _ = L.upgrade_path(d["costs"], cur2, tgt, d["costs"]["combos"], dev_made=made, assign=d.get("assign"))
         st.markdown("**Upgrade path: do these in this order**")
-        st.caption("Unlock combos first (level 5), then fill out to 10, then dev upgrades. Parts that sit in more combos come first, cheaper ones before dearer ones.")
+        st.caption("Unlock combos first (level 5), then fill out to 10, then dev upgrades. Parts of Handling combos come first, then Engine, then Aero; after that parts that sit in more combos, cheaper ones before dearer ones. The helper only recommends dev upgrades on Engine and Handling.")
         pdf = pd.DataFrame(steps)
         pdf["Step"] = [f"{x['Step']}. {x['Part']} {x['From']}→{x['To']}" for x in steps]
         pdf = pdf[["Step", "Phase", "Coins", "Total so far", "Dev points", "Combo effect"]]
@@ -5052,15 +5052,15 @@ def run_assistant_tool(d, scope, name, args):
         if bad:
             return {"error": "; ".join(bad)}
         by, total, pts = L.plan_cost(d["costs"], cur, tgt)
-        steps, _, _, dev_after = L.upgrade_path(d["costs"], cur, tgt, d["costs"]["combos"])
+        steps, _, _, dev_after = L.upgrade_path(d["costs"], cur, tgt, d["costs"]["combos"], assign=d.get("assign"))
         return {"total_coins": total, "by_group": by, "new_dev_points": pts, "dev_points_after": dev_after, "dev_cap": L.DEV_CAP,
                 "path": [{k: s_[k] for k in ("Step", "Part", "From", "To", "Coins", "Combo effect")} for s_ in steps]}
     if name == "auto_car_build":
         if not cur:
             return {"error": "No car data on file for this driver."}
-        res = L.auto_car_plan(d["costs"], cur, d["costs"]["combos"], int(args.get("coins", 0)), trends_for(d))
+        res = L.auto_car_plan(d["costs"], cur, d["costs"]["combos"], int(args.get("coins", 0)), trends_for(d), d.get("assign"))
         by, total, pts = L.plan_cost(d["costs"], cur, res["targets"])
-        steps, _, _, after = L.upgrade_path(d["costs"], cur, res["targets"], d["costs"]["combos"])
+        steps, _, _, after = L.upgrade_path(d["costs"], cur, res["targets"], d["costs"]["combos"], assign=d.get("assign"))
         return {"targets": {p: v for p, v in res["targets"].items() if v != cur[p]}, "total_coins": total, "by_group": by, "dev_points_after": after,
                 "combo_notes": res["why"], "path": [{k: s_[k] for k in ("Step", "Part", "From", "To", "Coins", "Combo effect")} for s_ in steps]}
     if name == "auto_driver_build":
