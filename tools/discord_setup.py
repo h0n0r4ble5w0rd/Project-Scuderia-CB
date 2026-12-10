@@ -31,7 +31,7 @@ TEAMS = ["Edge", "BMW", "Carbon", "Ferrari", "Snow"]
 CATEGORIES = [
     ("START HERE", "open", [
         ("welcome", "t", "Start here: what this server is and how to get set up.", "ro"),
-        ("rules", "t", "Short rules. Please read once.", "ro"),
+        ("rules", "t", "Three easy house rules. Please read once.", "ro"),
         ("announcements", "t", "League news and app announcements. Read only.", "ro"),
         ("get-verified", "t", "Tell us your game name and team to get the Driver role.", "rw"),
         ("links-and-faq", "t", "The app, the game leaderboard, the sheets, and answers to common questions.", "ro")]),
@@ -69,21 +69,20 @@ POSTS = {
 A racing league for teams **Edge, BMW, Carbon, Ferrari and Snow**: Daily races, Vej, Ladder and Ranked.
 
 **Get started in 3 steps**
-1. Read <#rules> (it is short).
+1. Read <#rules> (just three, promise).
 2. Go to <#get-verified> and post your **game name** and **team** so an admin can give you the Driver role.
 3. Open the **PLL Assistant** app (link in <#links-and-faq>): plan car upgrades, build loadouts, see standings and ranked rounds.
 
 Questions about the app go in <#app-help>. Everything else: <#general>.""",
-    "rules": """**Rules**
-1. **Be kind.** Competitive is fine, personal attacks are not.
-2. **No cheating, exploits or account sharing.** Race clean.
-3. **Keep it on topic** in league channels; <#off-topic> is for the rest.
-4. **Never share passwords, game session links or app addresses that contain `?s=`.** Admins will never ask for your password.
-5. **No spam, ads or invite links.**
-6. **Spoilers and rank talk are fine**, but do not call people out by name for a bad result.
-7. **Admins have the final say.** Disagree? Message an admin, not the channel.
+    "rules": """**The 3 house rules** (yep, only three)
 
-Breaking the rules can lead to a warning, a mute, or removal.""",
+🤫 **1. Keep it secret.** This project is top secret! Please don't tell the rest of the gamers about it.
+
+🔐 **2. Guard your passwords.** They matter, so keep them to yourself. Never paste one in a chat, and no admin will ever ask you for yours.
+
+🤝 **3. Be cool with each other.** Different teams doesn't mean we argue. Race hard, then high-five.
+
+That's it. Have fun out there! 🏁""",
     "get-verified": """**Get the Driver role**
 Post one message in this format:
 `Game name: ...  |  Team: ...  |  Discord name in the sheets: ...`

@@ -155,7 +155,7 @@ const slowCfg = {};
   // 6. doPost: the new actions are behind the key, ping lists the features, and a failing facts write never makes a run look failed
   const bk = world(), S = load(bk); S.props.UPLOAD_KEY = "k";
   const call = (o) => JSON.parse(S.doPost({ postData: { contents: JSON.stringify(Object.assign({ key: "k" }, o)) } }).text);
-  const ping = call({ action: "ping" }); assert.ok(ping.ok && ping.features.includes("mapguide") && ping.features.includes("rebuild") && /alpha\.71$/.test(ping.version));
+  const ping = call({ action: "ping" }); assert.ok(ping.ok && ping.features.includes("mapguide") && ping.features.includes("rebuild") && /alpha\.72$/.test(ping.version));
   assert.strictEqual(JSON.parse(S.doPost({ postData: { contents: JSON.stringify({ key: "bad", action: "mapguide" }) } }).text).error, "bad key");
   assert.strictEqual(JSON.parse(S.doPost({ postData: { contents: JSON.stringify({ key: "bad", action: "rebuild" }) } }).text).error, "bad key");
   assert.ok(call({ action: "mapguide" }).ok && call({ action: "rebuild" }).ok);

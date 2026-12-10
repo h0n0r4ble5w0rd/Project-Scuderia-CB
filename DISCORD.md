@@ -55,7 +55,14 @@ with `ranked` to test it.
 6. Give people their roles. Then `python tools/discord_setup.py --apply --gate`.
 7. Reset the bot token afterwards if you pasted it anywhere by mistake.
 
+## Role sync (automatic)
+`discord-bot/role_sync.py` runs every 30 minutes (GitHub Action "Discord role sync") and keeps every driver's roles right: **Driver** plus their **team role**, and it takes away an old team role after a transfer.
+A member counts as a driver when their server nickname, display name or username equals a driver name in PLLStats (tab Driver). Players whose Discord name is different go in the
+PLLTrack tab **Discord Aliases** (Driver | Discord ID or name). It never touches anyone who is not a driver, and never touches Admin, App Tester or any other role.
+Set once: in the Developer Portal > Bot switch on **Server Members Intent**; on the server keep the bot's role above Driver and the five team roles; in GitHub secrets add
+`DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID`, `GCP_SERVICE_ACCOUNT_JSON`, `PLLSTATS_ID` and (for aliases) `PLLTRACK_ID`. Test it first: Actions > Discord role sync > Run workflow (dry run is the default and changes nothing).
+It stops by itself if the roster looks broken (fewer than 3 drivers, or most team roles about to be removed at once).
+
 ## Phase 2 (not built yet)
 - **Slash commands** (`/standings`, `/rank <name>`, `/next-race`): needs a small always-on bot process (a free host is enough). It can read the same Google sheets.
 - **Sign in with Discord** in the app, to prove who owns a profile (replaces the shared team password claim). Needs a Discord OAuth application and one more secret.
-- **Role sync:** the bot gives the Driver and team roles automatically when a profile is claimed.

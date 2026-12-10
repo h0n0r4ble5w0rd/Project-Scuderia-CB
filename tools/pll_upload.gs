@@ -8,7 +8,7 @@
  *  4. Copy the Web app URL. In the Tampermonkey script, set UPLOAD_URL to it and UPLOAD_KEY to the same password.
  * The script only ever appends rows to one tab, and only when the key matches. In the PLLRanked workbook it can also write finished test runs into the map tabs (action "runs").
  */
-var ALPHA_ = "1.0-alpha.71";
+var ALPHA_ = "1.0-alpha.72";
 var TAB = "PLL Race Uploads";
 var HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data", "Short ID"];   // Short ID (R0001, R0002, ...) is the number people use; Race ID stays as the internal key
 var CHUNK = 45000;
@@ -20,10 +20,11 @@ function doPost(e) {
     var body = JSON.parse(e.postData.contents);
     var key = PropertiesService.getScriptProperties().getProperty("UPLOAD_KEY");
     if (!key || body.key !== key) return out_({ ok: false, error: "bad key" });
-    if (body.action === "ping") return out_({ ok: true, ping: true, raceReceiptVersion: 1, version: ALPHA_, features: ["mapguide", "rebuild", "planlaps", "roomlaps"], sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
+    if (body.action === "ping") return out_({ ok: true, ping: true, raceReceiptVersion: 1, version: ALPHA_, features: ["mapguide", "rebuild", "planlaps", "roomlaps", "keybuilds"], sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
     if (body.action === "guidance") return out_(guidance_(body));   // read-only: summaries for the recorder's panel
     if (body.action === "next") { lock.waitLock(30000); return out_(nextItem_(body)); }   // PLLRanked only: the next test the runner should set up
     if (body.action === "mapguide") { if (body.write) lock.waitLock(30000); return out_(guideAction_(body)); }   // read-only summaries for the recorder's Map guide (write: true also refreshes the Map guide tab)
+    if (body.action === "keybuilds") { lock.waitLock(30000); return out_(keysAction_(body)); }   // PLLRanked only: rebuild the Key builds tab now and publish to PLLStats' Ranked tab (when STATS_ID is set)
     if (body.action === "rebuild") { lock.waitLock(30000); return out_(rebuildAction_(body)); }   // PLLRanked only: rework the stored history (fills blanks, Run facts, Map intel); the recorder repeats it until done
     if (body.action === "release") { lock.waitLock(30000); return out_(releaseAction_(body)); }   // PLLRanked only: a runner that stops gives its claimed test back at once
     if (body.action === "runs") {   // PLLRanked only: finished test runs written straight into the map tabs (see writeRuns_ below)
@@ -320,7 +321,7 @@ function writeRuns_(b) {
   if (factRows.length) { try { addFacts_(ss, factRows); } catch (e7) { warns.push("facts: " + e7); } }
   var planned = 0;
   if (added || repaired) { try { planned = planMaps_(ss, Object.keys(touched)); } catch (e5) { errors.push("plan: " + e5); } }
-  if (added || repaired) { try { if (guideDue_()) writeGuideTab_(ss, mapListFor_(readFacts_(ss).rows)); } catch (e8) { warns.push("guide: " + e8); } }
+  if (added || repaired) { try { if (guideDue_()) refreshViews_(ss, warns); } catch (e8) { warns.push("guide: " + e8); } }
   var published = [];
   if (added || repaired) { try { published = publishMaps_(ss, Object.keys(touched), errors); } catch (e6) { errors.push("publish: " + e6); } }
   return { ok: added > 0 || dupes > 0, raceReceiptVersion: 1, raceId: rid, published: published, added: added, duplicates: dupes, newMaps: tabs, planTicked: planDone, planned: planned, notes: buildNote, warnings: warns, errors: errors, error: added === 0 && dupes === 0 ? (errors[0] || "nothing written") : undefined };
@@ -375,6 +376,7 @@ function publishMaps_(ss, titles, errors) {
     if (!best) return;
     var vals = target.getRange(1, 1, Math.max(target.getLastRow(), 1), Math.max(target.getLastColumn(), 1)).getValues(), header = vals[0].map(function (h) { return String(h).trim(); }), at = -1;
     for (var i = 1; i < vals.length; i++) if (String(vals[i][0]).trim().toLowerCase() === t.trim().toLowerCase()) { at = i; break; }
+    if (at < 0) for (var i2 = 1; i2 < vals.length; i2++) if (mapKey_(vals[i2][0]) === mapKey_(t)) return;   // the same map under another name ("Albert Park" for "Albert Park Circuit") is somebody's own row: never overwritten, never duplicated
     var row = {}; if (at >= 0) header.forEach(function (h, j) { row[h] = vals[at][j]; });
     var f = publishFields_(best.key, best.entry, header, row, laps, runs.length), same = at >= 0 && Object.keys(f).every(function (k) { return String(row[k] == null ? "" : row[k]).trim() === String(f[k] == null ? "" : f[k]).trim(); });
     if (same) return;
@@ -384,7 +386,29 @@ function publishMaps_(ss, titles, errors) {
     logChange_(ss, "Best build published: " + t, "Before: " + header.filter(function (h) { return h in f && String(row[h] == null ? "" : row[h]).trim(); }).map(function (h) { return h + "=" + row[h]; }).join(", ").slice(0, 300) + ". Now: " + best.key.split("|").slice(0, 16).join("|"));
     done.push(t);
   });
+  try { publishPlaceholders_(ss, target, errors); } catch (e2) { errors.push("publish: placeholders (" + e2 + ")"); }
   return done;
+}
+function publishPlaceholders_(ss, target, errors) {   // every other known map gets its row too, "not tested yet", so the Ranked tab lists every map and fills in as the plan fills
+  var plan = planCounts_(ss), NC = "Notes, Comments, Future Testing", names = knownMaps_(ss, [], plan);   // the Plan's maps and Map intel's (every run adds its map to Map intel)
+  if (!names.length) return;
+  var vals = target.getRange(1, 1, Math.max(target.getLastRow(), 1), Math.max(target.getLastColumn(), 1)).getValues(), header = vals[0].map(function (h) { return String(h).trim(); }), nc = header.indexOf(NC);
+  if (nc < 0) return;
+  var have = {}; for (var i = 1; i < vals.length; i++) { var k = mapKey_(vals[i][0]); if (k && !(k in have)) have[k] = i; }
+  var stats = header.slice(header.indexOf("Engine") >= 0 ? header.indexOf("Engine") : 2, header.indexOf("Pits") >= 0 ? header.indexOf("Pits") + 1 : 13);
+  names.forEach(function (n) {
+    var k = mapKey_(n), pc = plan[k], note = AUTO_TAG + " not tested yet" + (pc && pc.done + pc.waiting ? " (" + pc.done + " of " + (pc.done + pc.waiting) + " planned tests done)" : "");
+    if (!(k in have)) {
+      var r = Math.max(target.getLastRow(), 1) + 1; ensureRows_(target, r);
+      target.getRange(r, 1).setValue(n); target.getRange(r, nc + 1).setValue(note); have[k] = r - 1; vals[r - 1] = [];
+      logChange_(ss, "Map added to the Ranked tab: " + n, "No build yet; the row fills in when the map has enough runs.");
+      return;
+    }
+    var row = vals[have[k]] || [], old = String(row[nc] || "").trim(), blank = stats.every(function (h) { var j = header.indexOf(h); return j < 0 || String(row[j] == null ? "" : row[j]).trim() === ""; });
+    if (!blank || old.indexOf(AUTO_TAG + " not tested yet") < 0) return;   // only a placeholder that is still a placeholder is refreshed; a built row or a human's note stays as it is
+    var human = old.split("|").map(function (x) { return x.trim(); }).filter(function (x) { return x && x.indexOf(AUTO_TAG) !== 0; }).join(" | "), want = (human ? human + " | " : "") + note;
+    if (want !== old) target.getRange(have[k] + 1, nc + 1).setValue(want);
+  });
 }
 
 // ---------------------------------------------------------------- Planner (port of pll_testloop.py plan_round): decides the next round and writes it to the Plan tab.
@@ -870,7 +894,7 @@ function mapListFor_(facts) {   // every recorded map: runs, races, race lengths
 function guideAction_(b) {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), facts = readFacts_(ss).rows, want = String(b.map || "").trim(), list = mapListFor_(facts);
   var pick = want ? list.filter(function (m) { return m.map.toLowerCase() === want.toLowerCase(); })[0] : null;
-  if (b.write) { try { writeGuideTab_(ss, list); } catch (e) { return { ok: false, error: "guide tab: " + e }; } }
+  if (b.write) { try { writeGuideTab_(ss, list); } catch (e) { return { ok: false, error: "guide tab: " + e }; } try { writeKeysTab_(ss, list); } catch (e9) { return { ok: false, error: "key builds tab: " + e9 }; } }
   return { ok: true, version: ALPHA_, maps: list.map(function (m) { return { map: m.map, runs: m.runs, races: m.races, laps: m.laps, weather: m.weather, best: m.best, tyres: RANKED_LAPS.map(function (L) { var t = m.g.tyres.filter(function (x) { return x.laps === L; })[0]; return { laps: L, runs: t ? t.runs : 0, best: t && t.best ? t.best : "", verdict: t ? t.verdict : "none" }; }) }; }), guide: pick ? pick.g : (want ? null : (list[0] ? list[0].g : null)), wrote: !!b.write };
 }
 // ---- the "Map guide" tab: an index of every recorded map, then one block per map (setup, tyres per race length, modes, weather)
@@ -979,7 +1003,7 @@ function rebuildAction_(b) {
   }
   props.setProperty("REBUILD_CURSOR", JSON.stringify(cur));
   sum.remaining = left; sum.done = left === 0; sum.version = ALPHA_;
-  if (sum.done) { try { var fl = readFacts_(ss).rows; writeGuideTab_(ss, mapListFor_(fl)); sum.guide = true; } catch (e4) { sum.errors.push("guide: " + e4); } try { logChange_(ss, "History rebuilt", sum.rows + " rows read, " + sum.filled + " blank cells filled, " + sum.facts + " facts rows added"); } catch (e5) {} }
+  if (sum.done) { try { var fl = readFacts_(ss).rows, ml = mapListFor_(fl); writeGuideTab_(ss, ml); sum.guide = true; try { writeKeysTab_(ss, ml); sum.keys = true; } catch (e5) { sum.errors.push("key builds: " + e5); } } catch (e4) { sum.errors.push("guide: " + e4); } try { logChange_(ss, "History rebuilt", sum.rows + " rows read, " + sum.filled + " blank cells filled, " + sum.facts + " facts rows added"); } catch (e5) {} }
   return sum;
 }
 function fillIntel_(intelSh, map, a) {   // a map with run rows but no (or a partly blank) Map intel row gets it; existing numbers are only improved (a lower fastest lap, more weather states), never replaced
@@ -1022,9 +1046,78 @@ function coverRows_(ss, runs, rows, mapName) {
   });
   return out;
 }
-function guideDue_() {   // the Map guide tab is rebuilt at most every ten minutes by the run writes (the rebuild and the recorder's own request refresh it at once)
+// ---- the "Key builds" tab: one row for EVERY map the workbook knows about (run facts, Plan, Map intel), so the ranked sheet fills as the plan fills.
+// A map with no runs yet still gets its row ("Planned" or "Not tested yet"); a map with enough runs shows its best build and the tyre for 4 / 6 / 8 / 10 laps.
+var KEYS_TAB = "Key builds", KEYS_W = 18, KEY_ORDER_ = { "Key build ready": 0, "Provisional": 1, "Testing": 2, "Planned": 3, "Not tested yet": 4 }, MAP_NOISE_ = ["circuit", "international", "autodromo", "de", "del", "the", "gp", "grand", "prix"];
+function mapKey_(name) {   // "Albert Park Circuit" and "Albert Park" are the same map; accents and filler words do not count
+  var s = String(name || "").toLowerCase();
+  try { s = s.normalize("NFD").replace(/[̀-ͯ]/g, ""); } catch (e) {}
+  return s.replace(/[^a-z0-9 ]+/g, " ").split(/\s+/).filter(function (w) { return w && MAP_NOISE_.indexOf(w) < 0; }).join(" ");
+}
+function planCounts_(ss) {   // map (as the Plan names it) -> { name, done, waiting }; superseded rows do not count
+  var sh = ss.getSheetByName("Plan"), by = {};
+  if (!sh || sh.getLastRow() < PLAN_FIRST) return by;
+  sh.getRange(PLAN_FIRST, 1, sh.getLastRow() - PLAN_FIRST + 1, 8).getValues().forEach(function (r) {
+    var m = String(r[6] || "").trim(); if (!m || !String(r[2] || "").trim()) return;
+    var c = by[mapKey_(m)] || (by[mapKey_(m)] = { name: m, done: 0, waiting: 0 }), s = String(r[5] || "").trim().toLowerCase();
+    if (s.indexOf("done") === 0) c.done++; else if (s.indexOf("superseded") !== 0 && s.indexOf("skip") !== 0) c.waiting++;
+  });
+  return by;
+}
+function knownMaps_(ss, recorded, plan) {   // every map name the workbook has heard of, once each: recorded maps, then the Plan's, then Map intel's
+  var seen = {}, out = [], add = function (m) { m = String(m || "").trim(); var k = mapKey_(m); if (!k || seen[k]) return; seen[k] = 1; out.push(m); };
+  recorded.forEach(add);
+  Object.keys(plan).forEach(function (k) { add(plan[k].name); });
+  var intel = ss.getSheetByName("Map intel");
+  if (intel && intel.getLastRow() >= 2) intel.getRange(2, 1, intel.getLastRow() - 1, 1).getValues().forEach(function (r) { add(r[0]); });
+  return out;
+}
+function keyBuildRows_(ss, list) {
+  var plan = planCounts_(ss), byMap = {}, sg = function (x) { return x === null || x === undefined ? "" : (x > 0 ? "+" : "") + x; };
+  list.forEach(function (m) { byMap[mapKey_(m.map)] = m; });
+  var rows = knownMaps_(ss, list.map(function (m) { return m.map; }), plan).map(function (name) {
+    var m = byMap[mapKey_(name)], g = m && m.g, pc = plan[mapKey_(name)], best = g && g.best;
+    var status = best ? (best.thin ? "Provisional" : "Key build ready") : (g && g.runs ? "Testing" : (pc && pc.done + pc.waiting ? "Planned" : "Not tested yet"));
+    var tyre = function (L) { var t = g && g.tyres.filter(function (x) { return x.laps === L; })[0]; return t && t.best ? t.best + (t.verdict === "clear" ? "" : " (" + t.verdict + ")") : (g && g.runs ? "?" : ""); };
+    var wx = g ? g.lapWeather.filter(function (w) { return w.best; }).map(function (w) { return w.state + ": " + w.best; }).concat(g.changes.filter(function (c) { return c.best; }).map(function (c) { return c.path.replace(/>/g, " then ") + ": " + c.best; })).join("; ").slice(0, 240) : "";
+    return { rank: KEY_ORDER_[status], name: name, cells: [name, status, g ? g.runs + " runs / " + g.races + " races" : "", pc ? pc.done + " done, " + pc.waiting + " waiting" : "",
+      best ? best.car.join(" / ") : "", best ? best.driver.join(" / ") : "", best ? best.crew.join(" / ") : "", best ? best.tyre || "?" : "", best ? best.fuelLaps || "auto" : "",
+      best ? [best.chassis, best.strategy, best.pace, best.defend].map(function (x) { return x || "?"; }).join(" / ") : "", tyre(4), tyre(6), tyre(8), tyre(10), wx,
+      best ? "n=" + best.n + ", median " + sg(best.median) + " s" : "", best ? best.key : "", Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm")] };
+  });
+  rows.sort(function (a, b) { return a.rank - b.rank || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1); });
+  return rows.map(function (r) { return r.cells; });
+}
+function writeKeysTab_(ss, list) {
+  var sh = ss.getSheetByName(KEYS_TAB) || ss.insertSheet(KEYS_TAB), body = keyBuildRows_(ss, list), W = KEYS_W;
+  var pad = function (a) { a = a.slice(); while (a.length < W) a.push(""); return a.slice(0, W); };
+  var rows = [pad(["Key builds: one row per map, rebuilt by the sheet script from the Run facts, Plan and Map intel tabs. A map appears as soon as it is in the Plan or has a run; the best build needs 3 or more runs (2 shows as Provisional)."]),
+    pad(["Updated (UTC)", Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), "Tyre columns: best compound (and pace mode) for that race length; ? means not enough runs of that length yet. Weather: best tyre per weather state."]), pad([]),
+    pad(["Map", "Status", "Runs", "Plan progress", "Car (Engine / Handling / Aero / Reliability)", "Driver (Pace / Focus / Control / Craft / Intel / Nerve)", "Pit crew (Tire / Fuel / Mechanic / Composure)", "Tyre", "Fuel laps", "Chassis / strategy / pace / defend",
+      "4 lap tyres", "6 lap tyres", "8 lap tyres", "10 lap tyres", "Weather", "Evidence", "Setup key", "Updated (UTC)"])].concat(body.map(pad));
+  ensureRows_(sh, rows.length + 5);
+  if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns());
+  var last = sh.getLastRow(); if (last > 0) { try { sh.getRange(1, 1, last, W).clearContent(); } catch (e0) { sh.getRange(1, 1, last, W).setValues(Array.apply(null, Array(last)).map(function () { return pad([]); })); } }
+  sh.getRange(1, 1, rows.length, W).setValues(rows);
+  try { sh.getRange(4, 1, 1, W).setFontWeight("bold"); sh.setFrozenRows(4); } catch (e) {}
+  return body.length;
+}
+function refreshViews_(ss, warns) {   // the Map guide and the Key builds tabs from one read of the facts; each one's failure is reported on its own and never blocks the other
+  var list = mapListFor_(readFacts_(ss).rows);
+  try { writeGuideTab_(ss, list); } catch (e1) { warns.push("guide: " + e1); }
+  try { writeKeysTab_(ss, list); } catch (e2) { warns.push("key builds: " + e2); }
+  return list;
+}
+function keysAction_(b) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), warns = [], errors = [], list = [];
+  try { list = refreshViews_(ss, warns); } catch (e) { return { ok: false, error: "key builds: " + e }; }
+  var titles = list.map(function (m) { return m.map; }), published = [];
+  try { published = publishMaps_(ss, titles, errors); } catch (e2) { errors.push("publish: " + e2); }
+  return { ok: !errors.length, version: ALPHA_, maps: knownMaps_(ss, titles, planCounts_(ss)).length, published: published, warnings: warns, errors: errors };
+}
+function guideDue_() {   // the Map guide and Key builds tabs are rebuilt at most every two minutes by the run writes (a test takes longer than that, so every finished test shows; the rebuild and the recorder's own request refresh them at once)
   var props = PropertiesService.getScriptProperties(), last = Number(props.getProperty("LAST_GUIDE") || 0), now = new Date().getTime();
-  if (now - last < 600000) return false;
+  if (now - last < 120000) return false;
   props.setProperty("LAST_GUIDE", String(now));
   return true;
 }

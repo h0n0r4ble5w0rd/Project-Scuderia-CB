@@ -1,0 +1,29 @@
+name: Discord role sync
+on:
+  schedule:
+    - cron: "*/30 * * * *"   # every 30 minutes: Driver + team roles follow the roster in PLLStats
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only print what would change"
+        type: boolean
+        default: true
+concurrency:
+  group: discord-role-sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install "gspread>=6.0"
+      - run: python discord-bot/role_sync.py ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '--dry-run' || '' }}
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
+          GCP_SERVICE_ACCOUNT_JSON: ${{ secrets.GCP_SERVICE_ACCOUNT_JSON }}
+          PLLSTATS_ID: ${{ secrets.PLLSTATS_ID }}
+          PLLTRACK_ID: ${{ secrets.PLLTRACK_ID }}

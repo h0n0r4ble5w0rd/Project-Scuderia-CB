@@ -1,9 +1,13 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.71"
+BETA_VERSION = "1.0-alpha.72"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.72", tag="ALPHA", date="Dec 10", series="1.0 Alpha", title="Key builds for every map",
+         added=["**Key builds:** a sheet tab with one row for every map, filled in as the plan fills and tests finish, with the best build and the tyre for each race length."],
+         fixed=["**Backend fixes:** sheet script brought up to date."],
+         improved=["The Ranked tab lists every map, and a row somebody wrote by hand is never overwritten.", "Server housekeeping."]),
     dict(v="1.0-alpha.71", tag="ALPHA", date="Dec 10", series="1.0 Alpha", title="Map guide, test campaigns and a history rebuild",
          added=["**Test runner:** campaigns beyond the engine and handling comparison: strategy, pace and defend modes, one-input tactics, chassis, tyre compounds at each ranked race length, or all of them in one run. A setup is never played twice, and a new room is made when the race length changes.",
                 "**Map guide:** every recorded map with its best build, the best tyre for each race length, the modes and what the weather did, shown beside the race and written to a Map guide tab.",

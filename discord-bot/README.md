@@ -37,3 +37,9 @@ With `CLAIM_MODE = "discord"` the claim form asks for the code from `/link` inst
 and only matches a driver whose name equals the person's Discord nickname, display name or username. After a successful claim the app gives them the `Driver` and team roles.
 
 Keep the bot's own permissions small once everything is set: Manage Roles is all the app needs from the token above.
+
+## Role sync
+`role_sync.py` gives every driver the **Driver** role and their team role, and removes an old team role after a transfer. It reads the roster from PLLStats (tab Driver) and matches members by
+nickname, display name or username (or by the PLLTrack tab Discord Aliases). It runs from GitHub Actions every 30 minutes (`.github/workflows/discord-role-sync.yml`), or by hand:
+`python discord-bot/role_sync.py --dry-run`. It needs the **Server Members Intent** (Developer Portal > Bot), the bot's role above the Driver and team roles, and the secrets
+`DISCORD_BOT_TOKEN`, `DISCORD_GUILD_ID`, `GCP_SERVICE_ACCOUNT_JSON`, `PLLSTATS_ID`, `PLLTRACK_ID`. Keep the token in secrets only.
