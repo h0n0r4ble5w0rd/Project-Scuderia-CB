@@ -86,7 +86,7 @@ var RUN = (function () {
   }
   function state(doc) {   // which screen the game is showing
     doc = doc || document;
-    if (findBtn(/^ready up$/i, doc) || findBtn(/^(un)?ready$/i, doc) || findBtn(/^start$/i, doc)) return "lobby";
+    if (findBtn(/^ready up/i,doc)||findBtn(/(un)?ready/i, doc) || findBtn(/^start$/i, doc)) return "lobby";
     if (rangeBy(/bots/i, doc)) return "dialog";
     if (findBtn(/create room/i, doc)) return "live";
     return "other";
@@ -97,7 +97,7 @@ var RUN = (function () {
     return out.length >= 3 ? out.slice(0, 3) : null;
   }
   function modeBtn(re, doc) { var l = buttons(doc).filter(function (b) { return re.test(txt(b)); }); return l.length ? l[0] : null; }
-  async function fillDialog(plan, track, laps, doc, pause, seats, bots) {   // the Create room form: PRIVATE + SETUP POINTS tiles, seats, bots, laps, track, pit racing (the point budgets are set in the lobby; older builds had sliders for them here)
+  async function fillDialog(plan, track, laps, doc, pause, seats, bots, requireExact) {   // the Create room form: PRIVATE + SETUP POINTS tiles, seats, bots, laps, track, pit racing (the point budgets are set in the lobby; older builds had sliders for them here)
     doc = doc || document; pause = pause === undefined ? 120 : pause;
     var set = function (re, v) { var r = rangeBy(re, doc); if (r) { setNative(r, Math.max(Number(r.min || 0), Math.min(Number(r.max || v), v))); } return !!r; };
     var priv = modeBtn(/^private/i, doc), sp = modeBtn(/^setup points/i, doc);
@@ -107,8 +107,12 @@ var RUN = (function () {
     set(/player seats/i, seats || 1);
     if (bots !== "" && bots !== undefined && bots !== null) set(/bots/i, Number(bots));
     set(/car setup points/i, plan.budgets.car); set(/driver setup points/i, plan.budgets.driver); set(/pit crew points/i, plan.budgets.crew);
-    if (laps) set(/laps/i, laps);
+    if (laps) {
+      var haveLaps = set(/laps/i, laps), lr = rangeBy(/laps/i, doc);
+      if (requireExact && (!haveLaps || !lr || Number(lr.value) !== Number(laps))) return "the room form could not set exactly " + laps + " laps";
+    }
     var sel = Array.prototype.slice.call(doc.querySelectorAll("select")).filter(function (s) { return Array.prototype.some.call(s.options, function (o) { return /pit lane|circuit|park/i.test(o.text); }); })[0];
+    if (requireExact && track && !sel) return "the track selector was not found";
     if (sel && track) {
       var norm = function (x) { return String(x).toLowerCase().replace(/\s*[\u00b7].*$/, "").replace(/[^a-z0-9]+/g, " ").trim(); }, want = norm(track);
       var opt = Array.prototype.filter.call(sel.options, function (o) { return norm(o.text) === want || o.value === want.replace(/ /g, "-"); })[0] || Array.prototype.filter.call(sel.options, function (o) { return norm(o.text).indexOf(want) === 0; })[0];
@@ -120,9 +124,11 @@ var RUN = (function () {
     await sleep(pause);
     return "";
   }
-  async function applyLobby(plan, doc, pause) {   // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
+  async function applyLobby(plan, doc, pause, keepGoing) {   // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
     doc = doc || document; pause = pause === undefined ? 40 : pause;
+    if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.comp) { var tb = buttons(doc).filter(function (b) { return txt(b).toUpperCase() === plan.comp; })[0]; if (tb) tb.click(); await sleep(pause); }
+    if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.fuel) { var fr = rangeBy(/fuel load/i, doc); if (fr) setNative(fr, Math.max(Number(fr.min || 0), Math.min(Number(fr.max || plan.fuel), plan.fuel))); }
     var errs = [], todo = [];
     for (var g in GROUPS) for (var i = 0; i < GROUPS[g].length; i++) {
@@ -131,8 +137,8 @@ var RUN = (function () {
       todo.push({ g: g, i: i, name: name });
     }
     // Every stat back to 1 first, then the adds: a lobby that is reused still holds the last test's points, so adding to one stat before the others are reset can run out of points
-    for (var t = 0; t < todo.length; t++) { var rem = findBtnAny("remove point from " + todo[t].name, doc); for (var k = 0; k < 9; k++) { if (rem) rem.click(); await sleep(pause); } }
-    for (t = 0; t < todo.length; t++) { var add = findBtnAny("add point to " + todo[t].name, doc); for (k = 1; k < plan.stats[todo[t].g][todo[t].i]; k++) { if (add) add.click(); await sleep(pause); } }
+    for (var t = 0; t < todo.length; t++) { var rem = findBtnAny("remove point from " + todo[t].name, doc); for (var k = 0; k < 9; k++) { if (keepGoing && !keepGoing()) return "cancelled"; if (rem) rem.click(); await sleep(pause); } }
+    for (t = 0; t < todo.length; t++) { var add = findBtnAny("add point to " + todo[t].name, doc); for (k = 1; k < plan.stats[todo[t].g][todo[t].i]; k++) { if (keepGoing && !keepGoing()) return "cancelled"; if (add) add.click(); await sleep(pause); } }
     await sleep(200);
     var left = pointsLeft(doc);
     if (!left) errs.push("could not read 'points left'");
@@ -154,6 +160,8 @@ var RUN = (function () {
   function lobbyPoint(w, h) { var a = Math.min(430, (w - 104) / 2); return { x: w / 2 - a / 2 - 12, y: h - 107.5 }; }
   function clickToLobby(doc) {   // press and release on the canvas at that point; resolves false when there is no canvas to press
     doc = doc || document;
+    var direct = findBtn(/^(back to|return to) lobby$/i, doc);
+    if (direct) { direct.click(); return Promise.resolve(true); }
     var c = doc.querySelector("canvas"); if (!c || !c.width || !c.height) return Promise.resolve(false);
     var r = c.getBoundingClientRect(); if (!r.width || !r.height) return Promise.resolve(false);
     var p = lobbyPoint(c.width, c.height), x = r.left + p.x * r.width / c.width, y = r.top + p.y * r.height / c.height;

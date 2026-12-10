@@ -340,33 +340,69 @@ def fuel_use(rec, idx, length=0.0, total=0, start=None):
     return out
 
 
+def _truthy(x):   # JavaScript truthiness for a recording's field: {} and [] count as present
+    return x is not None and x is not False and x != 0 and x != ""
+
+
+def _isnum(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x and abs(x) != float("inf")
+
+
+def _int0(x):
+    try:
+        return int(float(x or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _f0(x):
+    try:
+        return float(x or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _test_perspectives(rec, names):
+    """Whose setup a recording holds, for the test rig: the usual perspectives, plus the recorder's own seat when the race finished but its setup was not captured (the run keeps its result)."""
+    out = list(PM.perspectives(rec))
+    h = rec.get("hello") or {}
+    me = h.get("myIdx")
+    if isinstance(me, int) and not isinstance(me, bool) and _truthy(rec.get("finish")) and not any(p["idx"] == me for p in out):
+        ys = h.get("youStats")
+        out.append({"idx": me, "name": names[me] if 0 <= me < len(names) else f"Racer {me + 1}", "youStats": ys if isinstance(ys, dict) else {}, "recordedAt": rec.get("recordedAt", "")})
+    return out
+
+
 def run_rows(rec, race_id=""):
     """One run per driver whose own setup the recording holds -> list of dicts. The other car is the other recorded racer (the median of the
     others' clean medians when there are several). Returns [] when the recording has no lap times."""
     L = PTL.laps(rec)
-    if not L:
-        return []
     rs = PTL.racers(rec)
     names = [r["name"] for r in rs]
+    if not L:   # a race the game finished but whose positions were not recorded still counts: the result and the setup are kept, the lap times stay unknown (mirror of pll_ranked_core.js)
+        if not _truthy(rec.get("finish")) or not names:
+            return []
+        expected = max(0, min(50, _int0((rec.get("hello") or {}).get("laps"))))
+        L = {"length": _f0(((rec.get("hello") or {}).get("track") or {}).get("length")), "laps": expected, "times": [[None] * len(names) for _ in range(expected)]}
     per = [clean([row[i] for row in L["times"]]) for i in range(len(names))]
     res = {r["Racer"]: r for r in PTL.results(rec, names)}
     h = rec.get("hello") or {}
     track = str((h.get("track") or {}).get("name") or (h.get("track") or {}).get("id") or h.get("trackSlug") or "")
     out = []
-    for p in PM.perspectives(rec):
+    for p in _test_perspectives(rec, names):
         i = p["idx"]
         if not (0 <= i < len(names)):
             continue
         times = [row[i] for row in L["times"]]
         valid = [t for t in times if t]
-        if not valid:
+        if not valid and not _truthy(rec.get("finish")):
             continue
         others = [per[j]["median"] for j in range(len(names)) if j != i and per[j]["median"]]
         other = round(ST.median(others), 3) if others else None
         c = per[i]
         weather, changed, wx_laps = weather_of(rec, i, L["length"], L["laps"], c["dropped"])
         stops = (res.get(names[i]) or {}).get("Stops")
-        pitted = "yes" if (isinstance(stops, (int, float)) and stops > 0) or any(d > 1 for d in c["dropped"]) else "no"
+        pitted = "yes" if (_isnum(stops) and stops > 0) or any(d > 1 for d in c["dropped"]) else "no" if (_isnum(stops) or valid) else ""
         setup = setup_of(p.get("youStats"))
         tac = tactics_of(rec, i)
         nit_n, nit_where = nitro_uses(rec, i)
@@ -376,6 +412,13 @@ def run_rows(rec, race_id=""):
         raw = {"race": race_id, "track": track, "laps": L["laps"], "driver": names[i], "weather": weather, "weatherChanged": changed, "weatherByLap": wx_laps, "setup": dict(zip(SETUP_COLS + EXTRA_COLS, full)), "nitro": {"uses": nit_n, "where": nit_where}, "fuel": fuel,
                "times": times, "dropped": c["dropped"], "others": {names[j]: [row[j] for row in L["times"]] for j in range(len(names)) if j != i},
                "result": res.get(names[i]) or {}}
+        raw["recordedAt"] = rec.get("recordedAt") or ""
+        raw["recordIdentity"] = 1   # race ID + driver identifies this result for a compatible receiver
+        raw["recordQuality"] = {"lapTimes": "observed" if valid else "unavailable",
+                                "setup": "observed" if all(_isnum(v) for v in setup[:10] + setup[12:16]) else "incomplete"}
+        raw["opponents"] = [nm for j, nm in enumerate(names) if j != i]
+        if rec.get("testContext") and i == h.get("myIdx"):
+            raw["testContext"] = rec["testContext"]
         log = input_log(rec) if (h.get("myIdx") == i) else []
         if log:
             raw["inputs"] = log
@@ -383,8 +426,8 @@ def run_rows(rec, race_id=""):
         if len(text) > 45000:
             raw.pop("others")
             text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
-        out.append({"driver": names[i], "track": track, "setup": setup, "key": key_of(full), "car": tac["car"], "strategy": tac["strategy"], "mode": tac["mode"], "defend": tac["defend"], "nitro_n": nit_n, "nitro_where": nit_where, "fuel": fuel, "extra": extra, "fastest": round(min(valid), 3), "slowest": round(max(valid), 3),
-                    "average": round(sum(valid) / len(valid), 3), "total": round(sum(valid), 3), "laps": len(valid), "pitted": pitted, "raw": text,
+        out.append({"driver": names[i], "track": track, "setup": setup, "key": key_of(full), "car": tac["car"], "strategy": tac["strategy"], "mode": tac["mode"], "defend": tac["defend"], "nitro_n": nit_n, "nitro_where": nit_where, "fuel": fuel, "extra": extra, "fastest": round(min(valid), 3) if valid else None, "slowest": round(max(valid), 3) if valid else None,
+                    "average": round(sum(valid) / len(valid), 3) if valid else None, "total": round(sum(valid), 3) if valid else None, "laps": len(valid), "pitted": pitted, "raw": text,
                     "weather": weather, "changed": "yes" if changed else "no", "other": other, "clean_n": c["n"], "clean_median": c["median"], "slope": c["slope"], "race_id": race_id})
     return out
 
@@ -395,14 +438,19 @@ def run_sig(raw):
     try:
         j = json.loads(raw) if isinstance(raw, str) else dict(raw)
         times = tuple(round(float(t), 3) if t is not None else None for t in (j.get("times") or []))
-        return (str(j.get("driver", "")).strip().lower(), times) if times else None
+        if times and any(t is not None for t in times):
+            return (str(j.get("driver", "")).strip().lower(), times)
+        if j.get("recordIdentity") == 1 and j.get("race"):   # a finished race with no lap times: the race id and the driver are all that tells it apart
+            return ("race", str(j["race"]), str(j.get("driver", "")).strip().lower())
+        return None
     except Exception:
         return None
 
 
 def sheet_cells(run, number, round_no="", plan_id=""):
     """-> the 32 cells for columns A to AF of one run row. (Race ID goes in AI separately; AG and AH are formulas.)"""
-    return [number, *run["setup"], run["fastest"], run["slowest"], run["average"], run["total"], run["laps"], run["pitted"], run["raw"],
+    blank = lambda v: "" if v is None else v
+    return [number, *run["setup"], blank(run["fastest"]), blank(run["slowest"]), blank(run["average"]), blank(run["total"]), run["laps"], run["pitted"], run["raw"],
             round_no, plan_id, run["weather"], run["changed"], "" if run["other"] is None else run["other"], run["clean_n"],
             "" if run["clean_median"] is None else run["clean_median"], "" if run["slope"] is None else run["slope"]]
 

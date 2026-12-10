@@ -34,7 +34,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message)); p.on("console", m => { if (/error|fail/i.test(m.text())) console.log("CONSOLE", m.text()); });
     await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
     await p.addInitScript(() => {   // the userscript's grants
-      window.__store = {}; window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
+      window.__store = { pll_run_campaign: "sheet" }; window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
       window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window;
       window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); window.__asked = (window.__asked || []).concat(a.action);
         setTimeout(() => o.onload({ responseText: JSON.stringify({ ok: true, item: { round: 1, planId: "CAL", key: "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", why: "x", map: "Albert Park Circuit" }, laps: 6 }) }), 10); };
@@ -94,9 +94,9 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
     for (let i = 0; i < 20 && (await p.evaluate(() => JSON.parse(window.__store.pll_runner).on)); i++) await p.waitForTimeout(500);
     const rs = await p.evaluate(() => JSON.parse(window.__store.pll_runner)), left = await p.evaluate(() => window.__left), asked = await p.evaluate(() => window.__asked);
-    assert.strictEqual(rs.on, false); assert.strictEqual(left, 1); assert.strictEqual(asked, undefined);
+    assert.strictEqual(rs.on, false); assert.strictEqual(left, 0, "the room is left open when a run completes (version 4.11 behaviour)"); assert.strictEqual(asked, undefined);
     assert.ok((await p.evaluate(() => window.__toLobby)) >= 1, "last race: pressed Back to lobby first");
-    console.log("last race of a run ok (back in the room, left it, asked for nothing more)");
+    console.log("last race of a run ok (back in the room, left it open, asked for nothing more)");
     await ctx.close();
   }
   // Back to lobby does nothing (the room is gone): after its time is up the runner leaves for the Ranked screen and carries on from there
@@ -157,7 +157,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message));
     await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
     await p.addInitScript(([reply]) => {
-      window.__store = {}; window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
+      window.__store = { pll_run_campaign: "sheet" }; window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
       window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window; window.__posts = [];
       window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); window.__posts.push(a); let r = { ok: true };
         if (a.action === "next") r = Object.assign({ ok: true, item: { round: 1, planId: "R1-3", key: "10|6|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", why: "x", map: "Albert Park Circuit" }, laps: 6 }, reply);
@@ -183,7 +183,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message));
     await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
     await p.addInitScript(([reply]) => {
-      window.__store = {}; window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
+      window.__store = { pll_run_campaign: "sheet" }; window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
       window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window; window.__nexts = 0;
       window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); let r = { ok: true };
         if (a.action === "next") { window.__nexts++; r = window.__nexts === 1 ? reply : { ok: true, item: { round: 1, planId: "R1-3", key: "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", why: "x", map: "Albert Park Circuit" }, laps: 6 }; }
@@ -207,6 +207,71 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
       assert.strictEqual(await on(), false); assert.ok(/stopped: the Runner switch/.test(await text()), await text()); assert.strictEqual(await p.evaluate(() => window.__nexts), 1);
     }
     console.log("retry ok (" + sc.name + ")");
+    await ctx.close();
+  }
+  // a tyre campaign: the second setup is a 4-lap race but the room holds 6 laps, so the runner leaves the room and builds a new one with 4 laps; a campaign started from nothing builds its list from the sheet's baseline
+  {
+    const K = "9|5|1|1|10|1|1|1|1|10|%T||6|4|1|1|formula|Balanced|Balanced|Off", compare = { kind: "tyres", map: "Albert Park Circuit", points: "12/18/8", changes: "", chassis: "formula", seats: 1, bots: "", roomLaps: 6, repeats: 3, offsets: [0], lapList: [4, 6], source: "sheet", customKey: "", keys: null,
+      items: [{ tag: "tyre soft @6", key: K.replace("%T", "soft"), laps: 6 }, { tag: "tyre soft @4", key: K.replace("%T", "soft"), laps: 4 }], total: 6 };
+    const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message));
+    await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
+    await p.addInitScript(([c]) => {
+      window.__store = { pll_run_campaign: "tyres", pll_runner: JSON.stringify({ on: false, paused: true, stage: "idle", item: null, count: 3, room: "ABC123", roomLaps: 6, compare: c, t: Date.now(), runId: "x" }) };
+      window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
+      window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window; window.GM_xmlhttpRequest = o => { window.__asked = (window.__asked || []).concat(JSON.parse(o.data).action); };
+    }, [compare]);
+    await p.goto("https://racing.mdesigns.dk/live?room=ABC123");
+    await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
+    await p.waitForTimeout(800); await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui] button")].find(b => b.textContent === "Resume").click());   // a campaign is paused when the page loads: Resume carries on from the room
+    for (let i = 0; i < 80 && (await p.evaluate(() => JSON.parse(window.__store.pll_runner).stage)) !== "racing"; i++) await p.waitForTimeout(500);
+    const rs = await p.evaluate(() => JSON.parse(window.__store.pll_runner)), left = await p.evaluate(() => window.__left), form = await p.evaluate(() => window.__form);
+    assert.strictEqual(left, 1, "left the 6-lap room: " + rs.lastReason); assert.strictEqual(form.laps, "4", "and made a 4-lap room: " + JSON.stringify(form));
+    assert.strictEqual(rs.item.tag, "tyre soft @4"); assert.strictEqual(rs.item.laps, 4); assert.strictEqual(rs.on, true); assert.strictEqual(rs.stage, "racing"); assert.strictEqual(rs.roomLaps, 4, "the new room is a 4-lap room");
+    assert.strictEqual((await p.evaluate(() => window.__asked || [])).filter(x => x === "next").length, 0, "a campaign with its list built asks the sheet for no test");
+    console.log("tyre campaign ok (a different race length means a new room)");
+    await ctx.close();
+  }
+  // the same campaign when the 6-lap room already fits: it keeps the room (nothing left, no new form)
+  {
+    const K = "9|5|1|1|10|1|1|1|1|10|soft||6|4|1|1|formula|Balanced|Balanced|Off", compare = { kind: "tyres", map: "Albert Park Circuit", points: "12/18/8", changes: "", chassis: "formula", seats: 1, bots: "", roomLaps: 6, repeats: 3, offsets: [0], lapList: [6], source: "sheet", customKey: "", keys: null,
+      items: [{ tag: "tyre soft @6", key: K, laps: 6 }], total: 3 };
+    const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message));
+    await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
+    await p.addInitScript(([c]) => {
+      window.__store = { pll_run_campaign: "tyres", pll_runner: JSON.stringify({ on: false, paused: true, stage: "idle", item: null, count: 1, room: "ABC123", roomLaps: 6, compare: c, t: Date.now(), runId: "x" }) };
+      window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
+      window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window; window.GM_xmlhttpRequest = o => { window.__asked = (window.__asked || []).concat(JSON.parse(o.data).action); };
+    }, [compare]);
+    await p.goto("https://racing.mdesigns.dk/live?room=ABC123");
+    await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
+    await p.waitForTimeout(800); await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui] button")].find(b => b.textContent === "Resume").click());
+    for (let i = 0; i < 80 && (await p.evaluate(() => JSON.parse(window.__store.pll_runner).stage)) !== "racing"; i++) await p.waitForTimeout(500);
+    const rs = await p.evaluate(() => JSON.parse(window.__store.pll_runner));
+    assert.strictEqual(await p.evaluate(() => window.__left), 0, rs.lastReason); assert.strictEqual(await p.evaluate(() => window.__form), undefined); assert.strictEqual(rs.item.planId, "tyre soft @6, run 2/3"); assert.strictEqual(rs.stage, "racing"); assert.strictEqual(await p.evaluate(() => window.__started()), 1);
+    console.log("tyre campaign ok (same race length keeps the room)");
+    await ctx.close();
+  }
+  // a modes campaign started from the Ranked screen builds its list of 18 setups from the sheet's baseline (a preview, nothing claimed) and sets up the first one
+  {
+    const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message));
+    await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
+    await p.addInitScript(() => {
+      window.__store = { pll_run_campaign: "modes" }; window.__posts = [];
+      window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
+      window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window;
+      window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); window.__posts.push(a);
+        setTimeout(() => o.onload({ responseText: JSON.stringify({ ok: true, item: { round: 1, planId: "CAL", key: "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", why: "x", map: "Albert Park Circuit" }, laps: 6 }) }), 10); };
+    });
+    await p.goto("https://racing.mdesigns.dk/live");
+    await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
+    await p.evaluate(() => window.__menu["Test runner: dry run (set up the lobby, do not start)"]());
+    for (let i = 0; i < 60 && (await p.evaluate(() => JSON.parse(window.__store.pll_runner || "{}").on)) !== false; i++) await p.waitForTimeout(500);
+    const rs = await p.evaluate(() => JSON.parse(window.__store.pll_runner)), posts = await p.evaluate(() => window.__posts), S = await p.evaluate(() => window.__S);
+    assert.strictEqual(rs.compare.kind, "modes"); assert.strictEqual(rs.compare.items.length, 18); assert.strictEqual(rs.compare.total, 54, "18 setups, 3 races each");
+    assert.strictEqual(rs.compare.items[0].tag, "safe/conserve/defend off"); assert.deepStrictEqual(rs.plan.tactics, { aggression: "safe", pace: "conserve", defend: false });
+    assert.ok(/dry run done/.test(rs.lastReason || ""), rs.lastReason); assert.deepStrictEqual(posts.map(x => x.action + (x.dry ? ":dry" : "")), ["next:dry"], "one preview of the baseline, no test claimed");
+    assert.deepStrictEqual([S.engine, S.handling], [9, 5]);
+    console.log("modes campaign ok (list built from the sheet's baseline)");
     await ctx.close();
   }
   await b.close();

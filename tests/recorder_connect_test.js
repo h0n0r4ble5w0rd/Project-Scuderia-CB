@@ -48,7 +48,7 @@ const clickCtl = (p, label) => p.evaluate(l => [...document.querySelectorAll("[d
   assert.match(await ctlText(p), /map: Albert Park Circuit/);
   // 7. the runner buttons say what is missing instead of doing nothing
   p = await page(b, gm.replace('pll_app_url:"' + URL + '",pll_app_key:"k"', "") + `window.GM_xmlhttpRequest=()=>{};`);
-  await p.evaluate(src); await p.waitForTimeout(900); await clickCtl(p, "Start");
+  await p.evaluate(src); await p.waitForTimeout(900); await clickCtl(p, "Start new");
   assert.match(await ctlText(p), /needs the sheet URL and key \(Settings\) and the map to test \(Settings\)/);
   // 8. a socket the page opened BEFORE the script ran is picked up as soon as it sends
   p = await page(b, gm + `window.GM_xmlhttpRequest=()=>{};window.WebSocket=class{constructor(u){this.url=u;this.readyState=1;this.L=[];window.__ws=this}addEventListener(t,f){this.L.push(f)}send(d){window.__sent=(window.__sent||[]).concat(d)}};window.__early=new WebSocket("wss://racing.mdesigns.dk/rt?room=E");`);

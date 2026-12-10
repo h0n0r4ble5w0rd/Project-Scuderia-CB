@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      3.8
+// @version      4.12
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -28,21 +28,29 @@
   var UPLOAD_KEY = ""; // the same value as UPLOAD_KEY in Apps Script
   var UPLOAD_LABEL = ""; // optional: your driver name
   var RUNNER_MAP = ""; // test runner (needs DIRECT_RUNS): the map to test, exactly as its tab is named in PLLRanked, e.g. "Albert Park Circuit". Blank = runner menu hidden.
-  var RUNNER_START_KEY = ""; // setup key to calibrate on when the map has no runs yet, e.g. "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1||||"
+  var RUNNER_START_KEY = "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1||||"; // setup key to calibrate on when the map has no runs yet, e.g. "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1||||"
   var RUNNER_MAX_RACES = 6; // the runner stops by itself after this many races each time it is started
+  var RUNNER_ROOM_LAPS = 4; // used when a new comparison room has no sheet-provided lap count
   var RUNNER_SEATS = 1;   // player seats in the test room (1 = just this account; raise it when other accounts join the room by code to test in tandem)
   var RUNNER_BOTS = "";   // AI cars in the room; blank keeps the game's default
   var RUNNER_RETRY_MS = 45000, RUNNER_RETRIES = 20;   // another runner holds the last open test: ask again after this long, up to this many times (about 15 minutes), instead of stopping
   var RUNNER_POINTS = "12/18/8";   // the standard setup points a test room gives: car / driver / pit crew. The room is built with exactly these, and the sheet fits every plan row to them
   var RUNNER_CHASSIS = "formula"; // test runner: the chassis used when the plan row's Car type part is blank: formula or v1 capsule (the lobby is switched to it and checked)
   var RUNNER_CHANGES = "";        // test runner: changes made while the race runs, for every test. lap:what=value, separated by ; e.g. 3:pace=push;4:defend=on (strategy safe|balanced|attack, pace conserve|neutral|push, defend on|off)
+  var CAMPAIGNS = ["sheet", "engine", "modes", "tactics", "tyres", "chassis", "all"];   // sheet = the sheet's own planner; the others are fixed test campaigns (campaignItems below)
+  var CAMPAIGN = "engine", CAMPAIGN_LAPS = "4,6,8,10";   // the race lengths the tyre campaign tests each compound at
+  var COMPARE_ENABLED = true, COMPARE_REPEATS = 3, COMPARE_OFFSETS = "0,+1,-1,+2,-2", COMPARE_SOURCE = "sheet";
   var DIRECT_RUNS = false; // true only for the PLLRanked test rig: the finished race is turned into run rows here and written straight into the workbook by the script (no app sync)
   (function () {   // settings made from the Tampermonkey menu ("Configure test runner") win over the values above, so nobody has to edit the script
     var g = function (k, d) { try { var v = GM_getValue("pll_run_" + k, undefined); return v === undefined || v === null ? d : v; } catch (_) { return d; } };
     DIRECT_RUNS = g("direct", DIRECT_RUNS) === true || g("direct", DIRECT_RUNS) === "true";
     RUNNER_MAP = g("map", RUNNER_MAP); RUNNER_START_KEY = g("startkey", RUNNER_START_KEY); RUNNER_CHASSIS = g("chassis", RUNNER_CHASSIS);
     RUNNER_CHANGES = g("changes", RUNNER_CHANGES); RUNNER_SEATS = Number(g("seats", RUNNER_SEATS)) || 1; RUNNER_BOTS = g("bots", RUNNER_BOTS); RUNNER_POINTS = String(g("points", RUNNER_POINTS) || "12/18/8");
-    RUNNER_MAX_RACES = Number(g("max", RUNNER_MAX_RACES)) || 6;
+    RUNNER_MAX_RACES = Number(g("max", RUNNER_MAX_RACES)) || 6; RUNNER_ROOM_LAPS = Number(g("room_laps", RUNNER_ROOM_LAPS)) || 4;
+    COMPARE_ENABLED = g("compare", true) === true || g("compare", true) === "true";
+    COMPARE_REPEATS = Number(g("compare_repeats", 3)) || 3; COMPARE_OFFSETS = String(g("compare_offsets", COMPARE_OFFSETS)); COMPARE_SOURCE = String(g("compare_source", COMPARE_SOURCE));
+    CAMPAIGN = String(g("campaign", COMPARE_ENABLED ? "engine" : "sheet")).toLowerCase(); if (CAMPAIGNS.indexOf(CAMPAIGN) < 0) CAMPAIGN = COMPARE_ENABLED ? "engine" : "sheet";
+    COMPARE_ENABLED = CAMPAIGN !== "sheet"; CAMPAIGN_LAPS = String(g("campaign_laps", CAMPAIGN_LAPS));   // the older yes/no "compare" setting still decides when no campaign was ever chosen
   })();
   // =================================================
 // ==RUNNER CORE START==
@@ -133,7 +141,7 @@ var RUN = (function () {
   }
   function state(doc) {   // which screen the game is showing
     doc = doc || document;
-    if (findBtn(/^ready up$/i, doc) || findBtn(/^(un)?ready$/i, doc) || findBtn(/^start$/i, doc)) return "lobby";
+    if (findBtn(/^ready up/i,doc)||findBtn(/(un)?ready/i, doc) || findBtn(/^start$/i, doc)) return "lobby";
     if (rangeBy(/bots/i, doc)) return "dialog";
     if (findBtn(/create room/i, doc)) return "live";
     return "other";
@@ -144,7 +152,7 @@ var RUN = (function () {
     return out.length >= 3 ? out.slice(0, 3) : null;
   }
   function modeBtn(re, doc) { var l = buttons(doc).filter(function (b) { return re.test(txt(b)); }); return l.length ? l[0] : null; }
-  async function fillDialog(plan, track, laps, doc, pause, seats, bots) {   // the Create room form: PRIVATE + SETUP POINTS tiles, seats, bots, laps, track, pit racing (the point budgets are set in the lobby; older builds had sliders for them here)
+  async function fillDialog(plan, track, laps, doc, pause, seats, bots, requireExact) {   // the Create room form: PRIVATE + SETUP POINTS tiles, seats, bots, laps, track, pit racing (the point budgets are set in the lobby; older builds had sliders for them here)
     doc = doc || document; pause = pause === undefined ? 120 : pause;
     var set = function (re, v) { var r = rangeBy(re, doc); if (r) { setNative(r, Math.max(Number(r.min || 0), Math.min(Number(r.max || v), v))); } return !!r; };
     var priv = modeBtn(/^private/i, doc), sp = modeBtn(/^setup points/i, doc);
@@ -154,8 +162,12 @@ var RUN = (function () {
     set(/player seats/i, seats || 1);
     if (bots !== "" && bots !== undefined && bots !== null) set(/bots/i, Number(bots));
     set(/car setup points/i, plan.budgets.car); set(/driver setup points/i, plan.budgets.driver); set(/pit crew points/i, plan.budgets.crew);
-    if (laps) set(/laps/i, laps);
+    if (laps) {
+      var haveLaps = set(/laps/i, laps), lr = rangeBy(/laps/i, doc);
+      if (requireExact && (!haveLaps || !lr || Number(lr.value) !== Number(laps))) return "the room form could not set exactly " + laps + " laps";
+    }
     var sel = Array.prototype.slice.call(doc.querySelectorAll("select")).filter(function (s) { return Array.prototype.some.call(s.options, function (o) { return /pit lane|circuit|park/i.test(o.text); }); })[0];
+    if (requireExact && track && !sel) return "the track selector was not found";
     if (sel && track) {
       var norm = function (x) { return String(x).toLowerCase().replace(/\s*[\u00b7].*$/, "").replace(/[^a-z0-9]+/g, " ").trim(); }, want = norm(track);
       var opt = Array.prototype.filter.call(sel.options, function (o) { return norm(o.text) === want || o.value === want.replace(/ /g, "-"); })[0] || Array.prototype.filter.call(sel.options, function (o) { return norm(o.text).indexOf(want) === 0; })[0];
@@ -167,9 +179,11 @@ var RUN = (function () {
     await sleep(pause);
     return "";
   }
-  async function applyLobby(plan, doc, pause) {   // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
+  async function applyLobby(plan, doc, pause, keepGoing) {   // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
     doc = doc || document; pause = pause === undefined ? 40 : pause;
+    if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.comp) { var tb = buttons(doc).filter(function (b) { return txt(b).toUpperCase() === plan.comp; })[0]; if (tb) tb.click(); await sleep(pause); }
+    if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.fuel) { var fr = rangeBy(/fuel load/i, doc); if (fr) setNative(fr, Math.max(Number(fr.min || 0), Math.min(Number(fr.max || plan.fuel), plan.fuel))); }
     var errs = [], todo = [];
     for (var g in GROUPS) for (var i = 0; i < GROUPS[g].length; i++) {
@@ -178,8 +192,8 @@ var RUN = (function () {
       todo.push({ g: g, i: i, name: name });
     }
     // Every stat back to 1 first, then the adds: a lobby that is reused still holds the last test's points, so adding to one stat before the others are reset can run out of points
-    for (var t = 0; t < todo.length; t++) { var rem = findBtnAny("remove point from " + todo[t].name, doc); for (var k = 0; k < 9; k++) { if (rem) rem.click(); await sleep(pause); } }
-    for (t = 0; t < todo.length; t++) { var add = findBtnAny("add point to " + todo[t].name, doc); for (k = 1; k < plan.stats[todo[t].g][todo[t].i]; k++) { if (add) add.click(); await sleep(pause); } }
+    for (var t = 0; t < todo.length; t++) { var rem = findBtnAny("remove point from " + todo[t].name, doc); for (var k = 0; k < 9; k++) { if (keepGoing && !keepGoing()) return "cancelled"; if (rem) rem.click(); await sleep(pause); } }
+    for (t = 0; t < todo.length; t++) { var add = findBtnAny("add point to " + todo[t].name, doc); for (k = 1; k < plan.stats[todo[t].g][todo[t].i]; k++) { if (keepGoing && !keepGoing()) return "cancelled"; if (add) add.click(); await sleep(pause); } }
     await sleep(200);
     var left = pointsLeft(doc);
     if (!left) errs.push("could not read 'points left'");
@@ -201,6 +215,8 @@ var RUN = (function () {
   function lobbyPoint(w, h) { var a = Math.min(430, (w - 104) / 2); return { x: w / 2 - a / 2 - 12, y: h - 107.5 }; }
   function clickToLobby(doc) {   // press and release on the canvas at that point; resolves false when there is no canvas to press
     doc = doc || document;
+    var direct = findBtn(/^(back to|return to) lobby$/i, doc);
+    if (direct) { direct.click(); return Promise.resolve(true); }
     var c = doc.querySelector("canvas"); if (!c || !c.width || !c.height) return Promise.resolve(false);
     var r = c.getBoundingClientRect(); if (!r.width || !r.height) return Promise.resolve(false);
     var p = lobbyPoint(c.width, c.height), x = r.left + p.x * r.width / c.width, y = r.top + p.y * r.height / c.height;
@@ -262,8 +278,8 @@ var RK = (function () {
     var h = rec.hello || {}, names = racers(rec).map(function (r) { return r.name; }), out = [];
     (h.perspectives || []).forEach(function (p) { if (isObj(p) && Number.isInteger(p.idx)) out.push(p); });
     var me = h.myIdx, ys = h.youStats;
-    if (Number.isInteger(me) && isObj(ys) && !out.some(function (p) { return p.idx === me; }))
-      out.push({ idx: me, name: me >= 0 && me < names.length ? names[me] : "Racer " + (me + 1), youStats: ys, recordedAt: rec.recordedAt || "" });
+    if (Number.isInteger(me) && (isObj(ys) || rec.finish) && !out.some(function (p) { return p.idx === me; }))
+      out.push({ idx: me, name: me >= 0 && me < names.length ? names[me] : "Racer " + (me + 1), youStats: isObj(ys) ? ys : {}, recordedAt: rec.recordedAt || "" });
     return out;
   }
   function series(rec) {
@@ -526,9 +542,13 @@ var RK = (function () {
       sling.length, Math.round(secs * 100) / 100, count("battle", both), count("overtake", mine), fin ? bl(fin.finishPos) : "", fin ? bl(fin.gapToWinner) : "", fin ? (fin.dnf ? "yes" : "no") : "", rs.length || "", kind, bl(pit.wearX), bl(pit.tank)];
   }
   function runRows(rec, raceId) {
-    var L = laps(rec);
-    if (!L) return [];
-    var rs = racers(rec), names = rs.map(function (r) { return r.name; });
+    var L = laps(rec), rs = racers(rec), names = rs.map(function (r) { return r.name; });
+    if (!L) {
+      if (!rec.finish || !names.length) return [];
+      var expected = Math.max(0, Math.min(50, parseInt((rec.hello || {}).laps || 0, 10) || 0));
+      L = { length: Number((((rec.hello || {}).track) || {}).length) || 0, laps: expected,
+        times: Array.from({ length: expected }, function () { return names.map(function () { return null; }); }) };
+    }
     var per = names.map(function (_, i) { return clean(L.times.map(function (row) { return row[i]; })); });
     var res = {};
     results(rec, names).forEach(function (r) { res[r.Racer] = r; });
@@ -537,16 +557,21 @@ var RK = (function () {
       var i = p.idx;
       if (!(i >= 0 && i < names.length)) return;
       var times = L.times.map(function (row) { return row[i]; }), valid = times.filter(function (t) { return t; });
-      if (!valid.length) return;
+      if (!valid.length && !rec.finish) return;
       var others = []; names.forEach(function (_, j) { if (j !== i && per[j].median) others.push(per[j].median); });
       var other = others.length ? r3(median(others)) : null, c = per[i];
       var wx = weatherOf(rec, i, L.length, L.laps, c.dropped), weather = wx[0], changed = wx[1], wxl = wx[2];
       var stops = (res[names[i]] || {}).Stops;
-      var pitted = (isNum(stops) && stops > 0) || c.dropped.some(function (d) { return d > 1; }) ? "yes" : "no";
+      var pitted = (isNum(stops) && stops > 0) || c.dropped.some(function (d) { return d > 1; }) ? "yes" : isNum(stops) || valid.length ? "no" : "";
       var setup = setupOf(p.youStats), tac = tacticsOf(rec, i), nit = nitroUses(rec, i), fuel = fuelUse(rec, i, L.length, L.laps, (p.youStats || {}).fuelStart), extra = extrasOf(rec, i, p.youStats, L.length, L.laps);
       var full = setup.concat([tac.car, tac.strategy, tac.mode, tac.defend]), setupObj = {};
       SETUP_COLS.concat(EXTRA_COLS).forEach(function (k, n) { setupObj[k] = full[n]; });
       var raw = { race: raceId, track: track, laps: L.laps, driver: names[i], weather: weather, weatherChanged: changed, weatherByLap: wxl, setup: setupObj, nitro: { uses: nit[0], where: nit[1] }, fuel: fuel, times: times, dropped: c.dropped, others: {}, result: res[names[i]] || {} };
+      raw.recordedAt = rec.recordedAt || "";
+      raw.recordIdentity = 1; // race ID + driver identifies this result for a compatible receiver
+      raw.recordQuality = { lapTimes: valid.length ? "observed" : "unavailable", setup: setup.slice(0, 10).concat(setup.slice(12, 16)).every(function (v) { return typeof v === "number" && isFinite(v); }) ? "observed" : "incomplete" };
+      raw.opponents = names.filter(function (_, j) { return j !== i; });
+      if (rec.testContext && i === h.myIdx) raw.testContext = rec.testContext;
       names.forEach(function (nm, j) { if (j !== i) raw.others[nm] = L.times.map(function (row) { return row[j]; }); });
       var ilog = h.myIdx === i ? inputLog(rec) : [];
       if (ilog.length) raw.inputs = ilog;
@@ -554,7 +579,7 @@ var RK = (function () {
       if (text.length > 45000) { delete raw.others; text = JSON.stringify(raw); }
       var sum = valid.reduce(function (a, b) { return a + b; }, 0);
       out.push({ driver: names[i], track: track, setup: setup, key: keyOf(full), car: tac.car, strategy: tac.strategy, mode: tac.mode, defend: tac.defend, nitro_n: nit[0], nitro_where: nit[1], fuel: fuel, extra: extra,
-        fastest: r3(Math.min.apply(null, valid)), slowest: r3(Math.max.apply(null, valid)), average: r3(sum / valid.length), total: r3(sum), laps: valid.length, pitted: pitted, raw: text,
+        fastest: valid.length ? r3(Math.min.apply(null, valid)) : null, slowest: valid.length ? r3(Math.max.apply(null, valid)) : null, average: valid.length ? r3(sum / valid.length) : null, total: valid.length ? r3(sum) : null, laps: valid.length, pitted: pitted, raw: text,
         weather: weather, changed: changed ? "yes" : "no", other: other, clean_n: c.n, clean_median: c.median, slope: c.slope, race_id: raceId });
     });
     return out;
@@ -584,6 +609,7 @@ var RK = (function () {
   page.__pllAdvisoryInstalled = true;
   var rec = null, button = null, panel = null, latest = {}, lastMessage = 0, done = false, lastSentId = "";
   var warnCache = [], warnAt = 0, retries = 0;
+  var wearHistory = [], wearPrediction = null, panelInteractionAt = 0;
   var appStatus = "App upload: not configured", runStatus = "", rigKnown = null, appSending = false, guide = null, guideStatus = "";
   var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit"];
   var tyreNames = { 0: "Soft", 1: "Medium", 2: "Hard", 3: "Intermediate", 4: "Wet" };
@@ -597,9 +623,10 @@ var RK = (function () {
   resetAppStatus();
 
   function fresh(hello) {
-    rec = { v: 1, app: "pll-recorder", recordedAt: new Date().toISOString(), url: location.href, hello: hello, snapshots: [], events: [], phases: [], inputs: [], finish: null, n: 0 };
+    rec = { v: 1, app: "pll-recorder", recordingId: Math.random().toString(36).slice(2, 12), recordedAt: new Date().toISOString(), url: location.href, hello: hello, snapshots: [], events: [], phases: [], inputs: [], finish: null, n: 0 };
     page.__pllRec = rec;
     latest = {};
+    wearHistory = []; wearPrediction = null;
     done = false; retries = 0; warnCache = []; warnAt = 0;
     lastMessage = Date.now();
     resetAppStatus();
@@ -628,6 +655,7 @@ var RK = (function () {
         if (changedWx) o.wx = m.wx;                                           // every weather change is kept, never only the ones landing on a sampled tick
       }
       if (rec.n % 6 === 1 && latest.wx && o.wx === undefined) o.wx = latest.wx.value;
+      if (rec.n % 6 === 1) { sampleWear(m); trackWearAccuracy(); }
       rec.snapshots.push(o);
     } else if (m.type === "event") {
       for (var j = 0; j < (m.events || []).length; j++) rec.events.push(m.events[j]);
@@ -642,6 +670,13 @@ var RK = (function () {
   function endRace() {
     if (done || !rec) return;
     done = true;
+    var rs = rget();
+    if (rs.compare && rs.stage === "racing" && rs.item && raceId(rec) !== rs.prev) {
+      var si = Math.floor((rs.count || 0) / rs.compare.repeats), many = rs.compare.items && rs.compare.items.length || rs.compare.offsets.length, cur = rs.compare.items && rs.compare.items[si] || {};
+      rec.testContext = { version: 2, comparison: true, campaign: rs.compare.kind || "engine", tag: cur.tag || rs.item.tag || "", setupIndex: si + 1,
+        setupCount: many, repeat: (rs.count || 0) % rs.compare.repeats + 1, repeats: rs.compare.repeats, laps: rs.item.laps || cur.laps || 0,
+        engineOffset: cur.offset !== undefined ? cur.offset : rs.compare.offsets[si], baselineSource: rs.compare.source };
+    }
     showButton("Race finished. " + (appConfigured() ? "Click to send again." : "Click to save the file."), true);
     deliver(rec, false);
   }
@@ -672,7 +707,7 @@ var RK = (function () {
       return live || lay ? "live-" + (live || "?") + "/layout-" + (lay || "?") : "";
     } catch (_) { return ""; }
   }
-  function sendRuns(race, attempt, side) {
+  function sendRunsLegacy(race, attempt, side) {
     var c = cfg(), say = function (m) { if (side) runStatus = m; else appStatus = m; };   // side: the runs sent next to the upload report on their own line and never touch the upload's status
     if (!c.url || !c.key) { say("Run upload: not configured (fill in UPLOAD_URL and UPLOAD_KEY)"); return; }
     var id = raceId(race), runs;
@@ -681,12 +716,161 @@ var RK = (function () {
     var payload = { key: c.key, action: "runs", raceId: id, build: gameBuild(), intel: RK.mapIntel(race), runs: runs.map(function (r) { return { track: r.track, key: r.key, weather: r.weather, raw: r.raw, cells: RK.sheetCells(r), tail: RK.tailCells(r) }; }) };
     say("Run upload: sending");
     post(c.url, payload, function (r, resp) {
-      if (r && r.ok) { if (!side) lastSentId = id; say("Run upload: " + r.added + " run(s) written" + (r.duplicates ? ", " + r.duplicates + " already there" : "") + (r.newMaps && r.newMaps.length ? ", new map tab: " + r.newMaps.join(", ") : "") + (r.planTicked ? ", " + r.planTicked + " plan row(s) ticked" : "") + (r.errors && r.errors.length ? " (" + r.errors.length + " problem(s): " + r.errors[0] + ")" : "")); }
+      // Advance only after the sheet confirms a written or already-present run without errors.
+      var confirmedCount = r ? Number(r.added || 0) + Number(r.duplicates || 0) : 0;
+      if (r && r.ok && ((r.errors && r.errors.length) || !Number.isFinite(confirmedCount) || confirmedCount < runs.length)) {
+        say("Run upload rejected: " + (r.errors && r.errors.length ? String(r.errors[0]) : "no run was confirmed in the spreadsheet")); return;
+      }
+      if (r && r.ok) { if (!side) { lastSentId = id; rememberConfirmedRace(race, id, runs); } say("Run upload: " + r.added + " run(s) written" + (r.duplicates ? ", " + r.duplicates + " already there" : "") + (r.newMaps && r.newMaps.length ? ", new map tab: " + r.newMaps.join(", ") : "") + (r.planTicked ? ", " + r.planTicked + " plan row(s) ticked" : "") + (r.errors && r.errors.length ? " (" + r.errors.length + " problem(s): " + r.errors[0] + ")" : "")); }
       else if (r && r.error === "not a test workbook") { rigKnown = false; say(side ? "" : "Run upload rejected: this workbook has no Template tabs, so there is nowhere to write runs"); }
       else if (r && r.error) say("Run upload rejected: " + (r.error === "no id" ? "the PLLRanked script is out of date (paste the latest pll_upload.gs and deploy a new version)" : r.error) + (r.error === "bad key" ? " (check the key)" : ""));
       else retry("HTTP " + (resp && resp.status));
     }, function (why) { retry(why); }, 120000);
-    function retry(why) { say("Run upload failed (" + why + ")."); if (attempt < 3) setTimeout(function () { sendRuns(race, attempt + 1, side); }, 30000); }
+    function retry(why) { say("Run upload failed (" + why + ")."); if (attempt < 3) setTimeout(function () { sendRunsLegacy(race, attempt + 1, side); }, 30000); }
+  }
+  // Finished result rows are frozen before the first request. No credential is stored in the queue.
+  var RUN_QUEUE_KEY = "pll_run_upload_queue_v1", RUN_RECEIPTS_KEY = "pll_run_upload_receipts_v1", runQueueBusy = false;
+  function readRunQueue() {
+    try { var q = GM_getValue(RUN_QUEUE_KEY, []); return Array.isArray(q) ? JSON.parse(JSON.stringify(q)) : []; } catch (_) { return []; }
+  }
+  function writeRunQueue(q) {
+    try { GM_setValue(RUN_QUEUE_KEY, q); return JSON.stringify(GM_getValue(RUN_QUEUE_KEY, null)) === JSON.stringify(q); } catch (_) { return false; }
+  }
+  function queueMessage(job, msg) { if (job && job.side) runStatus = msg; else appStatus = msg; }
+  function queueSummary() {
+    var q = readRunQueue();
+    if (!q.length) return "No pending race results";
+    var j = q[0], text = q.length + " race result(s) pending";
+    if (j.state === "uncertain" || j.state === "review" || j.state === "needs-data") text += " · " + (j.reason || "needs review");
+    else if (j.state === "waiting") text += " · " + (j.reason || "connection unavailable") + "; waiting to retry";
+    return text;
+  }
+  function queueUpdate(id, fn) {
+    var q = readRunQueue(), i = q.findIndex(function (x) { return x.id === id; });
+    if (i < 0) return false;
+    fn(q[i], q, i);
+    return writeRunQueue(q);
+  }
+  function compactHello(h) {
+    h = h || {}; var t = h.track || {};
+    return { myIdx: h.myIdx, laps: h.laps, trackSlug: h.trackSlug, track: { name: t.name, slug: t.slug },
+      youStats: h.youStats || null, racers: (h.racers || []).map(function (x) { x = x || {}; return { handle: x.handle, name: x.name, driver: x.driver, displayName: x.displayName, username: x.username }; }) };
+  }
+  function sendRuns(race, attempt, side) {
+    if (!race || !race.finish) { sendRunsLegacy(race, attempt, side); return; }
+    var c = cfg(), id = raceId(race), q = readRunQueue();
+    if (q.some(function (x) { return x.id === id; })) { drainRunQueue(); return; }
+    var receipts = GM_getValue(RUN_RECEIPTS_KEY, []);
+    if (Array.isArray(receipts) && receipts.some(function (x) { return x.id === id; })) {
+      if (!side) lastSentId = id;
+      queueMessage({ side: side }, "Run upload: 1 run(s) written (already confirmed)"); return;
+    }
+    var runs = [], problem = "";
+    try { runs = RK.runRows(race, id); } catch (_) { problem = "could not read the race"; }
+    if (!runs.length && !problem) problem = "no player result could be prepared";
+    if (runs.some(function (r) { return !String(r.track || "").trim(); })) problem = "track unavailable; cannot choose the correct sheet";
+    var job = { id: id, destination: c.url || "", side: !!side, createdAt: Date.now(), state: problem ? "needs-data" : "queued", reason: problem,
+      next: 0, safeProtocol: null, build: gameBuild(), hello: compactHello(race.hello), rows: [], summaries: [] };
+    if (problem) {
+      try { job.backup = compact(race); } catch (_) { queueMessage(job, "Run upload: could not save a backup; use Save current race as a file"); return; }
+    } else {
+      try {
+        job.rows = runs.map(function (r) { return { track: r.track, key: r.key, weather: r.weather, raw: r.raw, cells: RK.sheetCells(r), tail: RK.tailCells(r) }; });
+        job.summaries = runs.map(function (r) { return { driver: r.driver, track: r.track, weather: r.weather, raw: r.raw }; });
+        job.intel = RK.mapIntel(race);
+        job = JSON.parse(JSON.stringify(job));
+      } catch (_) { queueMessage(job, "Run upload: could not prepare the race; use Save current race as a file"); return; }
+    }
+    q.push(job);
+    if (!writeRunQueue(q)) { queueMessage(job, "Run upload: could not save locally; use Save current race as a file"); return; }
+    if (problem) { queueMessage(job, "Run upload rejected: " + problem + "; backup retained for recovery"); return; }
+    queueMessage(job, "Run upload: queued"); drainRunQueue();
+  }
+  function drainRunQueue() {
+    if (runQueueBusy) return;
+    var q = readRunQueue(); if (!q.length) return;
+    var job = q[0], c = cfg();
+    if (job.state === "needs-data" || job.state === "review" || job.state === "uncertain") { queueMessage(job, "Run upload rejected: " + (job.reason || "needs review")); return; }
+    if (job.state === "inflight" && !job.safeProtocol) { markRunReview(job.id, "upload was interrupted; check the sheet before retrying", true); return; }
+    if (job.state === "waiting" && Date.now() < (job.retryAt || 0)) return;
+    if (!c.url || !c.key || !job.destination || c.url !== job.destination) { queueMessage(job, "Run upload: restore the original spreadsheet connection to send the queued race"); return; }
+    if (job.next >= job.rows.length) { finishRunJob(job); return; }
+    runQueueBusy = true;
+    if (job.safeProtocol === null || job.safeProtocol === undefined) {
+      post(c.url, { key: c.key, action: "ping" }, function (r) {
+        runQueueBusy = false;
+        if (!r || !r.ok) { deferRunJob(job.id, r && r.error ? "sheet replied: " + String(r.error) : netWhy || "sheet did not return a valid response", false); return; }
+        if (!queueUpdate(job.id, function (x) { x.safeProtocol = Number(r.raceReceiptVersion) >= 1; x.state = "queued"; })) { queueMessage(job, "Run upload: local queue could not be saved"); return; }
+        drainRunQueue();
+      }, function (why) { runQueueBusy = false; deferRunJob(job.id, why || "connection check failed", false); }, 30000);
+      return;
+    }
+    if (!queueUpdate(job.id, function (x) { x.state = "inflight"; })) { runQueueBusy = false; queueMessage(job, "Run upload: local queue could not be saved"); return; }
+    var payload = { key: c.key, action: "runs", raceId: job.id, build: job.build, intel: job.next === 0 ? job.intel : null, runs: [job.rows[job.next]] };
+    queueMessage(job, "Run upload: sending result " + (job.next + 1) + "/" + job.rows.length);
+    post(c.url, payload, function (r) {
+      runQueueBusy = false;
+      var added = r && Number(r.added || 0), duplicate = r && Number(r.duplicates || 0);
+      var exactDuplicate = r && Number(r.raceReceiptVersion) >= 1 && r.raceId === job.id && duplicate === 1;
+      if (r && r.ok && !(r.errors && r.errors.length) && (added === 1 || exactDuplicate)) {
+        if (!queueUpdate(job.id, function (x) { x.next++; x.state = "queued"; x.reason = ""; x.notes = mergeNotes(x.notes, r); })) { queueMessage(job, "Run upload: saved remotely but local confirmation failed; check the sheet"); return; }
+        drainRunQueue(); return;
+      }
+      if (r && r.error === "not a test workbook" && job.side) {   // the runs were only a side copy of an upload that already saved the race: there is nowhere to write them, so they are dropped quietly instead of blocking the queue
+        rigKnown = false; writeRunQueue(readRunQueue().filter(function (x) { return x.id !== job.id; })); queueMessage(job, ""); drainRunQueue(); return;
+      }
+      var why = r && r.ok && duplicate ? "sheet reports a matching result; check the race ID before retrying" : r && r.errors && r.errors.length ? "sheet reported: " + String(r.errors[0]) : r && r.error ? "sheet rejected the result: " + String(r.error) : "sheet did not confirm the result";
+      markRunReview(job.id, why);
+    }, function () {
+      runQueueBusy = false;
+      if (job.safeProtocol) deferRunJob(job.id, "connection interrupted", true);
+      else markRunReview(job.id, "upload unconfirmed; check the sheet before retrying", true);
+    }, 120000, true);
+  }
+  function mergeNotes(old, r) {   // what the sheet said about each result of a race (new map tabs, plan rows ticked, warnings), so the final line can say it
+    var n = old || { maps: [], ticked: 0, planned: 0, warn: [] };
+    (r.newMaps || []).forEach(function (m) { if (n.maps.indexOf(m) < 0) n.maps.push(m); });
+    n.ticked += Number(r.planTicked || 0); n.planned += Number(r.planned || 0);
+    (r.warnings || []).forEach(function (w) { if (n.warn.length < 3) n.warn.push(String(w).slice(0, 160)); });
+    return n;
+  }
+  function deferRunJob(id, reason, wasUpload) {
+    var q = readRunQueue(), job = q.filter(function (x) { return x.id === id; })[0]; if (!job) return;
+    if (!queueUpdate(id, function (x) { x.state = "waiting"; x.reason = reason; x.retryAt = Date.now() + 30000; })) { queueMessage(job, "Run upload: local queue could not be saved"); return; }
+    queueMessage(job, "Run upload: " + reason + "; queued for retry");
+  }
+  function markRunReview(id, reason, uncertain) {
+    var job = readRunQueue().filter(function (x) { return x.id === id; })[0]; if (!job) return;
+    if (!queueUpdate(id, function (x) { x.state = uncertain ? "uncertain" : "review"; x.reason = reason; })) { queueMessage(job, "Run upload: local queue could not be saved"); return; }
+    queueMessage(job, "Run upload rejected: " + reason);
+  }
+  function finishRunJob(job) {
+    try {
+      var receipts = GM_getValue(RUN_RECEIPTS_KEY, []); if (!Array.isArray(receipts)) receipts = [];
+      if (!receipts.some(function (x) { return x.id === job.id; })) receipts.unshift({ id: job.id, at: Date.now(), track: (job.summaries[0] || {}).track || "", count: job.rows.length });
+      receipts = receipts.slice(0, 100); GM_setValue(RUN_RECEIPTS_KEY, receipts);
+      if (JSON.stringify(GM_getValue(RUN_RECEIPTS_KEY, null)) !== JSON.stringify(receipts)) throw new Error("local receipt not saved");
+      if (!job.side) { rememberConfirmedRace({ hello: job.hello }, job.id, job.summaries); lastSentId = job.id; }
+      var q = readRunQueue().filter(function (x) { return x.id !== job.id; });
+      if (!writeRunQueue(q)) throw new Error("local queue not saved");
+      mapGuideAt = 0; var nt = job.notes || {};
+      queueMessage(job, "Run upload: " + job.rows.length + " run(s) written" + (nt.maps && nt.maps.length ? ", new map tab: " + nt.maps.join(", ") : "") + (nt.ticked ? ", " + nt.ticked + " plan row(s) ticked" : "") + (nt.planned ? ", " + nt.planned + " new plan row(s)" : "") + (nt.warn && nt.warn.length ? " (note: " + nt.warn[0] + ")" : ""));
+      if (q.length) drainRunQueue();
+    } catch (_) { queueMessage(job, "Run upload: sheet accepted the race, but local confirmation failed"); }
+  }
+  function retryQueuedRun() {
+    var q = readRunQueue(); if (!q.length) { ctlNote = "No pending race results."; return; }
+    var job = q[0];
+    if (job.state === "needs-data") { ctlNote = "This race needs recovery; use Save pending backup."; return; }
+    if ((job.state === "uncertain" || job.state === "review") && !job.safeProtocol && !confirm("The sheet may already contain this race. Check its Race ID before retrying; the older receiver cannot guarantee a retry will avoid a duplicate. Retry now?")) return;
+    if (!queueUpdate(job.id, function (x) { x.state = "queued"; x.reason = ""; x.retryAt = 0; x.safeProtocol = null; })) { ctlNote = "Could not update the local queue."; return; }
+    ctlNote = "Retrying the pending result."; drainRunQueue();
+  }
+  function savePendingBackup() {
+    var q = readRunQueue(), job = q.filter(function (x) { return x.backup; })[0];
+    if (!job) { ctlNote = "No pending backup is available."; return; }
+    var a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([job.backup], { type: "application/json" })); a.download = "pll-pending-" + job.id + ".json";
+    document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
   }
   // Smaller upload: round long decimals (3 places is far finer than the telemetry needs).
   function compact(race) { return JSON.stringify(race, function (k, v) { return typeof v === "number" && !Number.isInteger(v) ? Math.round(v * 1000) / 1000 : v; }); }
@@ -700,7 +884,7 @@ var RK = (function () {
     if (/^\s*</.test(t)) return "Google sent a web page, not the script's answer (HTTP " + st + "): check the URL ends in /exec and Who has access is Anyone";
     return "the answer was not readable (HTTP " + st + ")";
   }
-  function post(url, obj, ok, fail, timeout) {
+  function post(url, obj, ok, fail, timeout, strictOnce) {
     var data = JSON.stringify(obj), finished = false, tried = [];
     function good(r) { if (finished) return; finished = true; var j = null; try { j = JSON.parse(r.responseText); } catch (_) {} netWhy = j ? "" : classify(r); ok(j, r); }
     function bad(why) { if (finished) return; finished = true; netWhy = why; fail(why); }
@@ -716,9 +900,9 @@ var RK = (function () {
     try {
       GM_xmlhttpRequest({ method: "POST", url: url, timeout: timeout, headers: { "Content-Type": "text/plain" }, data: data,
         onload: function (r) { good(r); },
-        onerror: function () { viaFetch("the userscript manager refused or lost the request (allow script.google.com and script.googleusercontent.com when it asks)"); },
+        onerror: function () { if (strictOnce) bad("connection lost; the sheet may have received the request"); else viaFetch("the userscript manager refused or lost the request (allow script.google.com and script.googleusercontent.com when it asks)"); },
         ontimeout: function () { bad("timed out"); } });
-    } catch (e) { viaFetch("request error: " + e); }
+    } catch (e) { if (strictOnce) bad("could not start the request"); else viaFetch("request error: " + e); }
   }
   // "Test sheet connection": one small request that says exactly where a failure is (URL, access, key, or an old script).
   function testConnection(done) {
@@ -734,7 +918,7 @@ var RK = (function () {
     }, function (why) { done("Not connected: " + why + "."); }, 30000);
   }
   function raceId(race) {
-    return race.recordedAt.replace(/[^0-9A-Za-z]/g, "").slice(0, 17) + "-" + String((race.hello || {}).room || "race").replace(/[^0-9A-Za-z]/g, "").slice(0, 20) + "-" + String((race.hello || {}).myIdx ?? "unknown") + (race.finish || race.endedBy ? "" : "-partial");   // a mid-race send never blocks the finished one
+    return race.recordedAt.replace(/[^0-9A-Za-z]/g, "").slice(0, 19) + "-" + String((race.hello || {}).room || "race").replace(/[^0-9A-Za-z]/g, "").slice(0, 15) + "-" + String((race.hello || {}).myIdx ?? "unknown") + (race.recordingId ? "-" + String(race.recordingId).replace(/[^0-9A-Za-z]/g, "").slice(0, 10) : "") + (race.finish || race.endedBy ? "" : "-partial");   // a mid-race send never blocks the finished one
   }
   function sendToApp(race, force) {
     var c = cfg(), url = c.url, key = c.key, label = c.label;
@@ -788,21 +972,254 @@ var RK = (function () {
   var runnerStatus = "off", runnerBusy = false;
   function rget() { try { return JSON.parse(GM_getValue("pll_runner", "{}")) || {}; } catch (_) { return {}; } }
   function rput(o) { GM_setValue("pll_runner", JSON.stringify(o)); }
+  // This compact local index is written only after the spreadsheet accepts the run.
+  function rememberConfirmedRace(race, id, runs) {
+    try {
+      var h = race && race.hello || {}, racers = h.racers || [], me = Number.isInteger(h.myIdx) ? racers[h.myIdx] || {} : {};
+      var name = me.handle || me.name || me.driver || me.displayName || me.username;
+      var run = runs && (runs.filter(function (x) { return name && x.driver === String(name); })[0] || runs[0]);
+      var raw = run && JSON.parse(run.raw || "{}");
+      if (!run || !raw) return;
+      var entry = { id: id, at: Date.now(), track: run.track || "Unknown", laps: raw.laps == null ? null : raw.laps,
+        weather: run.weather || "Unknown", weatherChanged: !!raw.weatherChanged, opponents: Array.isArray(raw.opponents) ? raw.opponents.slice(0, 40) : Object.keys(raw.others || {}),
+        position: raw.result && raw.result.Pos != null ? raw.result.Pos : null, setup: raw.setup || {}, comparison: raw.testContext || null };
+      var recent = GM_getValue("pll_recent_test_runs_v1", []);
+      if (!Array.isArray(recent)) recent = [];
+      if (!recent.some(function (x) { return x.id === id; })) { recent.unshift(entry); GM_setValue("pll_recent_test_runs_v1", recent.slice(0, 20)); }
+      var state = rget();
+      if (!state.compare || state.stage !== "racing" || !state.item || state.prev === id || state.pendingConfirmed === id || (state.lastSaved && state.lastSaved.id === id)) return;
+      if (compareActual(state.plan, race.hello && race.hello.youStats)) return;
+      var actualTrack = race.hello && (race.hello.track && (race.hello.track.name || race.hello.track.slug) || race.hello.trackSlug);
+      if (!sameTrack(actualTrack, state.compare.map || RUNNER_MAP)) return;
+      var actualLaps = Number(race.hello && race.hello.laps);
+      var wantLaps = expectedLaps(state);
+      if (!Number.isInteger(actualLaps) || actualLaps < 1 || actualLaps > 50 || (wantLaps && wantLaps !== actualLaps)) return;
+      state.compare.actualLaps = actualLaps;
+      state.pendingConfirmed = id; state.lastSaved = entry;
+      var seconds = (Date.now() - state.raceStartedAt) / 1000;
+      if (Number.isFinite(seconds) && seconds > 0 && seconds < 1800) { state.durations = (state.durations || []).concat([seconds]).slice(-5); }
+      rput(state);
+    } catch (_) { /* A local display failure must not affect the sheet upload. */ }
+  }
+  function recentTests() { try { var a = GM_getValue("pll_recent_test_runs_v1", []); return Array.isArray(a) ? a : []; } catch (_) { return []; } }
+  function comparisonProgress(r) {
+    if (!r || !r.compare) return "";
+    var total = r.compare.total, doneCount = r.count || 0;
+    if (doneCount >= total) return total + "/" + total + " races saved · complete";
+    var setup = Math.floor(doneCount / r.compare.repeats) + 1, repeat = doneCount % r.compare.repeats + 1, many = r.compare.items ? r.compare.items.length : r.compare.offsets.length, cur = r.compare.items && r.compare.items[setup - 1];
+    var text = (r.compare.kind && r.compare.kind !== "engine" ? r.compare.kind + ": " : "") + "Setup " + setup + "/" + many + (cur && cur.tag ? " (" + cur.tag + ")" : "") + " · race " + repeat + "/" + r.compare.repeats + " · " + doneCount + "/" + total + " saved";
+    if (r.durations && r.durations.length) {
+      var mean = r.durations.reduce(function (a, n) { return a + n; }, 0) / r.durations.length;
+      text += " · ~" + Math.max(1, Math.round(mean * (total - doneCount) / 60)) + " min remaining";
+    }
+    return text;
+  }
+  function runnerResume(retryUnfinished) {
+    var r = rget();
+    if (r.on) { ctlNote = "The runner is already active."; return; }
+    if (!r.compare || !r.paused || r.dry || r.count >= r.compare.total) { ctlNote = "No paused comparison to resume."; return; }
+    if (!runnerAvailable()) { ctlNote = "Configure the sheet and map before resuming."; return; }
+    var screen = RUN.state(), room = RUN.roomOf(location.search);
+    if (rec && !done) { ctlNote = "Finish the current race before resuming."; return; }
+    if (screen === "lobby" && r.room && room && room !== r.room) { ctlNote = "A different room is open. Return to Ranked or the original room."; return; }
+    if (screen === "other" && !(rec && done)) { ctlNote = "Race status is unclear. Open the Ranked screen before resuming."; return; }
+    if ((r.compare.map && r.compare.map !== RUNNER_MAP) || (r.compare.points && r.compare.points !== RUNNER_POINTS) ||
+        (r.compare.changes !== undefined && r.compare.changes !== RUNNER_CHANGES) || (r.compare.chassis !== undefined && r.compare.chassis !== RUNNER_CHASSIS) ||
+        (r.compare.seats !== undefined && r.compare.seats !== RUNNER_SEATS) || (r.compare.bots !== undefined && r.compare.bots !== RUNNER_BOTS)) {
+      ctlNote = "Settings changed since the comparison started. Restore its map, points, chassis, seats, bots and race changes, or start a new comparison."; return;
+    }
+    if ((r.compare.kind || "engine") !== CAMPAIGN) { ctlNote = "The campaign setting changed since this one started (" + (r.compare.kind || "engine") + "). Restore it or start a new campaign."; return; }
+    if (r.stage === "racing") {
+      if (r.pendingConfirmed) { r.count = (r.count || 0) + 1; r.pendingConfirmed = null; }
+      else if (!retryUnfinished) { ctlNote = "The last race was not confirmed. Check the sheet; use Retry unfinished to repeat that race."; return; }
+    }
+    if (r.count >= r.compare.total) { r.on = false; r.paused = false; r.stage = "idle"; rput(r); runnerStatus = "comparison complete: " + r.count + " races saved"; ctlNote = ""; return; }
+    r.on = true; r.paused = false; r.stage = "idle"; r.back = screen === "other" && !!r.room; r.backStarted = Date.now(); r.closing = false; r.item = null; r.plan = null;
+    if (screen === "live") r.room = "";
+    r.t = Date.now(); r.runId = Date.now() + "-" + Math.random().toString(36).slice(2); rput(r);
+    runnerStatus = retryUnfinished ? "retrying the unconfirmed race" : "resuming comparison"; ctlNote = "";
+  }
   function runnerWho() {   // the name a runner claims tests under: the label from Settings plus a short id that belongs to this browser, so two runners with the same label never share claims
     var id = GM_getValue("pll_run_id", "");
     if (!id) { id = Math.random().toString(36).slice(2, 6); GM_setValue("pll_run_id", id); }
     return String(cfg().label || "runner").replace(/[^A-Za-z0-9 _.\-]/g, "").slice(0, 24) + "-" + id;
   }
   function releaseClaim(r) {   // a test the runner claimed but did not finish goes back to the queue at once, not after the sheet's 25-minute timeout
-    if (!r || !r.item || r.dry || !appConfigured()) return;
+    if (!r || !r.item || r.dry || r.compare || !appConfigured()) return;
     var c = cfg();
     try { post(c.url, { key: c.key, action: "release", map: RUNNER_MAP, who: runnerWho() }, function () {}, function () {}, 20000); } catch (_) {}
   }
-  function rstop(why) {   // stop the runner; a lobby it left open is closed so the next start finds the Ranked screen
-    var r = rget(); releaseClaim(r); r.item = null; r.on = false; rput(r); runnerStatus = "stopped: " + why;
-    try { if (RUN.state() === "lobby" && !(r.stage === "racing")) { var lv = RUN.findBtn(/^leave the room$/i); if (lv) lv.click(); } } catch (_) {}
+  function rstop(why) {   // stop the runner; a room it is in stays open (Start new or Resume carries on from it)
+    var r = rget(); releaseClaim(r); r.on = false; r.lastReason = String(why || "stopped");
+    if (r.compare && !r.dry && (r.count || 0) < r.compare.total) r.paused = true;
+    else { r.paused = false; r.item = null; }
+    rput(r); runnerStatus = "stopped: " + why;
+    // Leave the current room open, including when a run stops or completes.
   }
   function runnerAvailable() { return DIRECT_RUNS && !!RUNNER_MAP && appConfigured(); }
+  function parseCompareOffsets(text) {
+    var parts = String(text || "").split(","), out = [];
+    if (!parts.length || parts.length > 19) return null;
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i].trim();
+      if (!/^[+-]?\d+$/.test(p)) return null;
+      var n = Number(p);
+      if (!Number.isInteger(n) || Math.abs(n) > 9 || out.indexOf(n) >= 0) return null;
+      out.push(n);
+    }
+    return out;
+  }
+  function comparisonKeys(baseKey, offsets) {
+    var base = RUN.parseKey(baseKey);
+    if (!base) return { error: "The baseline setup key is invalid." };
+    var parts = String(baseKey).split("|"), keys = [];
+    for (var i = 0; i < offsets.length; i++) {
+      var engine = base.stats.car[0] + offsets[i], handling = base.stats.car[1] - offsets[i];
+      if (engine < 1 || engine > 10 || handling < 1 || handling > 10)
+        return { error: "Engine change " + offsets[i] + " would set engine to " + engine + " and handling to " + handling + "; both must be 1–10. Adjust the baseline or changes." };
+      var k = parts.slice(); k[0] = String(engine); k[1] = String(handling);
+      keys.push(k.join("|"));
+    }
+    return { keys: keys };
+  }
+  // ---- test campaigns: each one is a list of {tag, key, laps, offset?}; the runner plays every item COMPARE_REPEATS times. The key is the baseline with some fields replaced (field 10 tyre, 16 chassis, 17 strategy, 18 pace mode, 19 defend).
+  var AGG = ["Safe", "Balanced", "Attack"], PACE = ["Conserve", "Balanced", "Push"], DEFEND = ["Off", "On"], CHASSIS_LIST = ["formula", "v1 capsule"], COMPOUND_LIST = ["soft", "medium", "hard"];
+  function parseLapList(text) {   // "4,6,8,10" -> [4, 6, 8, 10]; null unless it is 1 to 8 distinct whole numbers from 1 to 50
+    var parts = String(text || "").split(","), out = [];
+    if (!parts.length || parts.length > 8) return null;
+    for (var i = 0; i < parts.length; i++) { var q = parts[i].trim(); if (!/^\d+$/.test(q)) return null; var n = Number(q); if (n < 1 || n > 50 || out.indexOf(n) >= 0) return null; out.push(n); }
+    return out;
+  }
+  function keyWith(baseKey, edits) {
+    var q = String(baseKey).split("|"); while (q.length < 20) q.push("");
+    Object.keys(edits).forEach(function (i) { q[Number(i)] = edits[i]; });
+    return q.join("|");
+  }
+  function itemSig(key, laps) {   // the setup an item really runs, so the same setup asked for twice (engine +0 and the tactics baseline, say) is played once
+    var pk = RUN.parseKey(key), def = RUN.parseKey("1|1|1|1|1|1|1|1|1|1|hard||1|1|1|1|" + RUNNER_CHASSIS);
+    if (!pk) return key + "@" + laps;
+    var t = pk.tactics || {};
+    return [pk.stats.car.join(","), pk.stats.driver.join(","), pk.stats.crew.join(","), pk.comp, pk.fuel === null ? "" : pk.fuel, pk.chassis || (def && def.chassis) || "formula", t.aggression || "balanced", t.pace || "neutral", t.defend === true ? "on" : "off", laps].join("|");
+  }
+  function campaignItems(kind, baseKey, baseLaps, opts) {
+    opts = opts || {};
+    var items = [], lens = opts.laps && opts.laps.length ? opts.laps : [baseLaps], add = function (tag, edits, laps, extra) { var it = { tag: tag, key: keyWith(baseKey, edits), laps: laps || baseLaps }; if (extra) Object.keys(extra).forEach(function (k) { it[k] = extra[k]; }); items.push(it); };
+    if (!RUN.parseKey(baseKey)) return { error: "The baseline setup key is invalid." };
+    if (kind === "engine" || kind === "all") {
+      var ck = comparisonKeys(baseKey, opts.offsets || [0]);
+      if (ck.error) return { error: ck.error };
+      ck.keys.forEach(function (k, i) { var o = (opts.offsets || [0])[i]; items.push({ tag: "engine " + (o > 0 ? "+" : "") + o, key: k, laps: baseLaps, offset: o }); });
+    }
+    if (kind === "modes") AGG.forEach(function (a) { PACE.forEach(function (m) { DEFEND.forEach(function (d) { add(a.toLowerCase() + "/" + m.toLowerCase() + "/defend " + d.toLowerCase(), { 17: a, 18: m, 19: d }); }); }); });
+    if (kind === "tactics" || kind === "all") {   // one input at a time around Balanced / Balanced / Off
+      add("tactics baseline", { 17: "Balanced", 18: "Balanced", 19: "Off" });
+      AGG.forEach(function (a) { if (a !== "Balanced") add("strategy " + a.toLowerCase(), { 17: a, 18: "Balanced", 19: "Off" }); });
+      PACE.forEach(function (m) { if (m !== "Balanced") add("pace " + m.toLowerCase(), { 17: "Balanced", 18: m, 19: "Off" }); });
+      add("defend on", { 17: "Balanced", 18: "Balanced", 19: "On" });
+    }
+    if (kind === "chassis" || kind === "all") CHASSIS_LIST.forEach(function (c) { add("chassis " + c, { 16: c }); });
+    var baseFuel = Number(String(baseKey).split("|")[11]);
+    if (kind === "tyres" || kind === "all") lens.forEach(function (L) { COMPOUND_LIST.forEach(function (c) { var ed = { 10: c }; if (L !== baseLaps && Number.isFinite(baseFuel) && baseFuel > 0 && baseFuel < L) ed[11] = ""; add("tyre " + c + " @" + L, ed, L); }); });   // a longer race than the baseline's fuel setting: leave the fuel at the game's own default so the tyre test is not also a fuel stop test
+    var seen = {}, out = [];
+    items.forEach(function (it, n) { var sg = itemSig(it.key, it.laps); if (seen[sg]) return; seen[sg] = 1; it.n = n; out.push(it); });
+    out.sort(function (a, b) { var la = a.laps === baseLaps ? -1 : a.laps, lb = b.laps === baseLaps ? -1 : b.laps; return la !== lb ? la - lb : a.n - b.n; });   // one race length after the other (a room is made for one length): the base length first, then the others from short to long
+    out.forEach(function (it) { delete it.n; });
+    return { items: out };
+  }
+  function expectedLaps(r) {   // the race length a campaign race must have: the item's own for campaigns that vary it; for the engine comparison the length of its first race
+    var c = (r && r.compare) || {};
+    if (c.kind && c.kind !== "engine" && r.item && r.item.laps) return r.item.laps;
+    return c.actualLaps || c.createdLaps || 0;
+  }
+  function sameTrack(actual, expected) {
+    function norm(x) { return String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s*[·].*$/, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
+    return !!norm(actual) && !!norm(expected) && norm(actual) === norm(expected);
+  }
+  function compareActual(plan, you) {
+    if (!plan || !you || !you.stats || !you.driver || !you.crew) return "the game's starting setup was unavailable";
+    var actual = [you.stats.engine,you.stats.handling,you.stats.aero,you.stats.reliability,
+      you.driver.pace,you.driver.focus,you.driver.control,you.driver.racecraft,you.driver.intellect,you.driver.nerve,
+      you.crew.tyreGun,you.crew.fuelRig,you.crew.mechanics,you.crew.calm];
+    var want = plan.stats.car.concat(plan.stats.driver,plan.stats.crew);
+    for (var i = 0; i < want.length; i++) {
+      if (!Number.isFinite(actual[i]) || actual[i] !== want[i]) return "the game's starting stats did not match the planned setup";
+    }
+    return "";
+  }
+  // Navigate only as part of an explicitly started/resumed test session.
+  function goToRanked(r) {
+    if (rec && !done) { runnerStatus = "waiting for the active race to finish"; return false; }
+    r.room = ""; r.back = false; r.stage = "idle"; r.t = Date.now(); r.autoNavUntil = Date.now() + 20000; rput(r);
+    runnerStatus = "opening Ranked to create a test room";
+    location.href = "/live"; return true;
+  }
+  async function comparisonIdle(r, st) {
+    var currentRoom = RUN.roomOf(location.search), body = document.body ? document.body.innerText || "" : "";
+    if (r.back) {
+      if (rec && !done) { runnerStatus = "waiting for the race to finish"; return; }
+      if (st === "lobby" && (!r.room || !currentRoom || currentRoom === r.room)) {
+        r.room = currentRoom || r.room; r.back = false; r.backStarted = 0; r.t = Date.now(); rput(r);
+      } else if (st === "lobby") { rstop("a different room is open; the comparison was paused"); return; }
+      else if (st === "other" && !/room no longer exists|race just finished/i.test(body) && Date.now() - (r.backStarted || r.t || 0) < 15000) {
+        if (Date.now() - (r.tc || 0) < 3000) { runnerStatus = "waiting for the lobby"; return; }
+        r.tc = Date.now(); r.autoNavUntil = Date.now() + 20000; rput(r); runnerStatus = "returning to the lobby";
+        var clicked = await RUN.clickToLobby(document);
+        if (!stillRunning(r)) return;
+        if (clicked) return;
+        r = rget();
+      }
+      if (r.back) {
+        if (r.closing || r.count >= r.compare.total) { rstop(r.count + " comparison races saved"); return; }
+        if (st === "live" && !currentRoom) { r.back = false; r.room = ""; r.t = Date.now(); rput(r); }
+        else { goToRanked(r); return; }
+      }
+    }
+    if (r.closing || r.count >= r.compare.total) { rstop(r.count + " comparison races saved"); return; }
+    if (st === "lobby" && r.room && currentRoom && r.room !== currentRoom) { rstop("a different room is open; the comparison was paused"); return; }
+    if (st !== "live" && st !== "dialog" && st !== "lobby") {
+      if (r.returnAfter && Date.now() < r.returnAfter) { runnerStatus = "waiting for race results"; return; }
+      goToRanked(r); return;
+    }
+    if (!r.compare.items) {
+      var baseline, baseLaps = r.compare.roomLaps || RUNNER_ROOM_LAPS;
+      if (r.compare.keys && r.compare.keys.length && (r.compare.kind || "engine") === "engine") {   // a comparison saved by an older version: its keys become items
+        r.compare.items = r.compare.keys.map(function (k, i) { return { tag: "engine " + (r.compare.offsets[i] > 0 ? "+" : "") + r.compare.offsets[i], key: k, laps: baseLaps, offset: r.compare.offsets[i] }; });
+      } else {
+        if (r.compare.source === "custom") baseline = r.compare.customKey;
+        else {
+          runnerStatus = "previewing the sheet's baseline setup";
+          var got = await new Promise(function (resolve) { nextItem(function (x, e) { resolve(x || { err: e || "no answer" }); }, true); });
+          if (!stillRunning(r)) return;
+          if (got.err || got.none || !got.item || !got.item.key) { rstop("could not preview a baseline from the sheet: " + (got.err || got.reason || "no setup available")); return; }
+          baseline = got.item.key;
+          if (Number.isInteger(Number(got.laps)) && Number(got.laps) >= 1 && Number(got.laps) <= 50) { r.compare.roomLaps = Number(got.laps); baseLaps = r.compare.roomLaps; }
+        }
+        var built = campaignItems(r.compare.kind || "engine", baseline, baseLaps, { offsets: r.compare.offsets, laps: r.compare.lapList });
+        if (built.error) { rstop(built.error); return; }
+        var b = RUN.parseKey(baseline).budgets, standard = stdPoints();
+        if (b.car !== standard.car || b.driver !== standard.driver || b.crew !== standard.crew) { rstop("baseline uses " + b.car + "/" + b.driver + "/" + b.crew + " setup points; Settings specifies " + standard.car + "/" + standard.driver + "/" + standard.crew); return; }
+        r.compare.items = built.items; r.compare.keys = built.items.map(function (it) { return it.key; });
+      }
+      r.compare.total = r.compare.items.length * r.compare.repeats; rput(r);   // the exact number of races, now that duplicate setups are gone
+      if (r.count >= r.compare.total) { rstop(r.count + " campaign races saved"); return; }
+    }
+    var index = Math.floor(r.count / r.compare.repeats), repeat = r.count % r.compare.repeats + 1;
+    var it = r.compare.items[index], isEngine = (r.compare.kind || "engine") === "engine";
+    if (!it) { rstop("the campaign has no setup number " + (index + 1)); return; }
+    r.item = { key: it.key, tag: it.tag, planId: it.tag + ", run " + repeat + "/" + r.compare.repeats };
+    r.plan = RUN.parseKey(it.key); r.laps = isEngine ? (r.compare.actualLaps || r.compare.roomLaps || RUNNER_ROOM_LAPS) : it.laps; r.item.laps = r.laps;
+    r.back = false; r.t = Date.now();
+    if (st === "lobby") {
+      var sameLen = isEngine || (r.roomLaps && r.roomLaps === r.laps);   // a room is made for one race length: a different length (or one that is not known) means a new room
+      if (!sameLen) { r.room = ""; r.stage = "leaving"; rput(r); runnerStatus = "leaving the room for a " + r.laps + "-lap race: " + r.item.planId; var lvr = RUN.findBtn(/leave the room/i); if (lvr) lvr.click(); return; }
+      r.room = currentRoom || r.room || ""; r.stage = "lobby"; rput(r); runnerStatus = "using the current lobby: " + r.item.planId; return;
+    }
+    if (st === "dialog") { r.stage = "dialog"; rput(r); runnerStatus = "creating a room: " + r.item.planId; return; }
+    var create = RUN.findBtn(/create room/i);
+    if (!create) { rput(r); runnerStatus = "waiting for Create room"; return; }
+    r.stage = "dialog"; rput(r); runnerStatus = "opening the room form"; create.click();
+  }
+  function stillRunning(r) { var active = rget(); return !!active.on && active.runId === r.runId; }
   function runnerStart(dry) {
     if (!runnerAvailable()) {
       var miss = [];
@@ -812,19 +1229,36 @@ var RK = (function () {
       ctlNote = "The test runner needs " + miss.join(" and ") + ". Press Settings.";
       return;
     }
-    rput({ on: true, stage: "idle", item: null, count: 0, dry: !!dry, t: Date.now() });
+    var state = { on: true, stage: "idle", item: null, count: 0, dry: !!dry, t: Date.now(), runId: Date.now() + "-" + Math.random().toString(36).slice(2) };
+    if (COMPARE_ENABLED) {
+      var room = RUN.roomOf(location.search), offsets = parseCompareOffsets(COMPARE_OFFSETS), screen = RUN.state(), wantsOffsets = CAMPAIGN === "engine" || CAMPAIGN === "all", lapList = parseLapList(CAMPAIGN_LAPS);
+      if (rec && !done) { runnerStatus = "cannot start while a race is active"; ctlNote = "Finish the current race before starting a comparison."; return; }
+      if ((wantsOffsets && !offsets) || !Number.isInteger(COMPARE_REPEATS) || COMPARE_REPEATS < 1 || COMPARE_REPEATS > 20 || ["sheet", "custom"].indexOf(COMPARE_SOURCE) < 0) { runnerStatus = "cannot start: check comparison settings"; ctlNote = "Check comparison settings: 1–20 repeats, valid offsets, and sheet or custom baseline."; return; }
+      if ((CAMPAIGN === "tyres" || CAMPAIGN === "all") && !lapList) { runnerStatus = "cannot start: check the race lengths"; ctlNote = "Race lengths for the tyre campaign are whole numbers from 1 to 50 separated by commas, like 4,6,8,10."; return; }
+      if (!offsets) offsets = [0];
+      var guess = campaignItems(CAMPAIGN, "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1|" + RUNNER_CHASSIS + "|Balanced|Balanced|Off", RUNNER_ROOM_LAPS, { offsets: offsets, laps: lapList || [RUNNER_ROOM_LAPS] });
+      var many = guess.items ? guess.items.length : offsets.length;   // an estimate for the progress line until the exact list is built from the real baseline
+      state.room = room; state.back = !!(room && screen === "other" && rec && done); state.backStarted = Date.now();
+      state.compare = { kind: CAMPAIGN, map: RUNNER_MAP, points: RUNNER_POINTS, changes: RUNNER_CHANGES, chassis: RUNNER_CHASSIS, seats: RUNNER_SEATS, bots: RUNNER_BOTS, roomLaps: RUNNER_ROOM_LAPS, repeats: COMPARE_REPEATS, offsets: offsets, lapList: lapList || [], source: COMPARE_SOURCE, customKey: RUNNER_START_KEY, keys: null, items: null, total: many * COMPARE_REPEATS };
+    }
+    rput(state);
     runnerStatus = dry ? "dry run starting" : "starting";
-    if (!/\/live/.test(location.pathname)) location.href = "/live";
+    if (!/\/live/.test(location.pathname)) goToRanked(state);
   }
   function stdPoints() {   // "12/18/8" -> {car, driver, crew}; anything unreadable falls back to the standard 12/18/8
     var m = /^\s*(\d+)\s*\/\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(String(RUNNER_POINTS || ""));
     return m ? { car: +m[1], driver: +m[2], crew: +m[3] } : { car: 12, driver: 18, crew: 8 };
   }
-  function nextItem(cb, dry) {
+  function nextItem(cb, dry, roomLaps) {
     var c = cfg();
-    post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY, points: RUNNER_POINTS, who: runnerWho(), dry: !!dry }, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
+    post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY, points: RUNNER_POINTS, who: runnerWho(), dry: !!dry, roomLaps: Number(roomLaps) || 0 }, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
   }
-  (function () { var r0 = rget(); if (r0.on && Date.now() - (r0.t || 0) > 30 * 60000) { r0.on = false; rput(r0); } })();   // a runner left on by an old session does not start moving by itself
+  (function () { var r0 = rget();
+    if (r0.on && r0.compare && r0.stage !== "racing" && r0.autoNavUntil && Date.now() <= r0.autoNavUntil && /\/live/.test(location.pathname)) {
+      r0.autoNavUntil = 0; r0.t = Date.now(); rput(r0); runnerStatus = "continuing after room navigation";
+    } else if (r0.on && r0.compare) { r0.on = false; r0.paused = true; r0.lastReason = "Page reloaded. Resume from the room or Ranked screen."; rput(r0); runnerStatus = "paused after reload"; }
+    else if (r0.on && Date.now() - (r0.t || 0) > 30 * 60000) { r0.on = false; rput(r0); }
+  })();   // a runner left on by an old session does not start moving by itself
   var tState = { race: "", started: false, done: [], lap: 1, pos: null };
   function myLap() {   // the lap the driver is on: a snapshot's s[i] is the position on the lap, so a drop of more than half a lap since the last look is a new lap
     try {
@@ -853,21 +1287,34 @@ var RK = (function () {
       var st = RUN.state();
       if (r.stage === "racing") {
         var cur = !!rec && raceId(rec) !== r.prev;   // this race's recording: the page is not reloaded between races now, so the last race's finished recording is still held until the new one starts
+        if (cur && r.compare && rec.n && !r.verified) {
+          var actualTrack = rec.hello && (rec.hello.track && (rec.hello.track.name || rec.hello.track.slug) || rec.hello.trackSlug);
+          if (!sameTrack(actualTrack, r.compare.map || RUNNER_MAP)) { rstop("the race track differs from the selected map; finish this race manually"); return; }
+          var actualLaps = Number(rec.hello && rec.hello.laps);
+          if (!Number.isInteger(actualLaps) || actualLaps < 1 || actualLaps > 50) { rstop("could not verify the race lap count; finish this race manually"); return; }
+          var wantLaps = expectedLaps(r);
+          if (wantLaps && wantLaps !== actualLaps) { rstop("the race lap count (" + actualLaps + ") differs from the test (" + wantLaps + "); finish this race manually"); return; }
+          r.compare.actualLaps = actualLaps;
+          var mismatch = compareActual(r.plan, rec.hello && rec.hello.youStats);
+          if (mismatch) { rstop("setup verification failed: " + mismatch + ". Finish this race manually; no further tests will start."); return; }
+          r.verified = true; rput(r);
+        }
         if (cur && done && lastSentId === raceId(rec) && /Run upload: \d+ run/.test(appStatus)) {
-          r.count = (r.count || 0) + 1; r.stage = "idle"; r.item = null; r.t = Date.now();
+          r.count = (r.count || 0) + 1; r.pendingConfirmed = null; r.stage = "idle"; r.item = null; r.t = Date.now();
           // The results screen's "< Back" and Leave close the room, and opening the room's link after its race is over is refused. Its green "Back to lobby" button is the way back to the lobby the race started from (the loadout is kept), pressed from here without leaving the page
-          r.back = !!r.room; r.tc = 0; r.closing = r.count >= RUNNER_MAX_RACES; rput(r);
+          r.back = !!r.room; r.backStarted = Date.now(); r.tc = 0; r.returnAfter = Date.now() + 4000; r.closing = r.count >= (r.compare ? r.compare.total : RUNNER_MAX_RACES); rput(r);
           if (!r.room && r.closing) { rstop(r.count + " races done"); return; }
           runnerStatus = "race " + r.count + " saved; " + (r.room ? "back to the lobby" : "next one") + " in a few seconds";
-          if (!r.room) setTimeout(function () { location.href = "/live"; }, 5000);
-        } else if (cur && done && /no lap times|could not read/.test(appStatus)) rstop("the race could not be turned into a run: " + appStatus);
+          if (!r.room && !r.compare) setTimeout(function () { location.href = "/live"; }, 5000);
+        } else if (cur && done && /no lap times|could not read|could not save|could not prepare|unconfirmed|check the race ID|local confirmation failed/.test(appStatus)) rstop("the race could not be turned into a run: " + appStatus);
         else if (cur && /rejected/.test(appStatus)) rstop("the sheet script rejected the race: " + appStatus);
         else if ((!cur || !rec.n) && Date.now() - r.t > 90000) rstop("the race started but this script heard nothing from it (the page opened its race connection before the script ran). Reload the game page so the script loads first; in Tampermonkey set Settings > Config mode > Advanced > Inject mode to Instant");
         else if (Date.now() - r.t > 20 * 60000) rstop("the race did not finish and save within 20 minutes");
-        else runnerStatus = "race " + ((r.count || 0) + 1) + " of " + RUNNER_MAX_RACES + (r.item ? " (" + r.item.planId + ")" : "") + " running";
+        else runnerStatus = "race " + ((r.count || 0) + 1) + " of " + (r.compare ? r.compare.total : RUNNER_MAX_RACES) + (r.item ? " (" + r.item.planId + ")" : "") + " running";
         return;
       }
       if (r.stage === "idle") {
+        if (r.compare) { await comparisonIdle(r, st); return; }
         var bs = RUN.backStep(r, st, location.search, document.body ? document.body.innerText : "", Date.now());
         if (bs === "wait") { runnerStatus = "going back to the lobby"; return; }
         if (bs === "click") {   // never while a race is being recorded: a press in the middle of a race could land on a pit or tyre control
@@ -885,10 +1332,11 @@ var RK = (function () {
         if (st !== "live" && st !== "lobby") { if (Date.now() - (r.t || 0) > 90000) rstop("the game page is not on the Ranked screen (is a race or another page open?)"); return; }
         if (r.nextAsk && Date.now() < r.nextAsk) { runnerStatus = "waiting for a free test, asking again in " + Math.ceil((r.nextAsk - Date.now()) / 1000) + " s"; return; }
         runnerStatus = "asking the sheet for the next test";
-        var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }, r.dry); });
+        var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }, r.dry, r.roomLaps); });
+        if (!stillRunning(r)) return;
         if (got.err) { rstop("could not get the next test (" + got.err + ")"); return; }
         if (got.none) {
-          if (got.retry && (r.waits || 0) < RUNNER_RETRIES) { r.waits = (r.waits || 0) + 1; r.nextAsk = Date.now() + RUNNER_RETRY_MS; rput(r); runnerStatus = "waiting for a free test: " + got.reason; return; }   // the sheet script says another runner holds it
+          if (got.retry && (r.waits || 0) < RUNNER_RETRIES) { r.waits = (r.waits || 0) + 1; r.nextAsk = Date.now() + RUNNER_RETRY_MS; rput(r); runnerStatus = "waiting for a free test: " + got.reason; return; }   // the sheet says another runner holds the last open test: ask again soon instead of stopping
           rstop(got.reason); return;
         }
         r.waits = 0; r.nextAsk = 0;
@@ -920,32 +1368,77 @@ var RK = (function () {
       if (r.stage === "dialog") {
         if (st !== "dialog") { if (Date.now() - r.t > 30000) rstop("the Create room form did not open"); return; }
         runnerStatus = "creating room for " + r.item.planId;
-        var why = await RUN.fillDialog(r.plan, RUNNER_MAP, r.laps, document, 120, RUNNER_SEATS, RUNNER_BOTS);
+        var why = await RUN.fillDialog(r.plan, RUNNER_MAP, r.laps, document, 120, RUNNER_SEATS, RUNNER_BOTS, !!r.compare);
+        if (!stillRunning(r)) return;
         if (why) { rstop(why); return; }
         var cb = RUN.dialogSubmit() || RUN.findBtn(/create room/i); if (!cb) { rstop("no Create room button"); return; }
+        if (r.compare) r.compare.createdLaps = r.laps;
         r.stage = "lobby"; r.t = Date.now(); rput(r); cb.click();
         return;
       }
       if (r.stage === "lobby") {
         if (st !== "lobby") { if (Date.now() - r.t > 30000) rstop("the room lobby did not open"); return; }
         runnerStatus = "setting up " + r.item.planId + " (" + r.item.key.split("|").slice(0, 16).join("|") + ")";
-        var err = await RUN.applyLobby(r.plan);
+        var err = await RUN.applyLobby(r.plan, document, undefined, function () { return stillRunning(r); });
+        if (!stillRunning(r)) return;
         if (err) { rstop("lobby setup did not match the plan: " + err); return; }
         var cerr = await RUN.chooseChassis(r.plan.chassis || RUN.parseKey("1|1|1|1|1|1|1|1|1|1|hard||1|1|1|1|" + RUNNER_CHASSIS).chassis);
+        if (!stillRunning(r)) return;
         if (cerr) { rstop(cerr); return; }
         if (r.dry) { rstop("dry run done: the lobby is set up, nothing was started"); return; }
         var ready = RUN.findBtn(/^ready up$/i); if (ready) { ready.click(); await RUN.sleep(1500); }
+        if (!stillRunning(r)) return;
         var go = RUN.findBtn(/^start$/i);
         if (!go) { rstop("no Start button (is this room hosted by you?)"); return; }
-        r.prev = rec ? raceId(rec) : ""; go.click(); r.stage = "racing"; r.t = Date.now(); r.room = RUN.roomOf(location.search) || r.room || ""; r.roomLaps = r.laps; r.roomPoints = RUNNER_POINTS; rput(r);   // the room's code, to come back to after the flag
+        r.prev = rec ? raceId(rec) : ""; r.verified = false; r.autoNavUntil = 0; r.raceStartedAt = Date.now(); go.click(); r.stage = "racing"; r.t = Date.now(); r.room = RUN.roomOf(location.search) || r.room || ""; r.roomLaps = r.laps; r.roomPoints = RUNNER_POINTS; rput(r);   // the room's code, to come back to after the flag
       }
     } catch (e) { rstop("error: " + e); }
     finally { runnerBusy = false; }
   }
   setInterval(runnerTick, 2500);
 
+  // ===== Map guide: every recorded map, its best build, tyres by race length (4/6/8/10), modes and weather, read from the sheet (action mapguide) =====
+  var mapGuide = null, mapGuideStatus = "", mapGuideAt = 0, mapGuideBusy = false, mapGuideMap = "", rebuildBusy = false, rebuildNote = "";
+  function guideMapName() {   // the map the guide is about: the one set in Settings, else the one being raced
+    var t = rec && rec.hello && (rec.hello.track && (rec.hello.track.name || rec.hello.track.slug) || rec.hello.trackSlug);
+    return RUNNER_MAP || (t ? String(t) : "");
+  }
+  function loadMapGuide(force) {
+    var c = cfg(), want = guideMapName();
+    if (!c.url || !c.key) { mapGuideStatus = "Set the sheet in Settings to see the map guide"; return; }
+    if (mapGuideBusy || (!force && mapGuide && want === mapGuideMap && Date.now() - mapGuideAt < 120000)) return;
+    if (!force && !mapGuide && mapGuideAt && Date.now() - mapGuideAt < 30000) return;   // a failed read is not repeated every second
+    mapGuideBusy = true; mapGuideAt = Date.now(); if (!mapGuide) mapGuideStatus = "Reading the sheet…";
+    post(c.url, { key: c.key, action: "mapguide", map: want }, function (r) {
+      mapGuideBusy = false;
+      if (r && r.ok) { mapGuide = r; mapGuideMap = want; mapGuideStatus = r.maps && r.maps.length ? "" : "No runs recorded yet"; }
+      else if (r && r.error === "not a test workbook") mapGuideStatus = "This sheet is not a test workbook";
+      else if (r && r.error === "bad key") mapGuideStatus = "Map guide: bad key";
+      else if (r && r.error) mapGuideStatus = "Map guide needs the updated Apps Script (" + String(r.error).slice(0, 60) + ")";
+      else mapGuideStatus = "Map guide unavailable" + (netWhy ? ": " + netWhy : "");
+    }, function (why) { mapGuideBusy = false; mapGuideStatus = "Map guide unavailable (" + why + ")"; }, 60000);
+  }
+  function rebuildHistory(force) {   // asks the sheet script to rebuild its facts, derived cells and map index from every recorded race; repeats until it says done
+    if (rebuildBusy) { ctlNote = "A rebuild is already running."; return; }
+    if (rget().on) { ctlNote = "Stop the runner before rebuilding history."; return; }
+    var c = cfg(); if (!c.url || !c.key) { ctlNote = "Set the sheet in Settings first."; return; }
+    rebuildBusy = true; rebuildNote = "Rebuilding history…"; var tot = { rows: 0, filled: 0, facts: 0, calls: 0 };
+    (function step(first) {
+      post(c.url, { key: c.key, action: "rebuild", force: !!(force && first) }, function (r) {
+        if (!r || !r.ok) { rebuildBusy = false; rebuildNote = "Rebuild stopped: " + (r && r.error ? r.error : netWhy || "no answer") + (tot.calls ? " (" + tot.rows + " rows done; press again to continue)" : ""); ctlNote = rebuildNote; return; }
+        tot.calls++; tot.rows += r.rows || 0; tot.filled += r.filled || 0; tot.facts += r.facts || 0;
+        if (r.done || tot.calls >= 100) {
+          rebuildBusy = false; mapGuideAt = 0; mapGuide = null; rebuildNote = (r.done ? "History rebuilt: " : "Rebuild paused (press again to continue): ") + tot.rows + " rows read, " + tot.filled + " blank cells filled, " + tot.facts + " races added to the facts" + (r.errors && r.errors.length ? " (" + r.errors.length + " problem(s): " + String(r.errors[0]).slice(0, 80) + ")" : "");
+          ctlNote = rebuildNote; return;
+        }
+        rebuildNote = "Rebuilding history… " + tot.rows + " rows read" + (r.remaining != null ? ", " + r.remaining + " left" : ""); ctlNote = rebuildNote;
+        setTimeout(function () { step(false); }, 400);
+      }, function (why) { rebuildBusy = false; rebuildNote = "Rebuild stopped: " + why + (tot.calls ? " (" + tot.rows + " rows done; press again to continue)" : ""); ctlNote = rebuildNote; }, 300000);
+    })(true);
+  }
+  function sgn2(x) { return x === null || x === undefined || !isFinite(x) ? "?" : (x > 0 ? "+" : "") + (Math.round(x * 100) / 100).toFixed(2); }
   // ===== On-page controls: every action of the userscript-manager menu, as buttons on the page, so nothing depends on finding the menu =====
-  var ctl = null, ctlStatus = null, ctlSheet = null, ctlNoteEl = null, ctlBody = null, ctlChip = null, ctlNote = "", modal = null;
+  var ctl = null, ctlStatus = null, ctlProgress = null, ctlLast = null, ctlSheet = null, ctlQueue = null, ctlNoteEl = null, ctlBody = null, ctlChip = null, ctlNote = "", modal = null;
   function mk(parent, tag, text, css) { var e = document.createElement(tag); if (text != null) e.textContent = text; if (css) e.style.cssText = css; if (parent) parent.appendChild(e); return e; }
   function cbtn(parent, label, fn) {
     var b = mk(parent, "button", label, "padding:5px 9px;border-radius:8px;border:1px solid #4a4f5a;background:#1d2128;color:#f4f5f8;font:12px system-ui;cursor:pointer;margin:2px 4px 2px 0");
@@ -962,33 +1455,52 @@ var RK = (function () {
     head.addEventListener("click", function () { var open = ctlBody.style.display === "none"; ctlBody.style.display = open ? "" : "none"; GM_setValue("pll_ctl_open", open); });
     if (GM_getValue("pll_ctl_open", true) === false) ctlBody.style.display = "none";
     ctlStatus = mk(ctlBody, "div", "", "padding:2px 0;word-break:break-word");
+    ctlProgress = mk(ctlBody, "div", "", "padding:3px 0;color:#84e7a9;word-break:break-word");
+    ctlLast = mk(ctlBody, "div", "", "padding:2px 0;color:#a4a7b0;word-break:break-word");
     ctlSheet = mk(ctlBody, "div", "", "padding:2px 0;color:#a4a7b0;word-break:break-word");
+    ctlQueue = mk(ctlBody, "div", "", "padding:2px 0;color:#a4a7b0;word-break:break-word");
     ctlNoteEl = mk(ctlBody, "div", "", "padding:2px 0;color:#edb512;word-break:break-word");
     var row = mk(ctlBody, "div", null, "margin-top:6px");
-    cbtn(row, "Start", function () { ctlNote = ""; runnerStart(false); });
+    cbtn(row, "Start new", function () { ctlNote = ""; runnerStart(false); });
+    cbtn(row, "Resume", function () { runnerResume(false); });
     cbtn(row, "Dry run", function () { ctlNote = ""; runnerStart(true); });
     cbtn(row, "Stop", function () { rstop("stopped by you"); });
     var row2 = mk(ctlBody, "div", null, "");
+    cbtn(row2, "Retry unfinished", function () { runnerResume(true); });
+    cbtn(row2, "Retry upload", retryQueuedRun);
+    cbtn(row2, "Save pending backup", savePendingBackup);
     cbtn(row2, "Settings", openSettings);
     cbtn(row2, "Test sheet", function () { ctlNote = "Testing the sheet connection..."; testConnection(function (m) { ctlNote = m; refreshCtl(); }); });
+    var row3 = mk(ctlBody, "div", null, "");
+    cbtn(row3, "Map guide", function () { GM_setValue("pll_guide_open", true); var d = panel && panel.querySelector("details[data-section=mapguide]"); if (d) d.open = true; panelSig = ""; loadMapGuide(true); ctlNote = "Reading the map guide (see Map guide on the right)."; });
+    cbtn(row3, "Rebuild history", function () { rebuildHistory(false); });
   }
   function refreshCtl() {
     if (!ctl) return;
-    var on = !!rget().on;
-    ctlChip.textContent = on ? "RUNNING" : "off"; ctlChip.style.background = on ? "#3a2f08" : "#272b33"; ctlChip.style.color = on ? "#edb512" : "#c2c5cc";
+    var state = rget(), on = !!state.on;
+    ctlChip.textContent = on ? "RUNNING" : state.paused ? "PAUSED" : "off"; ctlChip.style.background = on ? "#3a2f08" : "#272b33"; ctlChip.style.color = on ? "#edb512" : "#c2c5cc";
     ctlStatus.textContent = "Runner: " + runnerStatus + (RUNNER_MAP ? "  |  map: " + RUNNER_MAP : "  |  no map set");
+    ctlProgress.textContent = comparisonProgress(state);
+    ctlLast.textContent = state.lastSaved ? "Last saved: " + state.lastSaved.track + " · " + state.lastSaved.weather + " · " + new Date(state.lastSaved.at).toLocaleTimeString() : "";
     ctlSheet.textContent = "Sheet: " + appStatus + (runStatus ? " | " + runStatus : "");
-    ctlNoteEl.textContent = ctlNote;
+    ctlQueue.textContent = queueSummary();
+    ctlNoteEl.textContent = ctlNote || (!on && state.paused ? state.lastReason || "Comparison paused." : "");
   }
   function openSettings() {
     if (modal) { modal.remove(); modal = null; return; }
     var c = cfg();
     var fields = [
       ["url", "Sheet web app URL (Apps Script, ends in /exec)", c.url], ["key", "Upload key (same as the UPLOAD_KEY script property)", c.key], ["label", "Your name (optional)", c.label],
-      ["map", "Map to test, exactly as its tab is named in PLLRanked (blank = runner off)", RUNNER_MAP], ["startkey", "Start setup key for a map with no runs yet (optional)", RUNNER_START_KEY],
+      ["map", "Map to test, exactly as its tab is named in PLLRanked (blank = runner off)", RUNNER_MAP], ["startkey", "Custom baseline setup key (also used when the sheet has no runs)", RUNNER_START_KEY],
       ["chassis", "Chassis when the plan row has none: formula or v1 capsule", RUNNER_CHASSIS], ["changes", "Changes during the race (optional), e.g. 3:pace=push;4:defend=on", RUNNER_CHANGES],
-      ["seats", "Player seats in the test room (1 = only this account)", String(RUNNER_SEATS)], ["bots", "AI cars in the room (blank = game default)", RUNNER_BOTS], ["max", "Stop by itself after this many races", String(RUNNER_MAX_RACES)],
-      ["points", "Standard setup points: car/driver/crew (rooms are built with these, plan rows are fitted to them)", RUNNER_POINTS]
+      ["seats", "Player seats in the test room (1 = only this account)", String(RUNNER_SEATS)], ["bots", "AI cars in the room (blank = game default)", RUNNER_BOTS], ["max", "Maximum races in normal sheet-plan mode (not comparison mode)", String(RUNNER_MAX_RACES)],
+      ["points", "Standard setup points: car/driver/crew (must match the room)", RUNNER_POINTS],
+      ["room_laps", "New comparison room laps (used for custom baseline or when the sheet has no lap count)", String(RUNNER_ROOM_LAPS)],
+      ["campaign", "Test campaign: sheet (the sheet's own plan), engine, modes, tactics, tyres, chassis or all", CAMPAIGN],
+      ["compare_source", "Comparison baseline: sheet or custom (custom uses the setup key above)", COMPARE_SOURCE],
+      ["compare_repeats", "Races per setup, from 1 to 20", String(COMPARE_REPEATS)],
+      ["compare_offsets", "Engine changes in order; handling changes by the opposite amount", COMPARE_OFFSETS],
+      ["campaign_laps", "Race lengths for the tyre campaign (a room is made for each), like 4,6,8,10", CAMPAIGN_LAPS]
     ];
     modal = mk(document.body, "div", null, "position:fixed;inset:0;z-index:2147483647;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;font:13px system-ui");
     modal.setAttribute("data-pll-ui", "1");
@@ -1005,7 +1517,18 @@ var RK = (function () {
     cbtn(row, "Save", function () {
       var v = {}; Object.keys(inputs).forEach(function (k) { v[k] = inputs[k].value.trim(); });
       if (v.url && !URL_OK.test(v.url)) { msg.textContent = "The URL must start with https://script.google.com/ and end in /exec."; return; }
+      if (rget().on) { msg.textContent = "Stop the runner before changing settings."; return; }
       if (v.points && !/^\d+\s*\/\s*\d+\s*\/\s*\d+$/.test(v.points)) { msg.textContent = "Standard setup points are three numbers like 12/18/8 (car/driver/crew)."; return; }
+      v.campaign = v.campaign.toLowerCase(); v.compare_source = v.compare_source.toLowerCase();
+      var roomLaps = Number(v.room_laps);
+      if (!Number.isInteger(roomLaps) || roomLaps < 1 || roomLaps > 50) { msg.textContent = "New room laps must be a whole number from 1 to 50; the game may apply a smaller limit."; return; }
+      var n = Number(v.compare_repeats);
+      if (CAMPAIGNS.indexOf(v.campaign) < 0 || ["sheet", "custom"].indexOf(v.compare_source) < 0 || !Number.isInteger(n) || n < 1 || n > 20 || !parseCompareOffsets(v.compare_offsets)) { msg.textContent = "Campaign is one of " + CAMPAIGNS.join(", ") + "; baseline is sheet or custom; 1–20 repeats; engine changes are distinct whole numbers from -9 to +9."; return; }
+      if (!parseLapList(v.campaign_laps)) { msg.textContent = "Race lengths are whole numbers from 1 to 50 separated by commas, like 4,6,8,10 (at most 8)."; return; }
+      if ((v.campaign === "engine" || v.campaign === "all") && v.compare_source === "custom") { var check = comparisonKeys(v.startkey, parseCompareOffsets(v.compare_offsets)); if (check.error) { msg.textContent = check.error; return; } }
+      GM_setValue("pll_run_room_laps", roomLaps); RUNNER_ROOM_LAPS = roomLaps;
+      GM_setValue("pll_run_campaign", v.campaign); GM_setValue("pll_run_campaign_laps", v.campaign_laps); GM_setValue("pll_run_compare", v.campaign !== "sheet"); GM_setValue("pll_run_compare_source", v.compare_source); GM_setValue("pll_run_compare_repeats", n); GM_setValue("pll_run_compare_offsets", v.compare_offsets);
+      CAMPAIGN = v.campaign; CAMPAIGN_LAPS = v.campaign_laps; COMPARE_ENABLED = v.campaign !== "sheet"; COMPARE_SOURCE = v.compare_source; COMPARE_REPEATS = n; COMPARE_OFFSETS = v.compare_offsets;
       GM_setValue("pll_app_url", v.url); GM_setValue("pll_app_key", v.key); GM_setValue("pll_app_label", v.label); GM_setValue("pll_run_points", v.points || "12/18/8");
       GM_setValue("pll_run_map", v.map); GM_setValue("pll_run_direct", !!v.map); GM_setValue("pll_run_startkey", v.startkey); GM_setValue("pll_run_chassis", v.chassis || "formula");
       GM_setValue("pll_run_changes", v.changes); GM_setValue("pll_run_seats", Number(v.seats) || 1); GM_setValue("pll_run_bots", v.bots); GM_setValue("pll_run_max", Number(v.max) || 6);
@@ -1027,6 +1550,8 @@ var RK = (function () {
   GM_registerMenuCommand("Test runner: dry run (set up the lobby, do not start)", function () { runnerStart(true); });
   GM_registerMenuCommand("Test runner: start", function () { runnerStart(false); });
   GM_registerMenuCommand("Test runner: stop", function () { rstop("stopped by you"); });
+  GM_registerMenuCommand("Retry pending race upload", retryQueuedRun);
+  GM_registerMenuCommand("Save pending race backup", savePendingBackup);
   GM_registerMenuCommand("Send current race to PLL app", function () {
     if (rec) deliver(rec, true); else alert("No race is currently recorded.");
   });
@@ -1068,7 +1593,8 @@ var RK = (function () {
     if (!panel) {
       panel = document.createElement("div");
       panel.setAttribute("data-pll-ui", "1");
-      panel.style.cssText = "position:fixed;right:12px;bottom:55px;z-index:2147483646;padding:18px;background:#12151b;color:#f4f5f8;border:1px solid #30343d;border-radius:16px;width:340px;max-width:calc(100vw - 60px);max-height:70vh;overflow:auto;box-sizing:border-box;font:12px/1.45 system-ui;box-shadow:0 12px 40px #0008";
+      panel.addEventListener("pointerdown", function () { panelInteractionAt = Date.now(); });
+      panel.style.cssText = "position:fixed;right:12px;bottom:55px;z-index:2147483646;padding:18px;background:#10151a;color:#f4f5f8;border:1px solid #39434e;border-radius:16px;width:360px;max-width:calc(100vw - 30px);max-height:75vh;overflow:auto;box-sizing:border-box;font:13px/1.45 system-ui;box-shadow:0 12px 40px #0009";
     }
     if (!panel.isConnected) document.body.appendChild(panel);
     if (!ctl) buildCtl();
@@ -1112,10 +1638,129 @@ var RK = (function () {
     if (pitWall) warnings.push("Game pit wall: " + pitWall[1] + ". Check conditions before acting.");
     return warnings;
   }
+  // Extrapolate only from this tyre stint. The target of 100 is a reference
+  // observed in recordings; it has not been verified as a tyre failure point.
+  function sampleWear(m) {
+    var h = rec && rec.hello, idx = h && h.myIdx;
+    var length = h && h.track && h.track.length;
+    var wear = value("wear", true), tyre = value("tyre", true), pit = value("pit", true);
+    var distance = Number.isInteger(idx) && Array.isArray(m.s) ? m.s[idx] : null;
+    var tick = m.tick, last = wearHistory[wearHistory.length - 1];
+    if (!Number.isFinite(length) || length <= 0 || !Number.isFinite(distance) ||
+        !Number.isFinite(tick) || !Number.isFinite(wear) || wear < 0 || wear > 100 || tyre == null) {
+      wearHistory = []; return;
+    }
+    if (pit !== null && pit !== 0) { wearHistory = []; return; }
+    if (last && (tyre !== last.tyre || wear < last.wear || distance < last.distance || tick <= last.tick || Date.now() - last.at > 5000)) wearHistory = [];
+    wearHistory.push({ tick: tick, distance: distance, wear: wear, tyre: tyre, at: Date.now() });
+    if (wearHistory.length > 600) wearHistory.shift();
+  }
+  function tyreEstimate() {
+    var current = value("wear", true), length = rec && rec.hello && rec.hello.track && rec.hello.track.length;
+    if (!Number.isFinite(current) || !Number.isFinite(length) || length <= 0 || !wearHistory.length) return null;
+    var end = wearHistory[wearHistory.length - 1];
+    if (Date.now() - end.at > 5000 || current < end.wear || current - end.wear > 3) return null;
+    if (current >= 100) return { reached: true };
+    var start = end;
+    for (var i = wearHistory.length - 2; i >= 0; i--) {
+      var p = wearHistory[i];
+      if ((end.distance - p.distance) / length > 1 || end.at - p.at > 120000) break;
+      start = p;
+    }
+    var laps = (end.distance - start.distance) / length, delta = end.wear - start.wear;
+    if (laps < 0.3 || delta < 2) return null;
+    var remaining = (100 - current) * laps / delta;
+    if (!Number.isFinite(remaining) || remaining < 0) return null;
+    return { laps: remaining, rate: delta / laps };
+  }
+  function wearAccuracyKey(tyre) {
+    var h = rec && rec.hello || {}, track = h.track && (h.track.slug || h.track.name) || h.trackSlug;
+    return track && tyre != null ? String(track).toLowerCase() + "|" + String(tyre) : "";
+  }
+  function wearAccuracy(tyre) {
+    try {
+      var data = GM_getValue("pll_wear_accuracy_v1", {}), a = data && data[wearAccuracyKey(tyre)];
+      if (!Array.isArray(a)) return null;
+      var valid = a.filter(function (n) { return Number.isFinite(n) && n >= 0; });
+      if (!valid.length) return null;
+      return { n: valid.length, mean: valid.reduce(function (x, y) { return x + y; }, 0) / valid.length };
+    } catch (_) { return null; }
+  }
+  // One forecast per observed stint, captured between wear 50 and 80. Compare it
+  // only if this same stint actually reaches raw wear 100; pit/tyre resets discard it.
+  function trackWearAccuracy() {
+    if (!wearHistory.length) { wearPrediction = null; return; }
+    if (wearHistory.length === 1) wearPrediction = null;
+    var end = wearHistory[wearHistory.length - 1], h = rec && rec.hello, length = h && h.track && h.track.length;
+    if (!Number.isFinite(length) || length <= 0) return;
+    if (wearPrediction && !wearPrediction.done && end.wear >= 100) {
+      var error = Math.abs(end.distance - wearPrediction.target) / length;
+      if (Number.isFinite(error) && error <= 50) {
+        try {
+          var data = GM_getValue("pll_wear_accuracy_v1", {});
+          if (!data || typeof data !== "object" || Array.isArray(data)) data = {};
+          var values = Array.isArray(data[wearPrediction.key]) ? data[wearPrediction.key] : [];
+          data[wearPrediction.key] = values.concat([error]).slice(-30); GM_setValue("pll_wear_accuracy_v1", data);
+        } catch (_) {}
+      }
+      wearPrediction.done = true; return;
+    }
+    if (!wearPrediction && end.wear >= 50 && end.wear <= 80) {
+      var estimate = tyreEstimate(), key = wearAccuracyKey(end.tyre);
+      if (estimate && Number.isFinite(estimate.laps) && key) wearPrediction = { key: key, target: end.distance + estimate.laps * length, done: false };
+    }
+  }
+  function mapGuidePanel(panel, element, row, open) {   // the "Map guide" section: all recorded maps, then the chosen map's best build, tyres per race length, modes and weather
+    var box = element(panel, "details", "", "margin-top:12px;color:#d7dde3");
+    box.setAttribute("data-section", "mapguide"); box.open = open;
+    element(box, "summary", "Map guide · recorded maps and best setups", "cursor:pointer;font-weight:700;color:#9da9b5");
+    if (!open) return;
+    loadMapGuide(false);
+    if (mapGuideStatus && !mapGuide) { row(box, "Status", mapGuideStatus); return; }
+    if (!mapGuide) return;
+    var maps = mapGuide.maps || [], g = mapGuide.guide;
+    if (mapGuideStatus) row(box, "Status", mapGuideStatus);
+    element(box, "div", "ALL RECORDED MAPS (" + maps.length + ")", "color:#8f9ba9;font-size:10px;font-weight:750;letter-spacing:1px;margin:10px 0 2px");
+    maps.slice(0, 14).forEach(function (m) {
+      var best = (m.tyres || []).map(function (t) { return t.best ? t.laps + ": " + t.best : t.laps + ": –"; }).join(" · ");
+      var line = element(box, "div", "", "padding:5px 0;border-bottom:1px solid #292f38;line-height:1.35" + (g && g.map === m.map ? ";color:#f4f6f8" : ""));
+      element(line, "div", m.map + " · " + m.runs + " runs · " + m.races + " races", "font-weight:650");
+      element(line, "div", "laps seen " + ((m.laps || []).join(", ") || "–") + (m.weather && m.weather.length ? " · weather " + m.weather.join(", ") : ""), "color:#aeb7c2;font-size:11px");
+      element(line, "div", "best tyre by race length: " + best, "color:#aeb7c2;font-size:11px");
+    });
+    if (maps.length > 14) element(box, "div", "+" + (maps.length - 14) + " more in the sheet's Map guide tab", "color:#8f9ba9;font-size:11px;padding:4px 0");
+    if (!g) { element(box, "div", "No recorded runs for " + (mapGuideMap || "this map") + " yet.", "color:#8f9ba9;font-size:11px;margin-top:8px"); return; }
+    element(box, "div", g.map.toUpperCase() + " · " + g.runs + " runs", "color:#8f9ba9;font-size:10px;font-weight:750;letter-spacing:1px;margin:12px 0 2px");
+    if (g.best) {
+      var b = g.best, stat = function (a) { return (a || []).join("/"); };
+      row(box, "Best build", "car " + stat(b.car) + " · driver " + stat(b.driver) + " · crew " + stat(b.crew));
+      row(box, "Tyre / fuel / chassis", (b.tyre || "?") + " · " + (b.fuelLaps || "default") + " · " + (b.chassis || "?"));
+      row(box, "Strategy / pace / defend", (b.strategy || "–") + " / " + (b.pace || "–") + " / " + (b.defend || "–"));
+      row(box, "Result vs the field", sgn2(b.median) + " s per race · " + b.n + " run(s)" + (b.thin ? " (few)" : ""));
+    } else row(box, "Best build", "Not enough repeated runs yet");
+    element(box, "div", "TYRES BY RACE LENGTH", "color:#8f9ba9;font-size:10px;font-weight:750;letter-spacing:1px;margin:10px 0 2px");
+    (g.tyres || []).filter(function (t) { return t.runs > 0 || [4, 6, 8, 10].indexOf(t.laps) >= 0; }).forEach(function (t) {
+      row(box, t.laps + " laps", t.runs ? (t.best ? t.best + " (" + t.verdict + ")" : "no clear tyre") + " · " + t.runs + " runs" : "no runs yet");
+      (t.rows || []).forEach(function (r) { element(box, "div", r.tyre + " " + sgn2(r.delta) + " s · n=" + r.n + (r.wear != null ? " · wear " + r.wear + "%" : "") + (r.pitted != null ? " · pitted " + r.pitted + "%" : ""), "color:#aeb7c2;font-size:11px;padding:1px 0 1px 10px"); });
+    });
+    var modes = (g.modes || []).filter(function (m) { return m.rows && m.rows.length; });
+    if (modes.length) element(box, "div", "MODES", "color:#8f9ba9;font-size:10px;font-weight:750;letter-spacing:1px;margin:10px 0 2px");
+    modes.forEach(function (m) { row(box, m.name, m.rows.length > 1 ? (m.best || "?") + " (" + m.verdict + ") · " + m.rows.map(function (r) { return r.v + " " + sgn2(r.delta) + " n=" + r.n; }).join(", ") : "only " + m.rows[0].v + " tested"); });
+    if ((g.lapWeather || []).length || (g.changes || []).length) element(box, "div", "WEATHER", "color:#8f9ba9;font-size:10px;font-weight:750;letter-spacing:1px;margin:10px 0 2px");
+    (g.lapWeather || []).forEach(function (w) { row(box, w.state + " laps", (w.best ? w.best + " best · " : "") + w.rows.map(function (r) { return r.tyre + " " + sgn2(r.perLap) + " s/lap (" + r.laps + ")"; }).join(", ")); });
+    (g.changes || []).forEach(function (c) { row(box, c.path.replace(/>/g, " → "), (c.best ? c.best + " best · " : "") + c.rows.map(function (r) { return r.tyre + " " + sgn2(r.delta) + " n=" + r.n; }).join(", ")); });
+    element(box, "div", "Seconds are against the other cars in the same races (negative is faster). Weather cannot be forced, so weather results come only from races where it happened.", "color:#8f9ba9;font-size:11px;line-height:1.4;margin-top:8px");
+  }
+  var panelSig = "", panelBuiltAt = 0, panelEl = null;
   function updatePanel() {
-    if (!mount()) return;
-    // Inspect page warnings before rebuilding the panel; no race text is treated as HTML.
-    if (document.hidden) return;   // nothing to draw in a background tab
+    if (!mount() || document.hidden || Date.now() - panelInteractionAt < 1500) return;
+    var rs0 = rget(), rn = recentTests();   // nothing on the panel changes while none of these do, so an idle panel is not rebuilt every 750 ms
+    var sig = [rec ? rec.n : -1, done ? 1 : 0, !!rec && !done && !!lastMessage && Date.now() - lastMessage <= 5000 ? 1 : 0, appStatus, runStatus, runnerStatus, queueSummary(), rs0.on ? 1 : 0, rs0.paused ? 1 : 0, comparisonProgress(rs0), guideStatus, guide ? guide.races : "", mapGuideStatus, mapGuideAt, mapGuideBusy ? 1 : 0, rebuildNote, rn.length ? rn[0].id : "", rn.length, guideMapName(), rec && !done && warnCache.length ? warnCache.join("|") : ""].join("\u0001");
+    if (sig === panelSig && panelEl === panel && panel.firstChild && Date.now() - panelBuiltAt < 15000) return;
+    panelSig = sig; panelEl = panel; panelBuiltAt = Date.now();
+    var oldSetup = panel.querySelector("details[data-section=setup]"), oldHistory = panel.querySelector("details[data-section=history]"), oldMg = panel.querySelector("details[data-section=mapguide]");
+    var setupOpen = !!(oldSetup && oldSetup.open), historyOpen = !!(oldHistory && oldHistory.open), mgOpen = oldMg ? !!oldMg.open : GM_getValue("pll_guide_open", false) === true;
+    if (oldMg) GM_setValue("pll_guide_open", mgOpen);
     if (rec && !done && Date.now() - warnAt > 3000) { warnCache = gameWarnings(); warnAt = Date.now(); }
     var warnings = rec && !done ? warnCache.slice() : [];
     panel.replaceChildren();
@@ -1123,70 +1768,93 @@ var RK = (function () {
       var e = document.createElement(tag); e.textContent = text == null ? "" : String(text);
       if (style) e.style.cssText = style; parent.appendChild(e); return e;
     }
-    function row(label, val) {
-      var r = element(panel, "div", "", "display:flex;justify-content:space-between;gap:10px;padding:4px 0");
-      element(r, "span", label, "color:#a4a7b0"); element(r, "span", val, "text-align:right");
+    function row(parent, label, val) {
+      var r = element(parent, "div", "", "display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:8px 0;border-bottom:1px solid #292f38");
+      element(r, "span", label, "color:#aeb7c2;flex:0 0 auto");
+      element(r, "span", val, "color:#f4f6f8;font-weight:650;text-align:right;overflow-wrap:anywhere");
     }
-    function section(name) { element(panel, "div", name, "border-top:1px solid #30343d;padding-top:12px;margin-top:12px;margin-bottom:7px;font-weight:650;font-size:12px"); }
-    function metric(label, val, pct, color) {
-      row(label, val);
-      var track=element(panel,"div","","height:6px;border-radius:6px;background:#30343d;margin:2px 0 8px;overflow:hidden");
-      if (typeof pct === "number" && isFinite(pct)) element(track,"div","","height:100%;border-radius:6px;width:"+Math.max(0,Math.min(100,pct))+"%;background:"+color);
-    }
-    var header=element(panel,"div","","display:flex;justify-content:space-between;align-items:center;gap:8px");
-    element(header,"strong","PLL Assistant","font-size:20px;letter-spacing:-.3px");
-    var state = !rec ? "Waiting" : done ? "Finished" : (!lastMessage || Date.now()-lastMessage>5000) ? "Paused" : "Live";
-    element(header,"span",state,"border-radius:20px;padding:3px 9px;background:"+(state==="Live"?"#123a28;color:#45de87":"#272b33;color:#c2c5cc"));
-    element(panel,"div",rget().on?"TEST RUNNER ON (it clicks room and lobby buttons)":"ADVISORY · READ ONLY",rget().on?"color:#edb512;font-size:10px;letter-spacing:.7px;margin-top:6px":"color:#a4a7b0;font-size:10px;letter-spacing:.7px;margin-top:6px");
-    if (!rec) { section("Race"); row("Status","Waiting for race"); section("Upload"); row("App",appStatus); if(runStatus) row("Runs",runStatus); if(runnerAvailable()) row("Runner",runnerStatus); return; }
-    var h=rec.hello||{}, stats=h.youStats||{}, car=stats.stats||{}, driver=stats.driver||{}, crew=stats.crew||{};
-    var paused = !done && (!lastMessage || Date.now()-lastMessage>5000);
+    function section(name) { element(panel, "div", name.toUpperCase(), "color:#8f9ba9;font-size:10px;font-weight:750;letter-spacing:1.2px;margin:18px 0 4px"); }
+    var h = rec && rec.hello || {}, live = !!rec && !done && !!lastMessage && Date.now()-lastMessage <= 5000;
+    var state = !rec ? "Waiting" : done ? "Finished" : live ? "Live" : "Paused";
+    var head = element(panel,"div","","display:flex;align-items:center;justify-content:space-between;gap:12px;border-left:3px solid #49e890;padding-left:11px");
+    element(head,"strong","PLL Assistant", "font-size:21px;letter-spacing:-.5px;line-height:1.15");
+    element(head,"span",state,"font-size:11px;font-weight:700;border-radius:20px;padding:4px 9px;white-space:nowrap;"+(live?"background:#163d2a;color:#63f6a0":"background:#252b33;color:#bbc4cd"));
+    element(panel,"div",rget().on ? "TEST RUNNER ACTIVE · CONTROLS ON LEFT" : "RACE ADVISORY · CONTROLS ON LEFT","font-size:10px;letter-spacing:1px;color:"+(rget().on?"#f0c46b":"#8f9ba9")+";margin:10px 0 0");
     section("Race");
-    row("Track",(h.track && h.track.name)||h.trackSlug||"Unknown");
-    row("Position / lap / gap","Not verified");
-    if (done || paused) {
-      row("Status",done?"Race finished":"Telemetry paused or stale");
-    } else {
-      var tyre=value("tyre",true), wear=value("wear",true), pressure=value("press",true), fuel=value("fuel",true), nitro=value("nitro",true), pit=value("pit",true), wx=value("wx",false);
-      metric("Tire wear (raw)",show(wear),wear,"#edb512");
-      metric("Pressure",show(pressure,"%"),pressure,"#2bc872");
-      row("Tire",tyre===null?"Unknown":(tyreNames[tyre]||"Code "+tyre));
-      row("Fuel",show(fuel," laps"));
-      row("Nitro",show(nitro));
-      row("Pit",pit===null?"Unknown":pit===4?"Pit exit (code 4)":"Code "+pit);
-      var out=wx && wx.out || {}, weather=wx ? show(out.now==null?null:out.now) : h.v7 && h.v7.weather===false ? "Disabled" : "Unknown";
-      if (wx && out.next != null) weather += " → "+out.next+(out.inS!=null?" in "+out.inS+"s":"");
-      row("Weather",weather);
-      if (wx) row("Track line / off (raw)",show(wx.line==null?null:wx.line)+" / "+show(wx.off==null?null:wx.off));
-      if(wx && out.now==="dry") element(panel,"div","Dry air does not mean dry track.","color:#a4a7b0;margin-top:5px");
-      section("Advice");
-      if (wx && typeof out.next==="string" && out.next) warnings.push("Forecast: "+out.next+(typeof out.inS==="number" && isFinite(out.inS) && out.inS>=0?" in about "+out.inS+"s":" expected")+". Check track conditions.");
-      if (guide && guide.podiumStops != null) warnings.push("League history: podium finishers here made about " + guide.podiumStops + " stop(s). An observation from past races, not advice.");
-      if (!warnings.length) warnings.push("Check fuel, tires and the game pit wall.");
-      warnings.forEach(function(w){element(panel,"div",w,"padding:4px 0;color:#e0e2e7")});
-    }
-    section("Starting setup");
-    row("Car",setupLine(car,[["Eng","engine"],["Hdl","handling"],["Aero","aero"],["Rel","reliability"]]));
-    row("Driver",setupLine(driver,[["Pace","pace"],["Focus","focus"],["Ctrl","control"],["Race","racecraft"],["Int","intellect"],["Nerve","nerve"]]));
-    row("Crew",setupLine(crew,[["Tyre","tyreGun"],["Fuel","fuelRig"],["Mech","mechanics"],["Calm","calm"]]));
-    row("Starting tires / fuel",show(stats.tyres==null?null:stats.tyres)+" / "+show(stats.fuelStart==null?null:stats.fuelStart));
-    section("League history (your sheet)");
-    if (guide) {
-      if (!guide.races) row("Races logged here", "None yet");
+    if (!rec) row(panel,"Status","Waiting for race");
+    else {
+      row(panel,"Track",(h.track && h.track.name)||h.trackSlug||"Unknown");
+      if (!live) row(panel,"Status",done?"Race finished":"Telemetry paused or stale");
       else {
-        row("Races logged here", guide.races + (guide.laps ? " (" + guide.laps + " laps)" : ""));
-        if (guide.record) row("Lap record", guide.record.lap + "s · " + guide.record.racer);
-        if (guide.winnerBest != null) row("Winners' best lap (avg)", guide.winnerBest + "s");
-        if (guide.podiumStops != null) row("Podium stops (avg)", guide.podiumStops);
-        if (guide.topSpeed != null) row("Top speed seen", guide.topSpeed);
-        if (guide.mine && guide.mine.races) row("You here", guide.mine.races + " race(s), best " + (guide.mine.best == null ? "?" : guide.mine.best + "s") + ", avg finish " + (guide.mine.avgFinish == null ? "?" : guide.mine.avgFinish));
+        var tyre=value("tyre",true), wear=value("wear",true), pressure=value("press",true), fuel=value("fuel",true), nitro=value("nitro",true), pit=value("pit",true), wx=value("wx",false);
+        var out=wx && wx.out || {}, estimate=tyreEstimate();
+        row(panel,"Tyre",tyre===null?"Unknown":(tyreNames[tyre]||"Code "+tyre));
+        row(panel,"Wear (raw)",show(wear));
+        var card=element(panel,"div","","margin:12px 0;padding:12px;border:1px solid #3f8964;border-radius:10px;background:#12291f");
+        element(card,"div","ESTIMATED TYRE LIFE","font-size:10px;letter-spacing:1px;font-weight:750;color:#a8dfc0");
+        element(card,"div",estimate ? (estimate.reached ? "Wear 100 reached" : "~" + (Math.round(estimate.laps*10)/10).toFixed(1) + " laps to wear 100") : "Learning…","font-size:17px;line-height:1.3;font-weight:750;color:#f4fff8;margin:5px 0");
+        element(card,"div",estimate ? "Based on recent wear. 100 is a reference, not a verified failure point." : "Needs recent distance and wear on the same tyres.","font-size:11px;color:#b7cbbc;line-height:1.4");
+        var accuracy = wearAccuracy(tyre);
+        element(card,"div",accuracy ? ("Past estimates on this track and tyre: average error " + accuracy.mean.toFixed(1) + " laps (" + accuracy.n + " " + (accuracy.n === 1 ? "stint" : "stints") + "). " + (accuracy.n < 3 ? "Few samples. " : "") + "Only stints reaching wear 100 count.") : "Accuracy history: no stints have reached wear 100 yet.","font-size:11px;color:#b7cbbc;line-height:1.4;margin-top:7px");
+        row(panel,"Fuel",show(fuel," laps"));
+        row(panel,"Pressure",show(pressure,"%"));
+        row(panel,"Nitro",show(nitro));
+        row(panel,"Pit",pit===null?"Unknown":pit===4?"Pit exit (code 4)":"Code "+pit);
+        var weather=wx ? show(out.now==null?null:out.now) : h.v7 && h.v7.weather===false ? "Disabled" : "Unknown";
+        row(panel,"Weather",weather);
+        if (wx && out.next != null) row(panel,"Forecast",String(out.next)+(Number.isFinite(out.inS) && out.inS>=0?" in "+out.inS+"s":""));
+        if (wx) row(panel,"Track line / off (raw)",show(wx.line==null?null:wx.line)+" / "+show(wx.off==null?null:wx.off));
+        section("Advice");
+        if (wx && typeof out.next === "string" && out.next && out.next !== out.now) warnings.push("Forecast: "+out.next+(Number.isFinite(out.inS) && out.inS>=0?" in about "+out.inS+"s":" expected")+". Check track conditions.");
+        if (estimate && !estimate.reached && estimate.laps <= 1) warnings.push("Recent wear projects to 100 in about "+(Math.round(estimate.laps*10)/10).toFixed(1)+" laps. Check tyres and pit options.");
+        if (estimate && estimate.reached) warnings.push("Wear has reached the 100 reference. Check your tyres and the game’s guidance.");
+        if (Number.isFinite(fuel)) warnings.push("Fuel shows "+fuel+" laps; compare it with the distance remaining.");
+        if (wx && out.now === "dry" && (Number(wx.line)>0 || Number(wx.off)>0)) warnings.push("Rain has stopped, but the track may still be wet.");
+        if (!warnings.length) warnings.push("Monitor tyres, fuel, weather and the game pit wall.");
+        var advice=element(panel,"div","","background:#142a20;border:1px solid #365c48;border-left:3px solid #49e890;border-radius:9px;padding:8px 11px;margin-top:8px");
+        warnings.forEach(function(w){ element(advice,"div","•  "+w,"padding:4px 0;color:#e6f4eb;line-height:1.4;overflow-wrap:anywhere"); });
       }
-    } else row("Status", guideStatus || "Not loaded");
-    section("Recording");
-    row("App",appStatus);
-    if(runStatus) row("Runs",runStatus);
-    if(runnerAvailable()) row("Runner",runnerStatus);
-    element(panel,"div","Advisory only. You control the car.","color:#a4a7b0;margin-top:10px");
+      var stats=h.youStats||{}, car=stats.stats||{}, driver=stats.driver||{}, crew=stats.crew||{};
+      var setup=element(panel,"details","","margin-top:16px;color:#d7dde3");
+      setup.setAttribute("data-section", "setup"); setup.open = setupOpen;
+      element(setup,"summary","Starting setup","cursor:pointer;font-weight:700;color:#9da9b5");
+      row(setup,"Car",setupLine(car,[["Eng","engine"],["Hdl","handling"],["Aero","aero"],["Rel","reliability"]]));
+      row(setup,"Driver",setupLine(driver,[["Pace","pace"],["Focus","focus"],["Ctrl","control"],["Race","racecraft"],["Int","intellect"],["Nerve","nerve"]]));
+      row(setup,"Crew",setupLine(crew,[["Tyre","tyreGun"],["Fuel","fuelRig"],["Mech","mechanics"],["Calm","calm"]]));
+      row(setup,"Starting tyres / fuel",show(stats.tyres==null?null:stats.tyres)+" / "+show(stats.fuelStart==null?null:stats.fuelStart));
+      var history=element(panel,"details","","margin-top:12px;color:#d7dde3");
+      history.setAttribute("data-section", "history"); history.open = historyOpen;
+      element(history,"summary","League history","cursor:pointer;font-weight:700;color:#9da9b5");
+      if (guide) {
+        row(history,"Races logged here",guide.races ? guide.races+(guide.laps?" ("+guide.laps+" laps)":"") : "None yet");
+        if (guide.record) row(history,"Lap record",guide.record.lap+"s · "+guide.record.racer);
+        if (guide.winnerBest != null) row(history,"Winners' best lap (avg)",guide.winnerBest+"s");
+        if (guide.podiumStops != null) row(history,"Podium stops (avg)",guide.podiumStops);
+        if (guide.topSpeed != null) row(history,"Top speed seen",guide.topSpeed);
+        if (guide.mine && guide.mine.races) row(history,"You here",guide.mine.races+" race(s), best "+(guide.mine.best==null?"?":guide.mine.best+"s")+", avg finish "+(guide.mine.avgFinish==null?"?":guide.mine.avgFinish));
+      } else row(history,"Status",guideStatus||"Not loaded");
+    }
+    mapGuidePanel(panel, element, row, mgOpen);
+    var recent = recentTests();
+    if (recent.length) {
+      section("Recent confirmed test results");
+      element(panel,"div","Saved on this browser · full race details are also sent to the spreadsheet.","color:#8f9ba9;font-size:11px;line-height:1.4");
+      recent.slice(0,3).forEach(function (x) {
+        var box = element(panel,"div","","margin-top:9px;padding:9px;border:1px solid #303a42;border-radius:8px;background:#151d21");
+        element(box,"div",(x.track || "Unknown track") + " · " + (x.position == null ? "result unknown" : "P" + x.position),"font-weight:700;color:#f4f6f8");
+        element(box,"div",(x.laps == null ? "Laps unknown" : x.laps + " laps") + " · " + (x.weather || "Weather unknown") + (x.weatherChanged ? " (changed)" : ""),"color:#b6c2c8;margin-top:3px");
+        var st=x.setup||{};
+        if (st.Engine != null || st.Handling != null) element(box,"div","Engine " + (st.Engine == null ? "?" : st.Engine) + " · Handling " + (st.Handling == null ? "?" : st.Handling),"color:#b6c2c8;margin-top:3px");
+        element(box,"div","Opponents: " + (x.opponents && x.opponents.length ? x.opponents.join(", ") : "Unknown"),"color:#9baab1;margin-top:3px;overflow-wrap:anywhere");
+      });
+    }
+    section("Recording & runner");
+    row(panel,"Spreadsheet",appStatus);
+    row(panel,"Upload queue",queueSummary());
+    if(runStatus) row(panel,"Runs",runStatus);
+    if(runnerAvailable() || rget().on || rget().paused) row(panel,"Test runner",runnerStatus);
+    if(rget().compare) row(panel,"Progress",comparisonProgress(rget()));
+    element(panel,"div","Use the separate runner controls to start, stop or change settings.","color:#8f9ba9;font-size:11px;margin-top:10px;line-height:1.4");
   }
   var gameWs = null;
   var nativeSend = NativeWS.prototype.send;
@@ -1219,6 +1887,8 @@ var RK = (function () {
   ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach(function (key) { PLLWS[key] = NativeWS[key]; });
   page.WebSocket = PLLWS;
   setInterval(updatePanel, 750);
+  setInterval(drainRunQueue, 10000);
+  setTimeout(drainRunQueue, 1000);
   // A stalled stream remains paused. Use the menu to save a partial recording.
 })(
   // The script keeps working when a userscript manager (or a reformatted copy) does not provide a GM_ function: settings fall back to the page's own storage, the menu to nothing, requests to fetch.

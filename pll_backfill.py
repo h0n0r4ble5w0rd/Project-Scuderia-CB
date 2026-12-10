@@ -36,7 +36,7 @@ def plan(values, cand):
         if not r or not get(r, "Run #") or get(r, "Car model"):
             continue
         fl = TL._f(get(r, "Fastest Lap"))
-        hit = [x for x in cand.get(get(r, "Race ID"), []) if fl is not None and abs(fl - x["fastest"]) < 0.002]
+        hit = [x for x in cand.get(get(r, "Race ID"), []) if fl is not None and x["fastest"] is not None and abs(fl - x["fastest"]) < 0.002]
         if hit:
             out.append((n, TL.tail_cells(hit[0])[len(TL.TAIL_HEADER) - len(TL.EXTRA_HEADER):]))
     return out

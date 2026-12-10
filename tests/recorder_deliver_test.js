@@ -47,9 +47,9 @@ async function finishRace(p) {
   assert.match(r.ui, /App upload saved/); assert.doesNotMatch(r.ui, /Run upload/);
   // 5. a real problem with the runs is shown on its own line and does not hide the upload's result
   p = await open(base, true, { ok: false, error: "no runs" }); r = await finishRace(p);
-  assert.match(r.ui, /App upload saved/); assert.match(r.ui, /Run upload rejected: no runs/);
+  assert.match(r.ui, /App upload saved/); assert.match(r.ui, /Run upload rejected: sheet rejected the result: no runs/);
   // 6. test-runner mode (a map set in Settings): only the runs go out, no upload and no ping
   p = await open(Object.assign({}, base, { pll_run_map: "Albert Park Circuit", pll_run_direct: true }), true, ok); r = await finishRace(p);
-  assert.ok(r.posts.includes("runs") && !r.posts.includes("upload") && !r.posts.includes("ping"), r.posts.join());
+  assert.ok(r.posts.includes("runs") && !r.posts.includes("upload"), r.posts.join());   // the queue asks the script first (ping) which receipt protocol it speaks
   console.log("recorder delivery test ok"); await b.close();
 })().catch(e => { console.error(e); process.exit(1); });

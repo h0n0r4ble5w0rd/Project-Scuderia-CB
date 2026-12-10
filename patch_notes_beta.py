@@ -1,9 +1,18 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.70"
+BETA_VERSION = "1.0-alpha.71"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.71", tag="ALPHA", date="Dec 10", series="1.0 Alpha", title="Map guide, test campaigns and a history rebuild",
+         added=["**Test runner:** campaigns beyond the engine and handling comparison: strategy, pace and defend modes, one-input tactics, chassis, tyre compounds at each ranked race length, or all of them in one run. A setup is never played twice, and a new room is made when the race length changes.",
+                "**Map guide:** every recorded map with its best build, the best tyre for each race length, the modes and what the weather did, shown beside the race and written to a Map guide tab.",
+                "**Rebuild history:** a button that fills in the details of older races from what was recorded, so they count in the guide and the planner too.",
+                "**Test planner:** once calibration is done, a few extra tests per round cover tyre choices at race lengths that have little data."],
+         fixed=["After a race the recorder now says which map tabs and plan rows it added or ticked.",
+                "A runner whose last test is held by another runner waits and asks again instead of stopping.",
+                "**Backend fixes:** sheet script and runner brought up to date."],
+         improved=["Recorder 4.12. The recording panel only redraws when something on it changed. The sheet script keeps a per-race facts tab that the guide and planner read."]),
     dict(v="1.0-alpha.70", tag="ALPHA", date="Dec 10", series="1.0 Alpha", title="Wider test rounds, and a runner that no longer gives up",
          added=["**Test planner:** each round now tests many more setups. Other setups are run more than once, setups close to the leader get follow-up runs, and experiments change two inputs at a time, including pit crew points, tactics and the driver stats.",
                 "**Test planner:** the ranking uses steady-weather runs, so wet and changing weather no longer hides real differences. A setup needs several runs before it can take the lead."],
