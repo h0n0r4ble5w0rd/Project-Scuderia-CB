@@ -1,9 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.69"
+BETA_VERSION = "1.0-alpha.70"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.70", tag="ALPHA", date="Dec 10", series="1.0 Alpha", title="Wider test rounds, and a runner that no longer gives up",
+         added=["**Test planner:** each round now tests many more setups. Other setups are run more than once, setups close to the leader get follow-up runs, and experiments change two inputs at a time, including pit crew points, tactics and the driver stats.",
+                "**Test planner:** the ranking uses steady-weather runs, so wet and changing weather no longer hides real differences. A setup needs several runs before it can take the lead."],
+         fixed=["A runner could stop for good when the only tests left were waiting for weather. It now plans a new round, and a runner that finds every test taken by another runner waits and asks again.",
+                "**Backend fixes:** sheet script and runner brought up to date."],
+         improved=["Recorder 3.8. The sheet script also accepts race receipts from recorders that send them."]),
     dict(v="1.0-alpha.69", tag="ALPHA", date="Dec 9", series="1.0 Alpha", title="Two test runners at once, and standard setup points",
          added=["**Test runner:** a Standard setup points setting (car / driver / pit crew). Rooms are built with exactly those points and the sheet fits every plan row to them, so a row that uses a different total is adjusted instead of stopping the run. Extra points go to Handling first, then Engine, then Aero; points taken away come off in the reverse order."],
          fixed=["Two runners on different maps could leave tests claimed with nobody running them. A runner now gives back the test it was holding when it stops, and a dead one when it asks again. When nothing is free, the message says who holds the open tests.",

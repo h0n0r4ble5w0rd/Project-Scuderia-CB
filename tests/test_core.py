@@ -353,7 +353,7 @@ def test_testloop_plan():
     runs = cal + [run(key("Soft", 20), 85.0), run(key("Hard", 20), 86.0), run(key("Hard", 20), 86.1), run(key("Hard", 20), 86.0), run(key("Soft", 20), 85.1, w="wet")]
     plan = T.plan_round(runs, [])
     kinds = [r[3] for r in plan]
-    assert plan[0][2] == key("Soft", 20) and kinds.count("none (leader)") >= 7 and any("Medium" in k for k in kinds)
+    assert plan[0][2] == key("Soft", 20) and kinds.count("none (leader)") == 2 and any("Medium" in k for k in kinds)   # the leader (7 runs) is repeated twice, everything else goes to other setups
     assert not any("Hard" in k for k in kinds)                                                     # Hard has 3 runs and is clearly behind: not tested again
     wet = runs + [run(key("Hard", 20), 90.0, w="storm")]
     assert any(r[5] == "Waiting: weather storm" for r in T.plan_round(wet, [], force=True))      # a weather the leader never ran in is queued to wait for it
@@ -362,6 +362,49 @@ def test_testloop_plan():
     assert i is not None and plan[i][2] == key("Soft", 20)
     assert T.match_plan([["1", "CAL", "(your usual setup, the same in both cars)", "", "", "Pending"]], "anything") == 0
     assert T.runs_from_sheet([["Run #"] + ["x"] * 15 + ["a"], []]) == []
+
+
+def test_testloop_plan_scope():
+    """A round tests many setups, each more than once; steady weather decides the ranking; a lucky single run does not take over; waiting rows never hold a round up."""
+    import pll_testloop as T
+    base = "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1|formula|Balanced|Balanced|Off"
+    alt = "6|7|2|1|10|1|1|1|1|10|hard||6|4|1|1|formula|Balanced|Balanced|Off"
+    mk = lambda k, d, w="dry", ch=False, pid="": {"key": k, "comp": "", "fuel": None, "median": 30 + d, "delta": d, "weather": w, "changed": ch, "round": 1, "plan_id": pid, "race": "", "disturbed": False}
+    cal = [mk(base, d, pid="CAL") for d in (0.1, -0.1, 0.2, -0.2, 0.0, 0.1)]
+    steady = [mk(base, d) for d in (-0.3, -0.2, -0.4, -0.1, -0.3, -0.2, -0.25, -0.35, -0.3, -0.3, -0.2, -0.3, -0.25, -0.3)]
+    runs = cal + steady + [mk(alt, -2.5)] + [mk(base, 11.0, "rain"), mk(base, 12.0, "heavy"), mk(base, 9.0, "dry", True), mk(alt, -3.0, "fog")]
+    sr = T.stable(runs)
+    assert len(sr) == 22 and T.noise_floor(runs) > 3 and T.noise_floor(sr) < 1                       # wet and changing-weather runs are what made the noise floor 6 s
+    assert T.leader(T.stats(sr, T.noise_floor(sr))) == base                                            # alt has one lucky run: it needs 3 before it can lead
+    short = [mk(base, -0.3)] * 3 + [mk(base, 11.0, "rain")]
+    assert len(T.stable(short)) == 4                                                                   # too few steady runs: every run counts
+    plan = T.plan_round(runs, [], map_name="M")
+    rows = [r for r in plan if not str(r[5]).startswith("Waiting")]
+    assert len(rows) <= T.BUDGET and [r[2] for r in rows].count(base) == 1                             # 20 runs on the leader: it is repeated once
+    assert [r[2] for r in rows].count(alt) == 2 and any(r[4].startswith("Follow-up") and r[3] == "Engine 7 to 6, Aero 1 to 2" for r in rows)   # the promising setup (two runs) is run again, twice
+    counts = {}
+    for r in rows:
+        counts[r[2]] = counts.get(r[2], 0) + 1
+    assert all(c == 2 for k, c in counts.items() if k != base) and len(counts) >= 6                    # every other setup gets 2 runs, and there are many of them
+    whys = " ".join(r[4] for r in rows)
+    assert "Challenger:" in whys and "Experiment:" in whys                                             # one-input changes and bigger experiments
+    assert rows[0][2] == base and len({r[2] for r in rows[:len(counts)]}) == len(counts)               # the first pass runs each setup once before any is repeated
+    kinds = {T._kind(r[3]) for r in rows if r[3] != "none (leader)" and r[4].startswith("Challenger")}
+    assert len(kinds) >= 3                                                                            # car, tactics, tyres, pit crew, driver: not one kind only
+    ex = T.explore(base)
+    assert any(w == "Aero 1 to 3, Handling 7 to 5" or w == "Handling 7 to 5, Aero 1 to 3" for _, w in ex) and any(w.startswith("Tire 6 to 4") for _, w in ex)
+    assert any(w.startswith("Strategy Balanced to") and "Pace mode Balanced to" in w for _, w in ex)
+    nb = [w for _, w in T.neighbours(base)]
+    assert any(w.startswith("Tire 6 to 7, Fuel 4 to 3") for w in nb), nb                              # pit crew points are tested too
+    assert T.describe(base, alt) == "Engine 7 to 6, Aero 1 to 2"
+    # a weather the leader never ran in is queued once; that waiting row (or a stale one) never blocks the next round
+    waiting = [r for r in plan if str(r[5]).startswith("Waiting")]
+    assert [r[5] for r in waiting] == ["Waiting: weather fog"] and waiting[0][2] == base
+    open_rows = [["2", "R2-1", base, "none (leader)", "x", "Waiting: weather fog", "M"]]
+    again = T.plan_round(runs, open_rows, map_name="M")
+    assert again and not any(str(r[5]).startswith("Waiting") for r in again)
+    assert T.plan_round(runs, open_rows + [["2", "R2-2", base, "none", "x", "Pending", "M"]], map_name="M") == []   # an unfinished test still holds the round
+    assert T.plan_round(runs, open_rows + [["2", "R2-2", base, "none", "x", "Running since 2026-01-01 00:00 UTC by A", "M"]], map_name="M") == []
 
 
 def test_testloop_maps_and_intel():

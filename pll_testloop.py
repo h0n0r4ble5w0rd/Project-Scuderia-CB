@@ -13,6 +13,14 @@ import pll_merge as PM
 SETUP_COLS = ["Engine", "Handling", "Aero", "Reliability", "Pace", "Focus", "Control", "Craft", "Intel", "Nerve", "Tire Compound", "Fuel Laps", "Tire", "Fuel", "Mechanic", "Composure"]
 TYRES = {0: "Soft", 1: "Medium", 2: "Hard", 3: "Intermediate", 4: "Wet"}
 CAL_NEEDED = 6
+# How a round is built (mirrored in tools/pll_upload.gs planRound_; tests/node_plan_parity.py keeps the two identical)
+BUDGET = 16        # runs in a round, at most
+REPS = 2           # runs a challenger gets each time it is planned: a setup is never judged on one lap time
+LEAD_MIN = 3       # runs a setup needs before it can be the leader (a lucky single run must not take over the repeats)
+MAX_RUNS = 10      # a challenger that is still close to the leader is followed up until it has this many runs
+FOLLOW, NEIGH, EXPLORE = 2, 3, 2   # setups per round: promising ones that need more runs, untested one-input changes, bigger experiments
+STABLE_MIN = 8     # rank on runs from steady weather once there are this many; before that every run counts
+WET_WORDS = ("rain", "heavy", "drizzle", "storm", "wet", "shower")
 PLAN_HEADER_ROW = 10   # the Plan tab's table header; queue rows start on the next row
 
 
@@ -434,7 +442,7 @@ def runs_from_sheet(values):
         dmg, con, mis = _f(get(r, "Max damage")), _f(get(r, "Contacts")), _f(get(r, "Mistakes"))
         out.append({"key": key, "comp": str(r[11]).strip() if len(r) > 11 else "", "fuel": _f(r[12]) if len(r) > 12 else None, "median": _f(get(r, "Clean median")),
                     "delta": (_f(get(r, "Clean median")) - _f(get(r, "Other car avg lap"))) if _f(get(r, "Clean median")) is not None and _f(get(r, "Other car avg lap")) is not None else None,
-                    "weather": get(r, "Weather"), "round": _f(get(r, "Round")), "plan_id": get(r, "Plan ID"), "race": get(r, "Race ID"),
+                    "weather": get(r, "Weather"), "changed": get(r, "Weather changed?").lower() == "yes", "round": _f(get(r, "Round")), "plan_id": get(r, "Plan ID"), "race": get(r, "Race ID"),
                     "disturbed": bool((con or 0) > 0 or (dmg or 0) > 0 or get(r, "DNF").lower() == "yes"), "mistakes": mis})
     cars = {}
     for o in out:
@@ -492,8 +500,22 @@ def noise_floor(runs):
     return max(got) if got else None
 
 
-def leader(st):
-    return min(st, key=lambda k: st[k]["score"]) if st else None
+def is_wet(w):
+    w = str(w or "").lower()
+    return any(x in w for x in WET_WORDS)
+
+
+def stable(runs):
+    """The runs a ranking should rest on: weather that did not change during the race and was not wet. A wet or changing race moves one lap by 5 to 12 s and the other car does not move with it
+    (tyres), so a few of them make the noise floor so large that no setup can ever be told apart. Until there are STABLE_MIN such runs every run counts."""
+    s = [r for r in runs if not r.get("changed") and not is_wet(r.get("weather"))]
+    return s if len(s) >= STABLE_MIN else list(runs)
+
+
+def leader(st, min_runs=LEAD_MIN):
+    """The best score among setups with at least `min_runs` runs (a single lucky run does not lead); when none has that many, the best score of all."""
+    pool = {k: v for k, v in st.items() if v["n"] >= min_runs} or st
+    return min(pool, key=lambda k: pool[k]["score"]) if pool else None
 
 
 def neighbours(key, compounds=("Soft", "Medium", "Hard"), fuel_step=2):
@@ -514,7 +536,7 @@ def neighbours(key, compounds=("Soft", "Medium", "Hard"), fuel_step=2):
                 q = list(p)
                 q[11] = str(int(f + d)) if float(f + d).is_integer() else str(f + d)
                 out.append(("|".join(q), f"Fuel Laps {p[11]} to {q[11]}"))
-    for lo, hi, group in ((0, 4, "car"), (4, 10, "driver")):   # move one point between two inputs of a group (the totals stay the same, each stays 1 to 10)
+    for lo, hi, group in ((0, 4, "car"), (4, 10, "driver"), (12, 16, "crew")):   # move one point between two inputs of a group (the totals stay the same, each stays 1 to 10)
         for a in range(lo, hi):
             for b in range(lo, hi):
                 x, y = _f(p[a]), _f(p[b])
@@ -532,51 +554,141 @@ def neighbours(key, compounds=("Soft", "Medium", "Hard"), fuel_step=2):
     return out
 
 
-def plan_round(runs, plan_rows, budget=10, leader_share=0.7, compounds=("Soft", "Medium", "Hard"), fuel_step=2, force=False, map_name=""):
-    """The next round of tests -> list of [Round, Plan ID, Setup key, Input changed, Why, Status]. Empty while the last round is unfinished (unless force).
+NAMES = SETUP_COLS + EXTRA_COLS
+
+
+def describe(a, b):
+    """What differs between two setup keys, in the Plan tab's words: 'Aero 1 to 2, Engine 7 to 6'."""
+    pa, pb = a.split("|"), b.split("|")
+    return ", ".join(f"{NAMES[i]} {pa[i].strip() or '?'} to {pb[i].strip() or '?'}" for i in range(min(len(pa), len(pb), 20)) if pa[i].strip() != pb[i].strip())
+
+
+def explore(key):
+    """Bigger steps than one input, so the tests are not only the leader's immediate neighbours: two points moved at once inside a group (car, driver, pit crew), or strategy and pace mode both changed.
+    -> [(key, input changed)]"""
+    p = key.split("|")
+    if len(p) not in (16, 20):
+        return []
+    out = []
+    for lo, hi in ((0, 4), (4, 10), (12, 16)):
+        for a in range(lo, hi):
+            for b in range(lo, hi):
+                x, y = _f(p[a]), _f(p[b])
+                if a != b and x is not None and y is not None and x <= 8 and y >= 3:
+                    q = list(p)
+                    q[a], q[b] = str(int(x + 2)), str(int(y - 2))
+                    out.append(("|".join(q), describe(key, "|".join(q))))
+    if len(p) == 20:
+        for s in STRATEGIES:
+            for m in MODES:
+                if s != p[17] and m != p[18]:
+                    q = list(p)
+                    q[17], q[18] = s, m
+                    out.append(("|".join(q), describe(key, "|".join(q))))
+    return out
+
+
+def _hash(s):
+    """32-bit FNV-1a: the same few lines in the Apps Script, so both pick the same experiments."""
+    h = 2166136261
+    for ch in s:
+        h = ((h ^ ord(ch)) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+KINDS = ("car", "tactic", "tyre", "crew", "driver")
+
+
+def _kind(what):
+    w = what.split(" ")[0]
+    if what.startswith(("Tire Compound", "Fuel Laps")):
+        return "tyre"
+    if w in ("Engine", "Handling", "Aero", "Reliability"):
+        return "car"
+    if w in ("Strategy", "Defend") or what.startswith("Pace mode"):
+        return "tactic"
+    if w in ("Tire", "Fuel", "Mechanic", "Composure"):
+        return "crew"
+    return "driver"
+
+
+def plan_round(runs, plan_rows, budget=BUDGET, reps=REPS, compounds=("Soft", "Medium", "Hard"), fuel_step=2, force=False, map_name=""):
+    """The next round of tests -> list of [Round, Plan ID, Setup key, Input changed, Why, Status, Map]. Empty while the last round is unfinished (unless force). A 'Waiting: weather' row never holds a round up.
     1. Until CAL_NEEDED calibration runs exist (the same setup in both cars), only calibration runs are planned.
-    2. Then about leader_share of the budget repeats the leader and the rest tests setups one input away from it, fewest runs first.
-       A challenger with 3 or more runs that is clearly behind the leader (by more than the noise floor) is not tested again.
-    3. A weather state seen before but never run with the leader is queued as a run that waits for that weather."""
+    2. Then the leader is repeated only as often as it needs (3, 2 or 1 runs as its run count grows) and everything else goes to other setups, each `reps` runs at a time:
+       follow-ups (setups that looked as good as the leader but have too few runs), one-input changes from the leader (one of each kind in turn: car, tactics, tyres and fuel, pit crew, driver),
+       and experiments (two inputs moved at once). A setup that is clearly behind the leader (3+ runs, worse by more than the noise floor) is left alone.
+    3. Ranking uses runs from steady weather (see stable). A weather state seen before but never run with the leader is queued as a row that waits for it, once."""
     rows = [list(r) + [""] * (7 - len(r)) for r in plan_rows or [] if r and any(str(c).strip() for c in r)]
     rows = [r for r in rows if str(r[6]).strip() in ("", map_name)]   # only this map's queue (rows with no map belong to whichever map asks)
-    pending = [r for r in rows if str(r[5]).lower().startswith(("pending", "waiting", "running"))]
+    pending = [r for r in rows if str(r[5]).lower().startswith(("pending", "running"))]
     if pending and not force:
         return []
     rnd = int(max([_f(r[0]) or 0 for r in rows] + [r["round"] or 0 for r in runs] + [0])) + 1
-    noise = noise_floor(runs)
-    st = stats(runs, noise)
+    sr = stable(runs)
+    noise = noise_floor(sr)
+    st = stats(sr, noise)
     lead = leader(st)
     cal = sum(1 for r in runs if r["plan_id"] == "CAL")
     if cal < CAL_NEEDED:
         base = lead or (runs[-1]["key"] if runs else "")
         return [[rnd, "CAL", base or "(your usual setup, the same in both cars)", "none", "Calibration: the same setup in both cars measures the noise floor", "Pending", map_name] for _ in range(CAL_NEEDED - cal)]
-    out, n = [], 0
-    nl = max(1, round(budget * leader_share))
-    for _ in range(nl):
-        n += 1
-        out.append([rnd, f"R{rnd}-{n}", lead, "none (leader)", f"Repeat the leader ({'median delta' if st[lead]['delta'] else 'median'} {st[lead]['median']:.3f} s{' vs the other car' if st[lead]['delta'] else ''}, {st[lead]['n']} run(s))", "Pending", map_name])
-    cands = []
+    if lead is None:
+        return []
+    ls = st[lead]
+    behind = lambda s: s["n"] >= 3 and noise is not None and s["score"] - ls["score"] > noise
+    nl = min(3 if ls["n"] < 6 else 2 if ls["n"] < 12 else 1, budget)
+    used = {lead}
+    fol = sorted((s["score"] - ls["score"], k) for k, s in st.items() if k != lead and 1 <= s["n"] < MAX_RUNS and not behind(s) and (noise is None or s["score"] - ls["score"] <= noise))[:FOLLOW]
+    used |= {k for _, k in fol}
+    groups_f = [(k, describe(lead, k), f"Follow-up: {describe(lead, k)} ({st[k]['n']} run(s) so far, close to the leader)", min(reps, MAX_RUNS - st[k]["n"])) for _, k in fol]
+    pool = []
     for k, what in neighbours(lead, compounds, fuel_step):
         s = st.get(k)
-        if s and s["n"] >= 3 and noise is not None and s["score"] - st[lead]["score"] > noise:
-            continue
-        cands.append((s["n"] if s else 0, k, what))
+        if k not in used and not (s and behind(s)):
+            pool.append((s["n"] if s else 0, k, what))
     pri = lambda what: 0 if what.split(" ")[0] in ("Engine", "Handling", "Aero", "Reliability") else 1 if what.startswith(("Tire", "Fuel")) else 3 if what.split(" ")[0] in ("Pace", "Focus", "Control", "Craft", "Intel", "Nerve") else 2
-    cands.sort(key=lambda c: (c[0], pri(c[2]), c[2]))   # least tested first; then car points, tyres and fuel, tactics, driver points
-    left = budget - nl
-    i = 0
-    while left > 0 and cands:
-        n_runs, k, what = cands[i % len(cands)]
-        n += 1
-        left -= 1
-        out.append([rnd, f"R{rnd}-{n}", k, what, f"Challenger: {what}" + (f" ({n_runs} run(s) so far)" if n_runs else " (untested)"), "Pending", map_name])
+    by_kind = {kd: sorted((c for c in pool if _kind(c[2]) == kd), key=lambda c: (c[0], pri(c[2]), c[2])) for kd in KINDS}   # least tested first inside a kind
+    shift = (rnd - 1) % len(KINDS)
+    order = KINDS[shift:] + KINDS[:shift]   # which kind goes first rotates from round to round
+    picked, i = [], 0
+    while len(picked) < NEIGH and any(by_kind[kd] for kd in KINDS):
+        kd = order[i % len(order)]
         i += 1
-        if i >= len(cands) * 3:
-            break
+        if by_kind[kd]:
+            picked.append(by_kind[kd].pop(0))
+    for _, k, _ in picked:
+        used.add(k)
+    groups_n = [(k, what, f"Challenger: {what}" + (f" ({n} run(s) so far)" if n else " (untested)"), reps) for n, k, what in picked]
+    ex = []
+    for k, what in explore(lead):
+        s = st.get(k)
+        if k not in used and not (s and behind(s)):
+            ex.append((s["n"] if s else 0, _hash(f"{rnd}|{k}"), k, what))
+    ex.sort()
+    groups_e = [(k, what, f"Experiment: {what}" + (f" ({n} run(s) so far)" if n else " (untested)"), reps) for n, _, k, what in ex[:EXPLORE]]
+    groups = [(lead, "none (leader)", f"Repeat the leader ({'median delta' if ls['delta'] else 'median'} {ls['median']:.3f} s{' vs the other car' if ls['delta'] else ''}, {ls['n']} run(s))", nl)]
+    left = budget - nl
+    for j in range(max(len(groups_f), len(groups_n), len(groups_e))):   # fill the round: follow-up, one-input change, experiment, then the next of each
+        for lst in (groups_f, groups_n, groups_e):
+            if j < len(lst) and left > 0:
+                g = lst[j]
+                take = min(g[3], left)
+                if take > 0:
+                    groups.append((g[0], g[1], g[2], take))
+                    left -= take
+    out, n = [], 0
+    for rep in range(max(g[3] for g in groups)):   # one run of each setup, then the next run of each: a drifting track or weather does not land on one setup
+        for k, what, why, cnt in groups:
+            if rep < cnt:
+                n += 1
+                out.append([rnd, f"R{rnd}-{n}", k, what, why, "Pending", map_name])
     seen = {r["weather"] for r in runs if r["weather"] and r["weather"] != "unknown"}
     have = {r["weather"] for r in runs if r["key"] == lead}
+    waiting = {(str(r[2]).strip(), str(r[5]).strip().lower()) for r in rows if str(r[5]).lower().startswith("waiting")}
     for w in sorted(seen - have):
+        if (lead, f"waiting: weather {w}".lower()) in waiting:
+            continue
         n += 1
         out.append([rnd, f"R{rnd}-{n}", lead, "none (leader)", f"Run the leader when the weather is {w}", f"Waiting: weather {w}", map_name])
     return out
@@ -670,7 +782,8 @@ _LETTER = {"soft": "S", "medium": "M", "hard": "H"}
 
 def best_build(runs, min_runs=PUBLISH_MIN_RUNS):
     """The setup with the best score so far that has at least `min_runs` runs counted in its score -> (key, stats entry) or (None, None)."""
-    st = stats(runs, noise_floor(runs)) if runs else {}
+    sr = stable(runs) if runs else []
+    st = stats(sr, noise_floor(sr)) if sr else {}
     ok = {k: v for k, v in st.items() if v["n"] >= min_runs}
     k = leader(ok)
     return (k, ok[k]) if k else (None, None)

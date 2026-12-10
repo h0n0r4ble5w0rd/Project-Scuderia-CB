@@ -8,8 +8,10 @@ HEAD = ["Run #", "Engine", "Handling", "Aero", "Reliability", "Pace", "Focus", "
 
 def sheet(cal, rows):
     out = [HEAD]
-    for n, (key, med, other, pid, wx) in enumerate(rows, 1):
-        r = [n] + key.split("|")[:16] + [""] * 7 + ["", pid, wx, "no", other, 5, med, "", "", key]
+    for n, row in enumerate(rows, 1):
+        key, med, other, pid, wx = row[:5]
+        changed = row[5] if len(row) > 5 else "no"
+        r = [n] + key.split("|")[:16] + [""] * 7 + ["", pid, wx, changed, other, 5, med, "", "", key]
         out.append(r)
     return out
 
@@ -39,6 +41,18 @@ def main():
     for r in ext[1:5]:
         r[-4] = "|".join(r[-4].split("|")[:16] + ["formula"] + r[-4].split("|")[17:])
     cases.append((ext, done))
+    # steady weather ranks, a lucky single run does not lead, other setups get repeat runs, experiments are picked the same way, waiting rows never block (and are not queued twice)
+    base = "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1|formula|Balanced|Balanced|Off"
+    alt = "6|7|2|1|10|1|1|1|1|10|hard||6|4|1|1|formula|Balanced|Balanced|Off"
+    mixed = [(base, 30.0 + d, 30.0, "CAL", "dry") for d in (0.1, -0.1, 0.2, -0.2, 0.0, 0.1)] + [(base, 29.6 + random.random() * .4, 30.0, "", "dry") for _ in range(14)] + \
+            [(base, 41.0, 30.0, "", "rain"), (base, 42.0, 30.0, "", "heavy"), (base, 39.0, 30.0, "", "dry", "yes"), (alt, 27.5, 30.0, "", "dry"), (alt, 27.0, 30.0, "", "fog")]
+    cases.append((sheet(6, mixed), []))
+    for r in (2, 3, 4, 7):   # the experiments and the kind of one-input change rotate with the round number
+        cases.append((sheet(6, mixed), [[r - 1, "R%d-1" % (r - 1), base, "none (leader)", "x", "Done (R1)", "Albert"]]))
+    cases.append((sheet(6, mixed), [[2, "R2-1", base, "none (leader)", "x", "Waiting: weather fog", "Albert"]]))
+    cases.append((sheet(6, mixed), [[2, "R2-1", base, "none (leader)", "x", "Waiting: weather fog", "Albert"], [2, "R2-2", base, "none", "x", "Pending", "Albert"]]))
+    few = [(base, 30.0 + d, 30.0, "CAL", "dry") for d in (0.1, -0.1, 0.2, -0.2, 0.0, 0.1)] + [(base, 41.0, 30.0, "", "rain")] * 3   # too few steady runs: every run counts
+    cases.append((sheet(6, few), []))
     exp = []
     for sh, plan in cases:
         runs = T.runs_from_sheet(sh)

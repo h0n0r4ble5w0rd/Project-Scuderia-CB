@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      3.7
+// @version      3.8
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -32,6 +32,7 @@
   var RUNNER_MAX_RACES = 6; // the runner stops by itself after this many races each time it is started
   var RUNNER_SEATS = 1;   // player seats in the test room (1 = just this account; raise it when other accounts join the room by code to test in tandem)
   var RUNNER_BOTS = "";   // AI cars in the room; blank keeps the game's default
+  var RUNNER_RETRY_MS = 45000, RUNNER_RETRIES = 20;   // another runner holds the last open test: ask again after this long, up to this many times (about 15 minutes), instead of stopping
   var RUNNER_POINTS = "12/18/8";   // the standard setup points a test room gives: car / driver / pit crew. The room is built with exactly these, and the sheet fits every plan row to them
   var RUNNER_CHASSIS = "formula"; // test runner: the chassis used when the plan row's Car type part is blank: formula or v1 capsule (the lobby is switched to it and checked)
   var RUNNER_CHANGES = "";        // test runner: changes made while the race runs, for every test. lap:what=value, separated by ; e.g. 3:pace=push;4:defend=on (strategy safe|balanced|attack, pace conserve|neutral|push, defend on|off)
@@ -882,10 +883,15 @@ var RK = (function () {
         if (st === "other" && !/\/live/.test(location.pathname)) { location.href = "/live"; return; }
         if (st === "lobby" && !r.item && bs !== "reuse") { var lv = RUN.findBtn(/leave the room/i); if (lv) { runnerStatus = "leaving the previous room"; lv.click(); return; } }
         if (st !== "live" && st !== "lobby") { if (Date.now() - (r.t || 0) > 90000) rstop("the game page is not on the Ranked screen (is a race or another page open?)"); return; }
+        if (r.nextAsk && Date.now() < r.nextAsk) { runnerStatus = "waiting for a free test, asking again in " + Math.ceil((r.nextAsk - Date.now()) / 1000) + " s"; return; }
         runnerStatus = "asking the sheet for the next test";
         var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }, r.dry); });
         if (got.err) { rstop("could not get the next test (" + got.err + ")"); return; }
-        if (got.none) { rstop(got.reason); return; }
+        if (got.none) {
+          if (got.retry && (r.waits || 0) < RUNNER_RETRIES) { r.waits = (r.waits || 0) + 1; r.nextAsk = Date.now() + RUNNER_RETRY_MS; rput(r); runnerStatus = "waiting for a free test: " + got.reason; return; }   // the sheet script says another runner holds it
+          rstop(got.reason); return;
+        }
+        r.waits = 0; r.nextAsk = 0;
         r.item = got.item; r.laps = Number(got.laps) || 0; r.plan = RUN.parseKey(got.item.key); rput(r);   // saved at once: if anything stops the runner now, rstop gives the claimed test back
         if (!r.plan) { rstop("the plan row has no usable setup: " + got.item.key); return; }
         var std = stdPoints(), bud = r.plan.budgets, over = [];   // the room is built with the standard points; the sheet has already fitted the row to them

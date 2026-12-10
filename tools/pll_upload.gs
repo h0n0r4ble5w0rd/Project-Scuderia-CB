@@ -19,7 +19,7 @@ function doPost(e) {
     var body = JSON.parse(e.postData.contents);
     var key = PropertiesService.getScriptProperties().getProperty("UPLOAD_KEY");
     if (!key || body.key !== key) return out_({ ok: false, error: "bad key" });
-    if (body.action === "ping") return out_({ ok: true, ping: true, version: "1.0-alpha.69", sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
+    if (body.action === "ping") return out_({ ok: true, ping: true, raceReceiptVersion: 1, version: "1.0-alpha.70", sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
     if (body.action === "guidance") return out_(guidance_(body));   // read-only: summaries for the recorder's panel
     if (body.action === "next") { lock.waitLock(30000); return out_(nextItem_(body)); }   // PLLRanked only: the next test the runner should set up
     if (body.action === "release") { lock.waitLock(30000); return out_(releaseAction_(body)); }   // PLLRanked only: a runner that stops gives its claimed test back at once
@@ -141,14 +141,40 @@ function mapTabName_(name) {
   var l = n.toLowerCase();
   return RESERVED.indexOf(l) >= 0 || /\sfindings$/.test(l) ? n + " (map)" : n;
 }
-function sig_(raw) {   // the same race sent by two players' recorders: same driver and lap times
+function sig_(raw, rid) {
   try {
-    var j = JSON.parse(raw), t = (j.times || []).map(function (x) { return x === null ? "" : Math.round(Number(x) * 1000); });
-    if (!t.length) return "";
-    var d = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, String(j.driver || "").trim().toLowerCase() + "|" + t.join(","));
-    return d.map(function (b) { return ("0" + (b & 255).toString(16)).slice(-2); }).join("");
+    var j = JSON.parse(raw), identity = j.recordIdentity === 1;
+    var driver = String(j.driver || "").trim().toLowerCase();
+    var text;
+    if (identity) {
+      if (!rid || String(j.race || "") !== rid || !driver) return "";
+      text = "pll-race-v1|" + rid + "|" + driver;
+    } else {
+      var t = (j.times || []).map(function (x) { return x === null ? "" : Math.round(Number(x) * 1000); });
+      if (!t.length) return "";
+      text = driver + "|" + t.join(",");
+    }
+    var d = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, text);
+    var hash = d.map(function (b) { return ("0" + (b & 255).toString(16)).slice(-2); }).join("");
+    return identity ? "v1:" + hash : hash;
   } catch (e) { return ""; }
 }
+
+// Find a previously started new-format row, even if an earlier request stopped
+// after writing the row but before writing its signature. Column X is Raw JSON.
+function pllFindRaceRow_(ws, rid, driver) {
+  var last = ws.getLastRow(), found = [];
+  if (last < 2) return found;
+  ws.getRange(2, 24, last - 1, 1).getValues().forEach(function (row, i) {
+    try {
+      var text = String(row[0] || ""), j = JSON.parse(text);
+      if (j.recordIdentity === 1 && String(j.race || "") === rid && String(j.driver || "").trim().toLowerCase() === driver)
+        found.push({ row: i + 2, raw: text });
+    } catch (_) {}
+  });
+  return found;
+}
+
 function keysMatch_(plan, run) {
   var a = plan.split("|"), b = run.split("|"), n = Math.max(a.length, b.length, 20);   // 16-part and 20-part (blank tactics) keys are the same setup
   for (var i = 0; i < n; i++) { var x = String(a[i] || "").trim().toLowerCase(), y = String(b[i] || "").trim().toLowerCase(); if (x !== "" && y !== "" && x !== y) return false; }
@@ -216,7 +242,7 @@ function checkBuild_(ss, build) {
 function ensureRows_(ws, need) { var have = ws.getMaxRows(); if (need > have) ws.insertRowsAfter(have, Math.max(200, need - have)); }
 function writeRuns_(b) {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), runs = b.runs || [], rid = String(b.raceId || "").replace(/[^A-Za-z0-9:_.\-]/g, "").slice(0, 60);
-  if (!isRig_(ss)) return { ok: false, error: "not a test workbook" };   // before anything is created: the league workbook must not grow a Run sigs tab
+  if (!isRig_(ss)) return { ok: false, error: "not a test workbook" };
   if (!runs.length) return { ok: false, error: "no runs" };
   var sigSh = ss.getSheetByName("Run sigs");
   if (!sigSh) { sigSh = ss.insertSheet("Run sigs"); sigSh.getRange(1, 1, 1, 3).setValues([["Signature", "Race ID", "Added (UTC)"]]); sigSh.hideSheet(); }
@@ -224,33 +250,60 @@ function writeRuns_(b) {
   if (sigSh.getLastRow() > 1) sigSh.getRange(2, 1, sigSh.getLastRow() - 1, 1).getValues().forEach(function (r) { seen[r[0]] = 1; });
   var planSh = ss.getSheetByName("Plan"), intelSh = ss.getSheetByName("Map intel");
   var plan = planSh && planSh.getLastRow() >= PLAN_FIRST ? planSh.getRange(PLAN_FIRST, 1, planSh.getLastRow() - PLAN_FIRST + 1, 7).getValues() : [];
-  var added = 0, dupes = 0, tabs = [], now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), planDone = 0, newSigs = [], errors = [], touched = {}, build = String(b.build || "").slice(0, 80);
+  var added = 0, dupes = 0, repaired = 0, tabs = [], now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), planDone = 0, newSigs = [], errors = [], touched = {}, build = String(b.build || "").slice(0, 80);
   var buildNote = ""; try { buildNote = checkBuild_(ss, build); } catch (e0) { errors.push("build check: " + e0); }
   try {
     runs.forEach(function (r) {
       try {
-        var sg = sig_(r.raw);
-        if (sg && seen[sg]) { dupes++; return; }
+        var info = null; try { info = JSON.parse(r.raw); } catch (_) {}
+        var modern = !!(info && info.recordIdentity === 1), sg = sig_(r.raw, rid);
+        if (modern && !sg) throw new Error("missing or mismatched race ID or driver");
+        if (!modern && sg && seen[sg]) { dupes++; return; }
+        if (modern) {
+          if (!Array.isArray(r.cells) || r.cells.length !== 31 || r.cells[22] !== r.raw || !Array.isArray(r.tail) || String(r.tail[0] || "") !== rid || String(info.track || "") !== String(r.track || ""))
+            throw new Error("result columns do not match the recorded race");
+          var names = ["Engine", "Handling", "Aero", "Reliability", "Pace", "Focus", "Control", "Craft", "Intel", "Nerve", "Tire Compound", "Fuel Laps", "Tire", "Fuel", "Mechanic", "Composure"];
+          var keyParts = String(r.key || "").split("|");
+          if (!info.setup || names.some(function (n, i) { var v = info.setup[n], cell = String(r.cells[i] == null ? "" : r.cells[i]); return String(v == null ? "" : v) !== cell || String(keyParts[i] || "") !== cell; }))
+            throw new Error("setup columns do not match the recorded setup");
+        }
         var mt = ensureMapTab_(ss, r.track), ws = mt.ws;
         if (mt.made) tabs.push(ws.getName());
+        if (modern) {
+          var matches = pllFindRaceRow_(ws, rid, String(info.driver).trim().toLowerCase());
+          if (matches.length > 1) throw new Error("multiple rows already have this race ID and driver");
+          if (matches.length === 1) {
+            if (matches[0].raw !== r.raw) throw new Error("race ID already belongs to a different result");
+            var rowNo = matches[0].row, old = ws.getRange(rowNo, 1, 1, 26).getValues()[0];
+            var existingCells = [old[0]].concat(r.cells); existingCells[24] = old[24]; existingCells[25] = old[25];
+            var requiredCols = 35 + r.tail.length + 1;
+            if (ws.getMaxColumns() < requiredCols) ws.insertColumnsAfter(ws.getMaxColumns(), requiredCols - ws.getMaxColumns());
+            ws.getRange(rowNo, 1, 1, 32).setValues([existingCells]);
+            ws.getRange(rowNo, 35, 1, r.tail.length).setValues([r.tail]);
+            if (build) ws.getRange(rowNo, 35 + r.tail.length).setValue(build);
+            if (!seen[sg]) { seen[sg] = 1; newSigs.push([sg, rid, now]); repaired++; touched[ws.getName()] = 1; }
+            dupes++; return;
+          }
+          if (seen[sg]) throw new Error("race receipt exists but its result row is missing");
+        }
         var i = matchPlan_(plan, String(r.key), String(r.weather || ""), ws.getName()), rnd = "", pid = "";
         if (i >= 0) { rnd = plan[i][0]; pid = plan[i][1]; }
-        var pos = nextRunNo_(ws), cells = [pos.no].concat(r.cells);   // r.cells = columns B..AF
-        cells[24] = rnd; cells[25] = pid;   // Y Round, Z Plan ID
+        var pos = nextRunNo_(ws), cells = [pos.no].concat(r.cells);
+        cells[24] = rnd; cells[25] = pid;
         ensureRows_(ws, pos.row + 5);
         var needCols = 35 + r.tail.length + 1; if (ws.getMaxColumns() < needCols) ws.insertColumnsAfter(ws.getMaxColumns(), needCols - ws.getMaxColumns());
         ws.getRange(pos.row, 1, 1, 32).setValues([cells]);
         ws.getRange(pos.row, 35, 1, r.tail.length).setValues([r.tail]);
         if (build) ws.getRange(pos.row, 35 + r.tail.length).setValue(build);
         added++; touched[ws.getName()] = 1;
-        if (sg) { seen[sg] = 1; newSigs.push([sg, rid, now]); }   // recorded only after the row is really in the sheet
+        if (sg) { seen[sg] = 1; newSigs.push([sg, rid, now]); }
         if (i >= 0) { plan[i][5] = "Done (" + rid + ")"; try { planSh.getRange(PLAN_FIRST + i, 6).setValue(plan[i][5]); planDone++; } catch (e1) { errors.push("plan tick: " + e1); } }
       } catch (e2) { errors.push(String(r.track || "?") + ": " + e2); }
     });
   } finally {
     if (newSigs.length) { try { sigSh.getRange(sigSh.getLastRow() + 1, 1, newSigs.length, 3).setNumberFormat("@").setValues(newSigs); } catch (e3) { errors.push("run sigs: " + e3); } }
   }
-  if (b.intel && b.intel.map && intelSh && added) {
+  if (b.intel && b.intel.map && intelSh && (added || repaired)) {
     try {
       var iv = intelSh.getLastRow() >= 2 ? intelSh.getRange(2, 1, intelSh.getLastRow() - 1, INTEL_COLS).getValues() : [], at = -1;
       for (var k = 0; k < iv.length; k++) if (String(iv[k][0]).trim().toLowerCase() === b.intel.map.trim().toLowerCase()) { at = k; break; }
@@ -259,17 +312,18 @@ function writeRuns_(b) {
     } catch (e4) { errors.push("map intel: " + e4); }
   }
   var planned = 0;
-  if (added) { try { planned = planMaps_(ss, Object.keys(touched)); } catch (e5) { planned = 0; errors.push("plan: " + e5); } }
+  if (added || repaired) { try { planned = planMaps_(ss, Object.keys(touched)); } catch (e5) { errors.push("plan: " + e5); } }
   var published = [];
-  if (added) { try { published = publishMaps_(ss, Object.keys(touched), errors); } catch (e6) { errors.push("publish: " + e6); } }
-  return { ok: added > 0 || dupes > 0, published: published, added: added, duplicates: dupes, newMaps: tabs, planTicked: planDone, planned: planned, notes: buildNote, errors: errors, error: added === 0 && dupes === 0 ? (errors[0] || "nothing written") : undefined };
+  if (added || repaired) { try { published = publishMaps_(ss, Object.keys(touched), errors); } catch (e6) { errors.push("publish: " + e6); } }
+  return { ok: added > 0 || dupes > 0, raceReceiptVersion: 1, raceId: rid, published: published, added: added, duplicates: dupes, newMaps: tabs, planTicked: planDone, planned: planned, notes: buildNote, errors: errors, error: added === 0 && dupes === 0 ? (errors[0] || "nothing written") : undefined };
 }
+
 
 // ---------------------------------------------------------------- Publishing (port of pll_testloop.py best_build / publish_fields): the best build to date becomes the only build on the map's row of PLLStats' Ranked tab.
 // Needs the script property STATS_ID (the PLLStats workbook's id). Without it nothing is published. PUBLISH_LAPS (default 6) is the run length the tyre plan is written for.
 var PUBLISH_MIN_RUNS = 3, AUTO_TAG = "Auto:", RANKED_LAPS = [4, 6, 8, 10], LETTER_ = { soft: "S", medium: "M", hard: "H" };
 function bestBuild_(runs) {
-  var st = stats_(runs, noiseFloor_(runs)), best = null;
+  var sr = stable_(runs), st = stats_(sr, noiseFloor_(sr)), best = null;
   Object.keys(st).forEach(function (k) { if (st[k].n >= PUBLISH_MIN_RUNS && (best === null || st[k].score < st[best].score)) best = k; });
   return best === null ? null : { key: best, entry: st[best] };
 }
@@ -327,7 +381,15 @@ function publishMaps_(ss, titles, errors) {
 
 // ---------------------------------------------------------------- Planner (port of pll_testloop.py plan_round): decides the next round and writes it to the Plan tab.
 var SETUP_COLS = ["Engine", "Handling", "Aero", "Reliability", "Pace", "Focus", "Control", "Craft", "Intel", "Nerve", "Tire Compound", "Fuel Laps", "Tire", "Fuel", "Mechanic", "Composure"];
-var CAL_NEEDED = 6, BUDGET = 10, LEADER_SHARE = 0.7;
+var CAL_NEEDED = 6;
+// How a round is built (mirror of pll_testloop.py; tests/node_plan_parity.py keeps the two identical)
+var BUDGET = 16;       // runs in a round, at most
+var REPS = 2;          // runs a challenger gets each time it is planned: a setup is never judged on one lap time
+var LEAD_MIN = 3;      // runs a setup needs before it can be the leader (a lucky single run must not take over the repeats)
+var MAX_RUNS = 10;     // a challenger that is still close to the leader is followed up until it has this many runs
+var FOLLOW = 2, NEIGH = 3, EXPLORE = 2;   // setups per round: promising ones that need more runs, untested one-input changes, bigger experiments
+var STABLE_MIN = 8;    // rank on runs from steady weather once there are this many; before that every run counts
+var WET_WORDS = ["rain", "heavy", "drizzle", "storm", "wet", "shower"];
 function num_(x) { var n = parseFloat(String(x).trim()); return isNaN(n) || String(x).trim() === "" ? null : n; }
 function med_(a) { var s = a.slice().sort(function (x, y) { return x - y; }), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; }
 function sd_(a) { var m = a.reduce(function (x, y) { return x + y; }, 0) / a.length; return Math.sqrt(a.reduce(function (x, y) { return x + (y - m) * (y - m); }, 0) / (a.length - 1)); }
@@ -342,7 +404,7 @@ function runsFromSheet_(values) {
     if (!key) { var parts = []; for (var j = 1; j <= 16; j++) parts.push(j < r.length ? String(r[j]).trim() : ""); key = parts.join("|"); }
     var med = num_(get(r, "Clean median")), oth = num_(get(r, "Other car avg lap"));
     var dmg = num_(get(r, "Max damage")), con = num_(get(r, "Contacts"));
-    out.push({ key: key, median: med, delta: med !== null && oth !== null ? med - oth : null, weather: get(r, "Weather"), round: num_(get(r, "Round")), planId: get(r, "Plan ID"),
+    out.push({ key: key, median: med, delta: med !== null && oth !== null ? med - oth : null, weather: get(r, "Weather"), changed: get(r, "Weather changed?").toLowerCase() === "yes", round: num_(get(r, "Round")), planId: get(r, "Plan ID"),
       disturbed: (con || 0) > 0 || (dmg || 0) > 0 || get(r, "DNF").toLowerCase() === "yes" });   // contact, damage or a DNF: the lap times say little about the setup
   }
   var cars = {};
@@ -372,7 +434,16 @@ function noiseFloor_(runs) {   // the larger of the calibration spread and the p
   var got = [cal, pooled].filter(function (x) { return x !== null; });
   return got.length ? Math.max.apply(null, got) : null;
 }
-function leader_(st) { var best = null; Object.keys(st).forEach(function (k) { if (best === null || st[k].score < st[best].score) best = k; }); return best; }
+function isWet_(w) { var s = String(w || "").toLowerCase(); return WET_WORDS.some(function (x) { return s.indexOf(x) >= 0; }); }
+// The runs a ranking rests on: weather that did not change during the race and was not wet. One wet or changing race moves a lap by 5 to 12 s and the other car does not move with it (tyres), so a few of them
+// make the noise floor so large that no setup can ever be told apart. Until there are STABLE_MIN such runs every run counts.
+function stable_(runs) { var s = runs.filter(function (r) { return !r.changed && !isWet_(r.weather); }); return s.length >= STABLE_MIN ? s : runs.slice(); }
+function leader_(st) {   // the best score among setups with LEAD_MIN or more runs (a single lucky run does not lead); when none has that many, the best of all
+  var keys = Object.keys(st), pool = keys.filter(function (k) { return st[k].n >= LEAD_MIN; }), best = null;
+  if (!pool.length) pool = keys;
+  pool.forEach(function (k) { if (best === null || st[k].score < st[best].score) best = k; });
+  return best;
+}
 function neighbours_(key) {
   var p = key.split("|"), out = [], comps = ["Soft", "Medium", "Hard"];
   if (p.length !== 16 && p.length !== 20) return out;
@@ -381,7 +452,7 @@ function neighbours_(key) {
   });
   var f = num_(p[11]);
   if (f !== null) [-2, 2].forEach(function (d) { if (f + d > 0) { var q = p.slice(); q[11] = String(f + d); out.push([q.join("|"), "Fuel Laps " + p[11] + " to " + q[11]]); } });
-  [[0, 4], [4, 10]].forEach(function (g) {
+  [[0, 4], [4, 10], [12, 16]].forEach(function (g) {   // car, driver, pit crew: one point from one input to another
     for (var a = g[0]; a < g[1]; a++) for (var b = g[0]; b < g[1]; b++) {
       var x = num_(p[a]), y = num_(p[b]);
       if (a !== b && x !== null && y !== null && x < 10 && y > 1) {
@@ -395,38 +466,83 @@ function neighbours_(key) {
   });
   return out;
 }
+var NAMES_ = SETUP_COLS.concat(["Car type", "Strategy", "Pace mode", "Defend"]);
+function describe_(a, b) {   // what differs between two setup keys, in the Plan tab's words: "Aero 1 to 2, Engine 7 to 6"
+  var pa = a.split("|"), pb = b.split("|"), out = [], n = Math.min(pa.length, pb.length, 20);
+  for (var i = 0; i < n; i++) if (pa[i].trim() !== pb[i].trim()) out.push(NAMES_[i] + " " + (pa[i].trim() || "?") + " to " + (pb[i].trim() || "?"));
+  return out.join(", ");
+}
+function explore_(key) {   // bigger steps than one input: two points moved at once inside a group (car, driver, pit crew), or strategy and pace mode both changed
+  var p = key.split("|"), out = [];
+  if (p.length !== 16 && p.length !== 20) return out;
+  [[0, 4], [4, 10], [12, 16]].forEach(function (g) {
+    for (var a = g[0]; a < g[1]; a++) for (var b = g[0]; b < g[1]; b++) {
+      var x = num_(p[a]), y = num_(p[b]);
+      if (a !== b && x !== null && y !== null && x <= 8 && y >= 3) { var q = p.slice(); q[a] = String(x + 2); q[b] = String(y - 2); out.push([q.join("|"), describe_(key, q.join("|"))]); }
+    }
+  });
+  if (p.length === 20) ["Safe", "Balanced", "Attack"].forEach(function (s) { ["Conserve", "Balanced", "Push"].forEach(function (m) { if (s !== p[17] && m !== p[18]) { var q = p.slice(); q[17] = s; q[18] = m; out.push([q.join("|"), describe_(key, q.join("|"))]); } }); });
+  return out;
+}
+function hash_(s) { var h = 2166136261; for (var i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619) >>> 0; return h; }   // 32-bit FNV-1a: the same few lines in pll_testloop.py, so both pick the same experiments
+var KINDS_ = ["car", "tactic", "tyre", "crew", "driver"];
+function kind_(what) {
+  var w = what.split(" ")[0];
+  if (what.indexOf("Tire Compound") === 0 || what.indexOf("Fuel Laps") === 0) return "tyre";
+  if (["Engine", "Handling", "Aero", "Reliability"].indexOf(w) >= 0) return "car";
+  if (w === "Strategy" || w === "Defend" || what.indexOf("Pace mode") === 0) return "tactic";
+  if (["Tire", "Fuel", "Mechanic", "Composure"].indexOf(w) >= 0) return "crew";
+  return "driver";
+}
+// The next round of tests (port of pll_testloop.plan_round; read its docstring). A "Waiting: weather" row never holds a round up.
 function planRound_(runs, planRows, mapName) {
   var rows = planRows.filter(function (r) { return r.some(function (c) { return String(c).trim() !== ""; }); }).filter(function (r) { var m = String(r[6] || "").trim(); return m === "" || m === mapName; });
-  var pending = rows.filter(function (r) { var s = String(r[5]).toLowerCase(); return s.indexOf("pending") === 0 || s.indexOf("waiting") === 0 || s.indexOf("running") === 0; });
+  var pending = rows.filter(function (r) { var s = String(r[5]).toLowerCase(); return s.indexOf("pending") === 0 || s.indexOf("running") === 0; });
   if (pending.length) return [];
   var rnd = Math.max.apply(null, [0].concat(rows.map(function (r) { return num_(r[0]) || 0; }), runs.map(function (r) { return r.round || 0; }))) + 1;
-  var noise = noiseFloor_(runs), st = stats_(runs, noise), lead = leader_(st);
+  var sr = stable_(runs), noise = noiseFloor_(sr), st = stats_(sr, noise), lead = leader_(st);
   var cal = runs.filter(function (r) { return r.planId === "CAL"; }).length;
   if (cal < CAL_NEEDED) {
     var base = lead || (runs.length ? runs[runs.length - 1].key : ""), o = [];
     for (var i = 0; i < CAL_NEEDED - cal; i++) o.push([rnd, "CAL", base || "(your usual setup, the same in both cars)", "none", "Calibration: the same setup in both cars measures the noise floor", "Pending", mapName]);
     return o;
   }
-  var out = [], n = 0, nl = Math.max(1, Math.round(BUDGET * LEADER_SHARE));
-  for (var a = 0; a < nl; a++) { n++; out.push([rnd, "R" + rnd + "-" + n, lead, "none (leader)", "Repeat the leader (" + (st[lead].delta ? "median delta" : "median") + " " + st[lead].median.toFixed(3) + " s" + (st[lead].delta ? " vs the other car" : "") + ", " + st[lead].n + " run(s))", "Pending", mapName]); }
-  var cands = [];
-  neighbours_(lead).forEach(function (kw) {
-    var s = st[kw[0]];
-    if (s && s.n >= 3 && noise !== null && s.score - st[lead].score > noise) return;
-    cands.push([s ? s.n : 0, kw[0], kw[1]]);
-  });
+  if (lead === null) return [];
+  var ls = st[lead], behind = function (s) { return s.n >= 3 && noise !== null && s.score - ls.score > noise; };
+  var nl = Math.min(ls.n < 6 ? 3 : ls.n < 12 ? 2 : 1, BUDGET), used = {}; used[lead] = 1;
+  var cmpKey = function (x, y) { return x < y ? -1 : x > y ? 1 : 0; };
+  var fol = Object.keys(st).filter(function (k) { var s = st[k]; return k !== lead && s.n >= 1 && s.n < MAX_RUNS && !behind(s) && (noise === null || s.score - ls.score <= noise); })
+    .map(function (k) { return [st[k].score - ls.score, k]; }).sort(function (x, y) { return x[0] - y[0] || cmpKey(x[1], y[1]); }).slice(0, FOLLOW);
+  fol.forEach(function (f) { used[f[1]] = 1; });
+  var groupsF = fol.map(function (f) { var k = f[1], d = describe_(lead, k); return [k, d, "Follow-up: " + d + " (" + st[k].n + " run(s) so far, close to the leader)", Math.min(REPS, MAX_RUNS - st[k].n)]; });
+  var pool = [];
+  neighbours_(lead).forEach(function (kw) { var s = st[kw[0]]; if (!used[kw[0]] && !(s && behind(s))) pool.push([s ? s.n : 0, kw[0], kw[1]]); });
   var pri = function (w) { var f = w.split(" ")[0]; return ["Engine", "Handling", "Aero", "Reliability"].indexOf(f) >= 0 ? 0 : /^(Tire|Fuel)/.test(w) ? 1 : ["Pace", "Focus", "Control", "Craft", "Intel", "Nerve"].indexOf(f) >= 0 ? 3 : 2; };
-  cands.sort(function (x, y) { return x[0] - y[0] || pri(x[2]) - pri(y[2]) || (x[2] < y[2] ? -1 : x[2] > y[2] ? 1 : 0); });
-  var left = BUDGET - nl, i2 = 0;
-  while (left > 0 && cands.length) {
-    var c = cands[i2 % cands.length]; n++; left--;
-    out.push([rnd, "R" + rnd + "-" + n, c[1], c[2], "Challenger: " + c[2] + (c[0] ? " (" + c[0] + " run(s) so far)" : " (untested)"), "Pending", mapName]);
-    i2++;
-    if (i2 >= cands.length * 3) break;
-  }
-  var seen = {}, have = {};
+  var byKind = {};
+  KINDS_.forEach(function (kd) { byKind[kd] = pool.filter(function (c) { return kind_(c[2]) === kd; }).sort(function (x, y) { return x[0] - y[0] || pri(x[2]) - pri(y[2]) || cmpKey(x[2], y[2]); }); });   // least tested first inside a kind
+  var shift = (rnd - 1) % KINDS_.length, order = KINDS_.slice(shift).concat(KINDS_.slice(0, shift)), picked = [], oi = 0;   // which kind goes first rotates from round to round
+  while (picked.length < NEIGH && KINDS_.some(function (kd) { return byKind[kd].length; })) { var kd0 = order[oi % order.length]; oi++; if (byKind[kd0].length) picked.push(byKind[kd0].shift()); }
+  picked.forEach(function (c) { used[c[1]] = 1; });
+  var groupsN = picked.map(function (c) { return [c[1], c[2], "Challenger: " + c[2] + (c[0] ? " (" + c[0] + " run(s) so far)" : " (untested)"), REPS]; });
+  var ex = [];
+  explore_(lead).forEach(function (kw) { var s = st[kw[0]]; if (!used[kw[0]] && !(s && behind(s))) ex.push([s ? s.n : 0, hash_(rnd + "|" + kw[0]), kw[0], kw[1]]); });
+  ex.sort(function (x, y) { return x[0] - y[0] || x[1] - y[1] || cmpKey(x[2], y[2]) || cmpKey(x[3], y[3]); });
+  var groupsE = ex.slice(0, EXPLORE).map(function (e) { return [e[2], e[3], "Experiment: " + e[3] + (e[0] ? " (" + e[0] + " run(s) so far)" : " (untested)"), REPS]; });
+  var groups = [[lead, "none (leader)", "Repeat the leader (" + (ls.delta ? "median delta" : "median") + " " + ls.median.toFixed(3) + " s" + (ls.delta ? " vs the other car" : "") + ", " + ls.n + " run(s))", nl]], left = BUDGET - nl;
+  for (var j = 0; j < Math.max(groupsF.length, groupsN.length, groupsE.length); j++) [groupsF, groupsN, groupsE].forEach(function (lst) {   // fill the round: follow-up, one-input change, experiment, then the next of each
+    if (j < lst.length && left > 0) { var g = lst[j], take = Math.min(g[3], left); if (take > 0) { groups.push([g[0], g[1], g[2], take]); left -= take; } }
+  });
+  var out = [], n = 0, maxRep = Math.max.apply(null, groups.map(function (g) { return g[3]; }));
+  for (var rep = 0; rep < maxRep; rep++) groups.forEach(function (g) {   // one run of each setup, then the next run of each: a drifting track or weather does not land on one setup
+    if (rep < g[3]) { n++; out.push([rnd, "R" + rnd + "-" + n, g[0], g[1], g[2], "Pending", mapName]); }
+  });
+  var seen = {}, have = {}, waiting = {};
   runs.forEach(function (r) { if (r.weather && r.weather !== "unknown") seen[r.weather] = 1; if (r.key === lead && r.weather) have[r.weather] = 1; });
-  Object.keys(seen).sort().forEach(function (w) { if (!have[w]) { n++; out.push([rnd, "R" + rnd + "-" + n, lead, "none (leader)", "Run the leader when the weather is " + w, "Waiting: weather " + w, mapName]); } });
+  rows.forEach(function (r) { var s = String(r[5]).toLowerCase(); if (s.indexOf("waiting") === 0) waiting[String(r[2]).trim() + "||" + s.trim()] = 1; });
+  Object.keys(seen).sort().forEach(function (w) {
+    if (have[w] || waiting[lead + "||waiting: weather " + w.toLowerCase()]) return;
+    n++; out.push([rnd, "R" + rnd + "-" + n, lead, "none (leader)", "Run the leader when the weather is " + w, "Waiting: weather " + w, mapName]);
+  });
   return out;
 }
 function planMaps_(ss, titles) {   // plan the next round for the given maps and append it under the Plan tab's table
@@ -536,7 +652,7 @@ function nextItem_(b) {
   if (!hit) { try { planMaps_(ss, [mapTabName_(map)]); } catch (e) {} hit = find(read()); }
   if (!hit) {   // the map has rows but none is free: say who holds them. A brand-new map has no runs to plan from: start with calibration on the key the runner was given
     var cur = read().filter(function (r) { return String(r[6] || "").trim().toLowerCase() === map.toLowerCase(); });
-    if (cur.length) return { ok: true, none: true, reason: noneReason_(read(), map) };
+    if (cur.length) return { ok: true, none: true, retry: cur.some(function (r) { return /^Running since /.test(String(r[5] || "").trim()); }), reason: noneReason_(read(), map) };   // retry: another runner holds the last open test, so ask again soon instead of stopping
     var start = String(b.startKey || "");
     if (!start || start.split("|").length < 16) return { ok: true, none: true, reason: "nothing pending (other runners may hold the open tests) and no runs to plan from" };
     if (keyPoints_(start) === null) return { ok: true, none: true, reason: "the Start setup key in the runner's Settings is not a usable setup key (16 or more fields, every stat 1 to 10)" };

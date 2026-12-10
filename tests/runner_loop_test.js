@@ -177,5 +177,37 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     console.log("standard points ok (" + sc.name + ")");
     await ctx.close();
   }
+  // another runner holds the last open test: the runner waits and asks again instead of stopping; a plain "none" (the stop switch, a bad key) still stops it
+  const fast = src.replace("var RUNNER_RETRY_MS = 45000", "var RUNNER_RETRY_MS = 1500");
+  for (const sc of [{ name: "held by another runner", reply: { ok: true, none: true, retry: true, reason: "no test for Albert Park Circuit is free: 1 claimed by B-1 (1)" }, wantOn: true }, { name: "the stop switch", reply: { ok: true, none: true, reason: "the Runner switch on the Plan tab (B4) is set to STOP" }, wantOn: false }]) {
+    const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message));
+    await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
+    await p.addInitScript(([reply]) => {
+      window.__store = {}; window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
+      window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window; window.__nexts = 0;
+      window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); let r = { ok: true };
+        if (a.action === "next") { window.__nexts++; r = window.__nexts === 1 ? reply : { ok: true, item: { round: 1, planId: "R1-3", key: "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", why: "x", map: "Albert Park Circuit" }, laps: 6 }; }
+        setTimeout(() => o.onload({ status: 200, responseText: JSON.stringify(r) }), 10); };
+    }, [sc.reply]);
+    await p.goto("https://racing.mdesigns.dk/live");
+    await p.evaluate(fast.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
+    await p.evaluate(() => window.__menu["Test runner: start"]());
+    const text = () => p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join(" "));
+    const on = () => p.evaluate(() => JSON.parse(window.__store.pll_runner || "{}").on);
+    if (sc.wantOn) {
+      for (let i = 0; i < 20 && !/waiting for a free test/.test(await text()); i++) await p.waitForTimeout(250);
+      assert.ok(/waiting for a free test: .*claimed by B-1/.test(await text()), sc.name + ": " + await text()); assert.strictEqual(await on(), true, "still running while it waits");
+      for (let i = 0; i < 40 && (await p.evaluate(() => window.__nexts)) < 2; i++) await p.waitForTimeout(250);
+      assert.ok((await p.evaluate(() => window.__nexts)) >= 2, "it asked again"); assert.strictEqual(await on(), true);
+      for (let i = 0; i < 40 && (await p.evaluate(() => window.__mode())) === "live"; i++) await p.waitForTimeout(250);
+      assert.notStrictEqual(await p.evaluate(() => window.__mode()), "live", "and went on to build the room for the test it got");
+    } else {
+      for (let i = 0; i < 40 && (await on()) !== false; i++) await p.waitForTimeout(250);
+      for (let i = 0; i < 20 && !/stopped: the Runner switch/.test(await text()); i++) await p.waitForTimeout(250);   // the panel redraws on its own timer
+      assert.strictEqual(await on(), false); assert.ok(/stopped: the Runner switch/.test(await text()), await text()); assert.strictEqual(await p.evaluate(() => window.__nexts), 1);
+    }
+    console.log("retry ok (" + sc.name + ")");
+    await ctx.close();
+  }
   await b.close();
 })().catch(e => { console.error(e); process.exit(1); });

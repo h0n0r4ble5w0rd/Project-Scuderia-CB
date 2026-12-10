@@ -142,4 +142,26 @@ const mk = (rows) => { const tab = sheet("Albert Park Circuit", [Array(34).fill(
   const ok = S.nextItem_({ map: "Nowhere Ring", who: "A-1", startKey: ONES }); assert.ok(ok.item && ok.item.planId === "CAL" && ok.item.key === GOOD, JSON.stringify(ok));
   assert.ok(plan.rows.slice(before).every(r => r[2] === GOOD), "all six seeded rows hold the standard build");
 })();
+(() => {
+  // Waiting rows never hold a map up: three "Waiting: weather" rows and nothing else used to stop the runner for good; now a new round is planned. A held test is worth asking for again.
+  const M = "Bahrain International Circuit", B = "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1|formula|Balanced|Balanced|Off";
+  const head = Array(47).fill(""); [["Run #", 0], ["Round", 24], ["Plan ID", 25], ["Weather", 26], ["Weather changed?", 27], ["Other car avg lap", 28], ["Clean median", 30], ["Setup key", 33], ["Race ID", 34]].forEach(([n, i]) => { head[i] = n; });
+  const runRow = (i, pid, med, wx) => { const r = Array(47).fill(""); r[0] = i; r[24] = 1; r[25] = pid; r[26] = wx; r[27] = "no"; r[28] = 30; r[30] = med; r[33] = B; r[34] = "RID" + i; return r; };
+  const world = (planRows) => { const tab = sheet(M, [head].concat([0, 1, 2, 3, 4, 5].map(i => runRow(i + 1, "CAL", 30 + (i % 2 ? 0.1 : -0.1), "dry")), [6, 7, 8, 9, 10, 11, 12, 13].map(i => runRow(i + 1, "", 29.7 + (i % 3) * 0.1, "dry"))), 100);
+    return book([sheet("Plan", planHead.concat(planRows), 200), tab, sheet("Map intel", [["Map"]], 50)]); };
+  const wait = w => [3, "R3-" + w, B, "none (leader)", "Run the leader when the weather is " + w, "Waiting: weather " + w, M];
+  const bk = world([wait("rain"), wait("heavy"), wait("drizzle")]), S = load(bk), plan = bk.getSheetByName("Plan");
+  const a = S.nextItem_({ map: M, who: "A-1" });
+  assert.ok(a.item && !a.none, "a new round is planned although only waiting rows are left: " + JSON.stringify(a));
+  assert.ok(a.item.planId.indexOf("R4-") === 0 || a.item.planId.indexOf("R1-") === 0 || /^R\d+-1$/.test(a.item.planId), a.item.planId);
+  const mine = plan.rows.slice(10).filter(r => String(r[6]) === M), pend = mine.filter(r => /^Pending|^Running/.test(String(r[5])));
+  assert.ok(pend.length >= 8 && pend.length <= 16, "a round of 8 to 16 tests: " + pend.length); assert.strictEqual(mine.filter(r => /^Waiting/.test(String(r[5]))).length, 3, "the three waiting rows are kept, none added twice");
+  const keys = {}; pend.forEach(r => { keys[r[2]] = (keys[r[2]] || 0) + 1; }); assert.ok(Object.keys(keys).length >= 5, "many setups: " + JSON.stringify(Object.keys(keys).length));
+  assert.ok(Object.keys(keys).filter(k => k !== B).every(k => keys[k] === 2), "every challenger is planned twice");
+  // another runner takes the rest of the round: the next ask is told to try again (retry), a runner whose map has nothing held is not
+  const bk2 = world([[1, "R1-1", B, "none", "x", "Running since 2099-01-01 00:00 UTC by B-1", M]]), S2 = load(bk2);
+  const c = S2.nextItem_({ map: M, who: "A-1" }); assert.ok(c.none && c.retry === true && /B-1/.test(c.reason), JSON.stringify(c));
+  const bk3 = mk([[1, "R1-1", K, "none", "x", "Pending", "Albert Park Circuit"]]), S3 = load(bk3); bk3.getSheetByName("Plan").rows[3] = ["Runner switch", "STOP"];
+  const d = S3.nextItem_({ map: "Albert Park Circuit", who: "A-1" }); assert.ok(d.none && !d.retry, "the stop switch is not retried");
+})();
 console.log("apps script mock test ok");
