@@ -63,8 +63,8 @@ const clickCtl = (p, label) => p.evaluate(l => [...document.querySelectorAll("[d
   await clickCtl(p, "Settings"); await p.evaluate(() => { document.querySelectorAll("[data-pll-ui] input")[3].value = "Monza"; });
   await p.evaluate(() => { document.querySelectorAll("[data-pll-ui] input")[0].value = "https://script.google.com/macros/s/AKfycbX_1/exec"; document.querySelectorAll("[data-pll-ui] input")[1].value = "kk"; });
   await clickCtl(p, "Save"); assert.strictEqual(await p.evaluate(() => localStorage.getItem("pll_gm_pll_run_map")), '"Monza"');
-  // 10. a race the script heard nothing from does not hang for twenty minutes: the runner stops and says why
-  p = await page(b, gm + `window.GM_xmlhttpRequest=()=>{};window.__store.pll_runner=JSON.stringify({on:true,stage:"racing",count:0,t:Date.now()-100000});`);
+  // 10. a race the script heard nothing from does not hang for twenty minutes: it is worked around (see recorder_recovery_test), and when that keeps happening the runner stops and says why
+  p = await page(b, gm + `window.GM_xmlhttpRequest=()=>{};window.__store.pll_runner=JSON.stringify({on:true,stage:"racing",count:0,t:Date.now()-100000,fails:{nosignal:2}});`);
   await p.evaluate(src); await p.waitForTimeout(3500);
   assert.match(await ctlText(p), /stopped: the race started but this script heard nothing from it/);
   // 11. a runner left on by an old session does not start moving on its own

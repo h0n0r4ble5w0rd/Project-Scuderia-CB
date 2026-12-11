@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.73"
+BETA_VERSION = "1.0-alpha.74"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.74", tag="ALPHA", date="Dec 10", series="1.0 Alpha", title="A test runner that keeps going",
+         added=["**Test runner:** problems that can be worked around no longer stop it. It starts the test again, waits and asks again, or moves on to the next test, and it stops only when the same problem keeps coming back.",
+                "**Test runner:** a Runner log button shows what was worked around."],
+         fixed=["A result the sheet already had, or one it saved with a side note, was treated as refused and stopped the runner. It now counts as saved.",
+                "One result that needed a look held up every result behind it. The others now go through.",
+                "A page reload paused a running campaign. It now carries on.",
+                "**Backend fixes:** runner brought up to date."],
+         improved=["Recorder 4.14."]),
     dict(v="1.0-alpha.73", tag="ALPHA", date="Dec 10", series="1.0 Alpha", title="A test runner that pits, uses nitro and checks the weather",
          added=["**Test runner:** pit stops when the tyres will not last the race, inter and wet tyres, nitro used just before a long straight, and wider experiments with the driver and the pit crew.",
                 "**Test runner:** the weather is checked before every race. A test that needs a certain weather runs when it is there, any other race runs an ordinary test, and nothing stops the runner for weather. Weather tests that never ran are queued again.",

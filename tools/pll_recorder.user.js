@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      4.13
+// @version      4.14
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -816,7 +816,7 @@ var RK = (function () {
     if (done || !rec) return;
     done = true;
     var rs = rget();
-    if (rs.compare && rs.stage === "racing" && rs.item && raceId(rec) !== rs.prev) {
+    if (rs.compare && rs.stage === "racing" && rs.item && !rs.skipCount && raceId(rec) !== rs.prev) {
       var it1 = rs.item, si = it1.idx !== undefined && it1.idx >= 0 ? it1.idx : Math.floor((rs.count || 0) / rs.compare.repeats), many = rs.compare.items && rs.compare.items.length || rs.compare.offsets.length, cur = !it1.request && rs.compare.items && rs.compare.items[si] || {};   // the test this race really is (a request or a filler is not the one the count points at)
       var pk1 = RUN.parseKey(it1.key || cur.key || "") || {}, pl1 = String(it1.key || "").split("|");
       rec.testContext = { version: 2, comparison: true, campaign: it1.request ? "request" : rs.compare.kind || "engine", tag: it1.request ? String(it1.planId || "request") : (cur.tag || it1.tag || ""), setupIndex: si + 1,
@@ -886,7 +886,11 @@ var RK = (function () {
   function writeRunQueue(q) {
     try { GM_setValue(RUN_QUEUE_KEY, q); return JSON.stringify(GM_getValue(RUN_QUEUE_KEY, null)) === JSON.stringify(q); } catch (_) { return false; }
   }
-  function queueMessage(job, msg) { if (job && job.side) runStatus = msg; else appStatus = msg; }
+  function queueMessage(job, msg) {   // the status line belongs to the race on screen; what is said about an earlier race's result goes to the Runs line, so it can never be taken for this race's own result
+    if (job && job.side) runStatus = msg;
+    else if (job && rec && job.id !== raceId(rec)) runStatus = "Earlier race: " + msg;
+    else appStatus = msg;
+  }
   function queueSummary() {
     var q = readRunQueue();
     if (!q.length) return "No pending race results";
@@ -939,7 +943,8 @@ var RK = (function () {
   function drainRunQueue() {
     if (runQueueBusy) return;
     var q = readRunQueue(); if (!q.length) return;
-    var job = q[0], c = cfg();
+    var blocked = function (j) { return j.state === "needs-data" || j.state === "review" || j.state === "uncertain"; };
+    var job = q.filter(function (j) { return !blocked(j); })[0] || q[0], c = cfg();   // a result that needs a look no longer holds up the ones behind it
     if (job.state === "needs-data" || job.state === "review" || job.state === "uncertain") { queueMessage(job, "Run upload rejected: " + (job.reason || "needs review")); return; }
     if (job.state === "inflight" && !job.safeProtocol) { markRunReview(job.id, "upload was interrupted; check the sheet before retrying", true); return; }
     if (job.state === "waiting" && Date.now() < (job.retryAt || 0)) return;
@@ -961,15 +966,15 @@ var RK = (function () {
     post(c.url, payload, function (r) {
       runQueueBusy = false;
       var added = r && Number(r.added || 0), duplicate = r && Number(r.duplicates || 0);
-      var exactDuplicate = r && Number(r.raceReceiptVersion) >= 1 && r.raceId === job.id && duplicate === 1;
-      if (r && r.ok && !(r.errors && r.errors.length) && (added === 1 || exactDuplicate)) {
-        if (!queueUpdate(job.id, function (x) { x.next++; x.state = "queued"; x.reason = ""; x.notes = mergeNotes(x.notes, r); })) { queueMessage(job, "Run upload: saved remotely but local confirmation failed; check the sheet"); return; }
+      // The result is on the sheet when it says it added it or that it already holds it. Whatever else it mentions (a plan row it could not tick, a view it could not refresh) is a note, not a refusal
+      if (r && r.ok && (added >= 1 || duplicate >= 1)) {
+        if (!queueUpdate(job.id, function (x) { x.next++; x.state = "queued"; x.reason = ""; x.notes = mergeNotes(x.notes, r); if (!added && duplicate) x.notes.already = (x.notes.already || 0) + 1; })) { queueMessage(job, "Run upload: saved remotely but local confirmation failed; check the sheet"); return; }
         drainRunQueue(); return;
       }
       if (r && r.error === "not a test workbook" && job.side) {   // the runs were only a side copy of an upload that already saved the race: there is nowhere to write them, so they are dropped quietly instead of blocking the queue
         rigKnown = false; writeRunQueue(readRunQueue().filter(function (x) { return x.id !== job.id; })); queueMessage(job, ""); drainRunQueue(); return;
       }
-      var why = r && r.ok && duplicate ? "sheet reports a matching result; check the race ID before retrying" : r && r.errors && r.errors.length ? "sheet reported: " + String(r.errors[0]) : r && r.error ? "sheet rejected the result: " + String(r.error) : "sheet did not confirm the result";
+      var why = r && r.errors && r.errors.length ? "sheet reported: " + String(r.errors[0]) : r && r.error ? "sheet rejected the result: " + String(r.error) : "sheet did not confirm the result";
       markRunReview(job.id, why);
     }, function () {
       runQueueBusy = false;
@@ -981,7 +986,7 @@ var RK = (function () {
     var n = old || { maps: [], ticked: 0, planned: 0, warn: [] };
     (r.newMaps || []).forEach(function (m) { if (n.maps.indexOf(m) < 0) n.maps.push(m); });
     n.ticked += Number(r.planTicked || 0); n.planned += Number(r.planned || 0);
-    (r.warnings || []).forEach(function (w) { if (n.warn.length < 3) n.warn.push(String(w).slice(0, 160)); });
+    (r.warnings || []).concat(r.errors || []).forEach(function (w) { if (n.warn.length < 3) n.warn.push(String(w).slice(0, 160)); });
     return n;
   }
   function deferRunJob(id, reason, wasUpload) {
@@ -989,8 +994,13 @@ var RK = (function () {
     if (!queueUpdate(id, function (x) { x.state = "waiting"; x.reason = reason; x.retryAt = Date.now() + 30000; })) { queueMessage(job, "Run upload: local queue could not be saved"); return; }
     queueMessage(job, "Run upload: " + reason + "; queued for retry");
   }
+  var TRANSIENT_WHY = /did not confirm|timed out|time-out|too many|service|try again|temporar|unavailable|lock|quota|server error|internal error|exception: |busy/i;
   function markRunReview(id, reason, uncertain) {
     var job = readRunQueue().filter(function (x) { return x.id === id; })[0]; if (!job) return;
+    if (!uncertain && job.safeProtocol && TRANSIENT_WHY.test(String(reason)) && (job.autoTries || 0) < 3) {   // a retry cannot double-count (the race ID makes it safe), so a cause that can pass is retried by itself: after 2, 10 and 30 minutes
+      var wait = [120000, 600000, 1800000][job.autoTries || 0];
+      if (queueUpdate(id, function (x) { x.autoTries = (x.autoTries || 0) + 1; x.state = "waiting"; x.reason = reason; x.retryAt = Date.now() + wait; })) { queueMessage(job, "Run upload: " + reason + "; trying again in " + Math.round(wait / 60000) + " min"); return; }
+    }
     if (!queueUpdate(id, function (x) { x.state = uncertain ? "uncertain" : "review"; x.reason = reason; })) { queueMessage(job, "Run upload: local queue could not be saved"); return; }
     queueMessage(job, "Run upload rejected: " + reason);
   }
@@ -1004,17 +1014,18 @@ var RK = (function () {
       var q = readRunQueue().filter(function (x) { return x.id !== job.id; });
       if (!writeRunQueue(q)) throw new Error("local queue not saved");
       mapGuideAt = 0; var nt = job.notes || {};
-      queueMessage(job, "Run upload: " + job.rows.length + " run(s) written" + (nt.maps && nt.maps.length ? ", new map tab: " + nt.maps.join(", ") : "") + (nt.ticked ? ", " + nt.ticked + " plan row(s) ticked" : "") + (nt.planned ? ", " + nt.planned + " new plan row(s)" : "") + (nt.warn && nt.warn.length ? " (note: " + nt.warn[0] + ")" : ""));
+      queueMessage(job, "Run upload: " + job.rows.length + " run(s) written" + (nt.already ? " (already on the sheet)" : "") + (nt.maps && nt.maps.length ? ", new map tab: " + nt.maps.join(", ") : "") + (nt.ticked ? ", " + nt.ticked + " plan row(s) ticked" : "") + (nt.planned ? ", " + nt.planned + " new plan row(s)" : "") + (nt.warn && nt.warn.length ? " (note: " + nt.warn[0] + ")" : ""));
       if (q.length) drainRunQueue();
     } catch (_) { queueMessage(job, "Run upload: sheet accepted the race, but local confirmation failed"); }
   }
   function retryQueuedRun() {
     var q = readRunQueue(); if (!q.length) { ctlNote = "No pending race results."; return; }
-    var job = q[0];
-    if (job.state === "needs-data") { ctlNote = "This race needs recovery; use Save pending backup."; return; }
-    if ((job.state === "uncertain" || job.state === "review") && !job.safeProtocol && !confirm("The sheet may already contain this race. Check its Race ID before retrying; the older receiver cannot guarantee a retry will avoid a duplicate. Retry now?")) return;
-    if (!queueUpdate(job.id, function (x) { x.state = "queued"; x.reason = ""; x.retryAt = 0; x.safeProtocol = null; })) { ctlNote = "Could not update the local queue."; return; }
-    ctlNote = "Retrying the pending result."; drainRunQueue();
+    var parked = q.filter(function (j) { return j.state === "uncertain" || j.state === "review" || j.state === "waiting"; });
+    if (!parked.length) { ctlNote = q[0].state === "needs-data" ? "This race needs recovery; use Save pending backup." : "Nothing is waiting for a retry."; return; }
+    if (parked.some(function (j) { return (j.state === "uncertain" || j.state === "review") && !j.safeProtocol; }) && !confirm("The sheet may already contain this race. Check its Race ID before retrying; the older receiver cannot guarantee a retry will avoid a duplicate. Retry now?")) return;
+    var saved = true; parked.forEach(function (job) { saved = queueUpdate(job.id, function (x) { x.state = "queued"; x.reason = ""; x.retryAt = 0; x.safeProtocol = null; x.autoTries = 0; }) && saved; });
+    if (!saved) { ctlNote = "Could not update the local queue."; return; }
+    ctlNote = parked.length > 1 ? "Retrying " + parked.length + " pending results." : "Retrying the pending result."; drainRunQueue();
   }
   function savePendingBackup() {
     var q = readRunQueue(), job = q.filter(function (x) { return x.backup; })[0];
@@ -1208,6 +1219,33 @@ var RK = (function () {
     rput(r); runnerStatus = "stopped: " + why;
     // Leave the current room open, including when a run stops or completes.
   }
+  // ---- Recovery. A problem the runner can usually get past is worked around, not turned into a stop. Each kind of problem has its own count of workarounds in a row
+  // (a saved race starts the counts again); only when the same problem keeps coming does the runner stop, and then it says what kept happening.
+  var RUNNER_SOFT_MAX = 4, RUNNER_STALL_MS = 120000;
+  function rsoft(r, kind, why, max) {   // one workaround, noted in the runner's log; false means the limit for this kind is reached and the runner has stopped with the reason
+    r.fails = r.fails || {}; var n = r.fails[kind] = (r.fails[kind] || 0) + 1, lim = max || RUNNER_SOFT_MAX;
+    r.log = (r.log || []).concat([{ at: Date.now(), kind: kind, n: n, why: String(why).slice(0, 220) }]).slice(-30);
+    if (n > lim) { rput(r); rstop(String(why) + " (worked around " + lim + " times in a row and it keeps happening)"); return false; }
+    r.recovered = (r.recovered || 0) + 1;
+    r.holdUntil = Date.now() + Math.min(300000, 8000 * Math.pow(2, n - 1)); r.holdRace = kind === "exception";   // 8 s, 16 s, 32 s... so a busy sheet or a slow page gets time
+    rput(r); return true;
+  }
+  function rabandon(r, reload) {   // forget the race in hand and begin the cycle again from the Ranked screen; the test goes back to the queue (reload: also load a fresh page, "hard": even from the Ranked screen)
+    releaseClaim(r);
+    r.stage = "idle"; r.item = null; r.plan = null; r.back = false; r.room = ""; r.roomLaps = 0; r.closing = false; r.skipCount = null; r.nextAsk = 0; r.returnAfter = 0; r.t = Date.now();
+    if (reload) r.autoNavUntil = Date.now() + 20000;
+    rput(r);
+    if (reload && (reload === "hard" || !/\/live\/?$/.test(location.pathname) || /[?&]room=/.test(location.search))) location.href = "/live";
+  }
+  function otherRoom(r) {   // a room that is not the runner's own: leave it and carry on from the Ranked screen (twice at most, then the runner stops and says so)
+    if (!rsoft(r, "room", "a different room is open; the comparison was paused", 2)) return;
+    var lv = RUN.findBtn(/leave the room/i); r.back = false; r.room = ""; r.roomLaps = 0; r.stage = "idle"; r.item = null; r.t = Date.now(); rput(r);
+    runnerStatus = "a different room is open: leaving it"; if (lv) lv.click();
+  }
+  function stageFail(r, kind, why, max, how) {   // a stage that did not work (a form that did not open, a lobby that did not match): start the cycle again
+    if (!rsoft(r, kind, why, max)) return false;
+    runnerStatus = "worked around: " + why + "; starting this test again"; rabandon(r, how === undefined ? "hard" : how); return true;
+  }
   function runnerAvailable() { return DIRECT_RUNS && !!RUNNER_MAP && appConfigured(); }
   function parseCompareOffsets(text) {
     var parts = String(text || "").split(","), out = [];
@@ -1371,7 +1409,7 @@ var RK = (function () {
       if (rec && !done) { runnerStatus = "waiting for the race to finish"; return; }
       if (st === "lobby" && (!r.room || !currentRoom || currentRoom === r.room)) {
         r.room = currentRoom || r.room; r.back = false; r.backStarted = 0; r.t = Date.now(); rput(r);
-      } else if (st === "lobby") { rstop("a different room is open; the comparison was paused"); return; }
+      } else if (st === "lobby") { otherRoom(r); return; }
       else if (st === "other" && !/room no longer exists|race just finished/i.test(body) && Date.now() - (r.backStarted || r.t || 0) < 15000) {
         if (Date.now() - (r.tc || 0) < 3000) { runnerStatus = "waiting for the lobby"; return; }
         r.tc = Date.now(); r.autoNavUntil = Date.now() + 20000; rput(r); runnerStatus = "returning to the lobby";
@@ -1387,7 +1425,7 @@ var RK = (function () {
       }
     }
     if (r.closing || campaignFinished(r)) { rstop(r.count + " comparison races saved"); return; }
-    if (st === "lobby" && r.room && currentRoom && r.room !== currentRoom) { rstop("a different room is open; the comparison was paused"); return; }
+    if (st === "lobby" && r.room && currentRoom && r.room !== currentRoom) { otherRoom(r); return; }
     if (st !== "live" && st !== "dialog" && st !== "lobby") {
       if (r.returnAfter && Date.now() < r.returnAfter) { runnerStatus = "waiting for race results"; return; }
       goToRanked(r); return;
@@ -1402,7 +1440,8 @@ var RK = (function () {
           runnerStatus = "previewing the sheet's baseline setup";
           var got = await new Promise(function (resolve) { nextItem(function (x, e) { resolve(x || { err: e || "no answer" }); }, true); });
           if (!stillRunning(r)) return;
-          if (got.err || got.none || !got.item || !got.item.key) { rstop("could not preview a baseline from the sheet: " + (got.err || got.reason || "no setup available")); return; }
+          if (got.err) { if (rsoft(r, "ask", "could not preview a baseline from the sheet: " + got.err, 8)) runnerStatus = "the sheet did not answer; trying again shortly (" + got.err + ")"; return; }
+          if (got.none || !got.item || !got.item.key) { rstop("could not preview a baseline from the sheet: " + (got.reason || "no setup available")); return; }
           baseline = got.item.key;
           if (Number.isInteger(Number(got.laps)) && Number(got.laps) >= 1 && Number(got.laps) <= 50) { r.compare.roomLaps = Number(got.laps); baseLaps = r.compare.roomLaps; }
         }
@@ -1486,11 +1525,16 @@ var RK = (function () {
     post(c.url, body, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
   }
   (function () { var r0 = rget();
-    if (r0.on && r0.compare && r0.stage !== "racing" && r0.autoNavUntil && Date.now() <= r0.autoNavUntil && /\/live/.test(location.pathname)) {
-      r0.autoNavUntil = 0; r0.t = Date.now(); rput(r0); runnerStatus = "continuing after room navigation";
-    } else if (r0.on && r0.compare) { r0.on = false; r0.paused = true; r0.lastReason = "Page reloaded. Resume from the room or Ranked screen."; rput(r0); runnerStatus = "paused after reload"; }
-    else if (r0.on && Date.now() - (r0.t || 0) > 30 * 60000) { r0.on = false; rput(r0); }
-  })();   // a runner left on by an old session does not start moving by itself
+    if (!r0.on) return;
+    if (Date.now() - (r0.t || 0) > 30 * 60000) {   // a runner left on by an old session does not start moving by itself
+      r0.on = false; if (r0.compare && !r0.dry) { r0.paused = true; r0.lastReason = "Page reloaded. Resume from the room or Ranked screen."; runnerStatus = "paused after reload"; } rput(r0); return;
+    }
+    var asked = r0.autoNavUntil && Date.now() <= r0.autoNavUntil;   // a reload the runner itself made (starting a test over) or one it did not (the game updated itself, the tab crashed)
+    r0.reloads = (r0.reloads || []).filter(function (t) { return Date.now() - t < 600000; }); if (!asked) r0.reloads.push(Date.now());
+    if (r0.reloads.length > 5) { r0.on = false; r0.paused = !!r0.compare && !r0.dry; r0.lastReason = "The page reloaded " + r0.reloads.length + " times in 10 minutes; resume when it is stable."; rput(r0); runnerStatus = "paused: the page keeps reloading"; return; }
+    r0.autoNavUntil = 0; if (r0.stage !== "racing" && (asked || r0.compare)) r0.t = Date.now(); rput(r0);   // (the timers of a plain runner keep running through a reload, as they always did)   // a race that was running is found to be gone by the watchdog; everything else simply carries on
+    runnerStatus = asked ? "continuing after room navigation" : "continuing after a page reload";
+  })();
   var tState = { race: "", started: false, done: [], lap: 1, lapSt: {}, straights: null, pit: {}, nitro: {} };
   function myLap() {   // the lap the driver is on. A snapshot's s[i] is metres since the start line (it keeps growing over the laps); a position that wraps back is counted as well
     try {
@@ -1543,38 +1587,55 @@ var RK = (function () {
     runnerBusy = true;
     try {
       var st = RUN.state();
+      if (r.holdUntil && Date.now() < r.holdUntil && (r.stage !== "racing" || r.holdRace)) {   // a problem was just worked around: give it a moment before the next try
+        var lg = (r.log || [])[(r.log || []).length - 1] || {}; runnerStatus = "worked around a problem (" + (lg.kind || "") + "): carrying on in " + Math.ceil((r.holdUntil - Date.now()) / 1000) + " s"; return;
+      }
       if (r.stage === "racing") {
         var cur = !!rec && raceId(rec) !== r.prev;   // this race's recording: the page is not reloaded between races now, so the last race's finished recording is still held until the new one starts
         if (cur && r.compare && rec.n && !r.verified) {
-          var actualTrack = rec.hello && (rec.hello.track && (rec.hello.track.name || rec.hello.track.slug) || rec.hello.trackSlug);
-          if (!sameTrack(actualTrack, r.compare.map || RUNNER_MAP)) { rstop("the race track differs from the selected map; finish this race manually"); return; }
-          var actualLaps = Number(rec.hello && rec.hello.laps);
-          if (!Number.isInteger(actualLaps) || actualLaps < 1 || actualLaps > 50) { rstop("could not verify the race lap count; finish this race manually"); return; }
-          var wantLaps = expectedLaps(r);
-          if (wantLaps && wantLaps !== actualLaps) { rstop("the race lap count (" + actualLaps + ") differs from the test (" + wantLaps + "); finish this race manually"); return; }
-          r.compare.actualLaps = actualLaps;
-          var mismatch = compareActual(r.plan, rec.hello && rec.hello.youStats);
-          if (mismatch) { rstop("setup verification failed: " + mismatch + ". Finish this race manually; no further tests will start."); return; }
+          var bad = "", actualTrack = rec.hello && (rec.hello.track && (rec.hello.track.name || rec.hello.track.slug) || rec.hello.trackSlug), actualLaps = Number(rec.hello && rec.hello.laps), wantLaps = expectedLaps(r);
+          if (!sameTrack(actualTrack, r.compare.map || RUNNER_MAP)) bad = "the race track differs from the selected map";
+          else if (!Number.isInteger(actualLaps) || actualLaps < 1 || actualLaps > 50) bad = "could not verify the race lap count";
+          else if (wantLaps && wantLaps !== actualLaps) bad = "the race lap count (" + actualLaps + ") differs from the test (" + wantLaps + ")";
+          else { r.compare.actualLaps = actualLaps; var mismatch = compareActual(r.plan, rec.hello && rec.hello.youStats); if (mismatch) bad = "setup verification failed: " + mismatch; }
+          if (bad) { if (!rsoft(r, "verify", bad + ". Finish this race manually; no further tests will start", 2)) return; r.skipCount = bad; r.holdUntil = 0; }   // the race runs on and is saved as what it really was; it just does not count as the test
           r.verified = true; rput(r);
         }
+        var startBtn = (!cur || !rec.n) && st === "lobby" ? (RUN.findBtn(/^ready up$/i) || RUN.findBtn(/^start$/i)) : null;
+        var lostWhy = !cur ? "" : done ? (/no lap times|could not read|could not save|could not prepare|unconfirmed|check the race ID|local confirmation failed|rejected/.test(appStatus) ? "the race result was not saved: " + appStatus
+          : lastMessage && Date.now() - lastMessage > 180000 && !/Run upload: \d+ run/.test(appStatus) ? "the upload had not finished 3 minutes after the flag: " + appStatus : "") : /rejected/.test(appStatus) ? "the race result was refused: " + appStatus : "";
         if (cur && done && lastSentId === raceId(rec) && /Run upload: \d+ run/.test(appStatus)) {
           r.count = (r.count || 0) + 1; r.pendingConfirmed = null; r.stage = "idle"; r.t = Date.now();
-          if (r.compare && r.item) {   // which test this race counts toward: a rain test counts only when the race really had rain; a filler or a request does not count toward the campaign
+          if (r.compare && r.item && !r.skipCount) {   // which test this race counts toward: a rain test counts only when the race really had rain; a filler or a request does not count toward the campaign
             var it0 = r.item, d0 = r.compare.done = r.compare.done || {};
             if (it0.filler) r.compare.fills = (r.compare.fills || 0) + 1;
             else if (!it0.request && it0.idx >= 0) { if (!it0.wx || RUN.wxMatches(it0.wx, raceForecast(rec))) d0[it0.idx] = (d0[it0.idx] || 0) + 1; else r.compare.missed = (r.compare.missed || 0) + 1; }
           }
-          r.item = null;
+          r.item = null; if (!r.skipCount) { r.fails = {}; r.holdUntil = 0; } r.skipCount = null; r.startTries = 0;   // a saved race starts every count of workarounds again
           // The results screen's "< Back" and Leave close the room, and opening the room's link after its race is over is refused. Its green "Back to lobby" button is the way back to the lobby the race started from (the loadout is kept), pressed from here without leaving the page
           r.back = !!r.room; r.backStarted = Date.now(); r.tc = 0; r.returnAfter = Date.now() + 4000; r.closing = r.compare ? campaignFinished(r) : r.count >= RUNNER_MAX_RACES; rput(r);
           if (!r.room && r.closing) { rstop(r.count + " races done"); return; }
           runnerStatus = "race " + r.count + " saved; " + (r.room ? "back to the lobby" : "next one") + " in a few seconds";
           if (!r.room && !r.compare) setTimeout(function () { location.href = "/live"; }, 5000);
-        } else if (cur && done && /no lap times|could not read|could not save|could not prepare|unconfirmed|check the race ID|local confirmation failed/.test(appStatus)) rstop("the race could not be turned into a run: " + appStatus);
-        else if (cur && /rejected/.test(appStatus)) rstop("the sheet script rejected the race: " + appStatus);
-        else if ((!cur || !rec.n) && Date.now() - r.t > 90000) rstop("the race started but this script heard nothing from it (the page opened its race connection before the script ran). Reload the game page so the script loads first; in Tampermonkey set Settings > Config mode > Advanced > Inject mode to Instant");
-        else if (Date.now() - r.t > 20 * 60000) rstop("the race did not finish and save within 20 minutes");
-        else runnerStatus = "race " + ((r.count || 0) + 1) + " of " + (r.compare ? r.compare.total : RUNNER_MAX_RACES) + (r.item ? " (" + r.item.planId + ")" : "") + " running";
+        } else if (lostWhy) {
+          // The race is over but its result was not saved. It stays in the local queue (retried by itself when the cause can pass, or with Retry upload), the test goes back to the queue and the next race starts: one lost race is not a reason to stop
+          if (!rsoft(r, "save", lostWhy, 3)) return;
+          releaseClaim(r); r.stage = "idle"; r.item = null; r.skipCount = null; r.t = Date.now(); r.holdUntil = 0;
+          r.back = !!r.room; r.backStarted = Date.now(); r.tc = 0; r.returnAfter = Date.now() + 4000; r.closing = false; rput(r);
+          runnerStatus = lostWhy + "; it stays queued, carrying on with the next test";
+          if (!r.room && !r.compare) setTimeout(function () { location.href = "/live"; }, 5000);
+        } else if (startBtn && Date.now() - r.t > 25000 && (r.startTries || 0) < 3 && Date.now() - (r.lastStartTry || 0) > 25000) {   // the lobby is still on screen and nothing is racing: the press did not take
+          r.startTries = (r.startTries || 0) + 1; r.lastStartTry = Date.now(); rput(r); runnerStatus = "the race has not started: pressing the button again (" + r.startTries + "/3)"; startBtn.click();
+        } else if ((!cur || !rec.n) && Date.now() - r.t > 90000) {
+          if (!rsoft(r, "nosignal", "the race started but this script heard nothing from it (the page opened its race connection before the script ran). Reload the game page so the script loads first; in Tampermonkey set Settings > Config mode > Advanced > Inject mode to Instant", 2)) return;
+          runnerStatus = "no signal from the race: starting over from the Ranked screen"; rabandon(r, "hard");
+        } else if (cur && rec.n && !done && lastMessage && Date.now() - lastMessage > RUNNER_STALL_MS) {
+          if (!rsoft(r, "stall", "the race's telemetry stopped " + Math.round((Date.now() - lastMessage) / 1000) + " s before the finish", 3)) return;
+          runnerStatus = "the race went quiet: starting over from the Ranked screen"; rabandon(r, "hard");
+        } else if (Date.now() - r.t > Math.max(25, (r.laps || 4) * 3) * 60000) {
+          if (!rsoft(r, "stall", "the race did not finish and save within " + Math.max(25, (r.laps || 4) * 3) + " minutes", 3)) return;
+          runnerStatus = "the race took too long: starting over from the Ranked screen"; rabandon(r, "hard");
+        } else runnerStatus = "race " + ((r.count || 0) + 1) + " of " + (r.compare ? r.compare.total : RUNNER_MAX_RACES) + (r.item ? " (" + r.item.planId + ")" : "") + " running";
         return;
       }
       if (r.stage === "idle") {
@@ -1593,19 +1654,19 @@ var RK = (function () {
         if (bs === "reuse" && r.closing) { rstop(r.count + " races done"); return; }   // done: rstop leaves the room it is in
         if (st === "other" && !/\/live/.test(location.pathname)) { location.href = "/live"; return; }
         if (st === "lobby" && !r.item && bs !== "reuse") { var lv = RUN.findBtn(/leave the room/i); if (lv) { runnerStatus = "leaving the previous room"; lv.click(); return; } }
-        if (st !== "live" && st !== "lobby") { if (Date.now() - (r.t || 0) > 90000) rstop("the game page is not on the Ranked screen (is a race or another page open?)"); return; }
+        if (st !== "live" && st !== "lobby") { if (Date.now() - (r.t || 0) > 90000) stageFail(r, "page", "the game page is not on the Ranked screen (is a race or another page open, or is the game signed out?)", 4); return; }
         if (r.nextAsk && Date.now() < r.nextAsk) { runnerStatus = "waiting for a free test, asking again in " + Math.ceil((r.nextAsk - Date.now()) / 1000) + " s"; return; }
         runnerStatus = "asking the sheet for the next test";
         var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }, r.dry, r.roomLaps, st === "lobby" ? RUN.forecastOf(document) : null); });
         if (!stillRunning(r)) return;
-        if (got.err) { rstop("could not get the next test (" + got.err + ")"); return; }
+        if (got.err) { if (rsoft(r, "ask", "could not get the next test (" + got.err + ")", 8)) runnerStatus = "the sheet did not answer; trying again shortly (" + got.err + ")"; return; }
         if (got.none) {
           if (got.retry && (got.weather || (r.waits || 0) < RUNNER_RETRIES)) { if (!got.weather) r.waits = (r.waits || 0) + 1; r.nextAsk = Date.now() + RUNNER_RETRY_MS; rput(r); runnerStatus = "waiting for a free test: " + got.reason; return; }   // the sheet says another runner holds the last open test: ask again soon instead of stopping
           rstop(got.reason); return;
         }
         r.waits = 0; r.nextAsk = 0;
         r.item = got.item; r.laps = Number(got.laps) || 0; r.plan = RUN.parseKey(got.item.key); rput(r);   // saved at once: if anything stops the runner now, rstop gives the claimed test back
-        if (!r.plan) { rstop("the plan row has no usable setup: " + got.item.key); return; }
+        if (!r.plan) { stageFail(r, "badrow", "the plan row has no usable setup: " + got.item.key, 3, false); return; }
         var std = stdPoints(), bud = r.plan.budgets, over = [];   // the room is built with the standard points; the sheet has already fitted the row to them
         if (std.car > 20) over.push("car " + std.car + " (the form allows 20)"); if (std.driver > 40) over.push("driver " + std.driver + " (the form allows 40)"); if (std.crew > 36) over.push("crew " + std.crew + " (the form allows 36)");
         if (over.length) { rstop("the standard setup points in Settings are more than the room form allows: " + over.join(", ")); return; }
@@ -1624,24 +1685,24 @@ var RK = (function () {
         return;
       }
       if (r.stage === "leaving") {
-        if (st === "lobby") { if (Date.now() - r.t > 30000) rstop("could not leave the room"); return; }
-        if (st !== "live") { if (Date.now() - r.t > 30000) rstop("the Ranked screen did not open after leaving the room"); return; }
+        if (st === "lobby") { if (Date.now() - r.t > 30000) stageFail(r, "nav", "could not leave the room", 4); return; }
+        if (st !== "live") { if (Date.now() - r.t > 30000) stageFail(r, "nav", "the Ranked screen did not open after leaving the room", 4); return; }
         var b2 = RUN.findBtn(/create room/i); if (b2) { r.stage = "dialog"; r.t = Date.now(); rput(r); b2.click(); }
         return;
       }
       if (r.stage === "dialog") {
-        if (st !== "dialog") { if (Date.now() - r.t > 30000) rstop("the Create room form did not open"); return; }
+        if (st !== "dialog") { if (Date.now() - r.t > 30000) stageFail(r, "nav", "the Create room form did not open", 4); return; }
         runnerStatus = "creating room for " + r.item.planId;
         var why = await RUN.fillDialog(r.plan, RUNNER_MAP, r.laps, document, 120, RUNNER_SEATS, RUNNER_BOTS, !!r.compare);
         if (!stillRunning(r)) return;
-        if (why) { rstop(why); return; }
-        var cb = RUN.dialogSubmit() || RUN.findBtn(/create room/i); if (!cb) { rstop("no Create room button"); return; }
+        if (why) { stageFail(r, "form", why, 3); return; }
+        var cb = RUN.dialogSubmit() || RUN.findBtn(/create room/i); if (!cb) { stageFail(r, "nav", "no Create room button", 4); return; }
         if (r.compare) r.compare.createdLaps = r.laps;
         r.stage = "lobby"; r.t = Date.now(); rput(r); cb.click();
         return;
       }
       if (r.stage === "lobby") {
-        if (st !== "lobby") { if (Date.now() - r.t > 30000) rstop("the room lobby did not open"); return; }
+        if (st !== "lobby") { if (Date.now() - r.t > 30000) stageFail(r, "nav", "the room lobby did not open", 4); return; }
         var wxKey = r.count + ":" + (r.item && r.item.planId);
         if (r.wxFor !== wxKey && !r.dry && !(r.item && r.item.request)) {   // the weather is looked at before every race: a test that needs it takes this one, and a test that needs weather this room does not have gives way
           r.wxFor = wxKey; rput(r);
@@ -1662,18 +1723,18 @@ var RK = (function () {
           if (r.compare) { if (r.item && r.item.idx >= 0) r.compare.avoid = r.item.idx; } else releaseClaim(r);
           r.stage = "idle"; r.item = null; r.nextAsk = Date.now() + 2000; rput(r); runnerStatus = "this room has no rain tyres: choosing another test"; return;
         }
-        if (err) { rstop("lobby setup did not match the plan: " + err); return; }
+        if (err) { var lvx = RUN.findBtn(/leave the room/i); if (stageFail(r, "lobby", "lobby setup did not match the plan: " + err, 3, false) && lvx) lvx.click(); return; }
         var cerr = await RUN.chooseChassis(r.plan.chassis || RUN.parseKey("1|1|1|1|1|1|1|1|1|1|hard||1|1|1|1|" + RUNNER_CHASSIS).chassis);
         if (!stillRunning(r)) return;
-        if (cerr) { rstop(cerr); return; }
+        if (cerr) { var lvy = RUN.findBtn(/leave the room/i); if (stageFail(r, "lobby", cerr, 3, false) && lvy) lvy.click(); return; }
         if (r.dry) { rstop("dry run done: the lobby is set up, nothing was started"); return; }
         var ready = RUN.findBtn(/^ready up$/i); if (ready) { ready.click(); await RUN.sleep(1500); }
         if (!stillRunning(r)) return;
         var go = RUN.findBtn(/^start$/i);
-        if (!go) { rstop("no Start button (is this room hosted by you?)"); return; }
-        r.prev = rec ? raceId(rec) : ""; r.verified = false; r.autoNavUntil = 0; r.raceStartedAt = Date.now(); go.click(); r.stage = "racing"; r.t = Date.now(); r.room = RUN.roomOf(location.search) || r.room || ""; r.roomLaps = r.laps; r.roomPoints = RUNNER_POINTS; rput(r);   // the room's code, to come back to after the flag
+        if (!go) { r.startWait = r.startWait || Date.now(); rput(r); if (Date.now() - r.startWait < 20000) { runnerStatus = "waiting for the Start button"; return; } r.startWait = 0; var lvz = RUN.findBtn(/leave the room/i); if (stageFail(r, "start", "no Start button (is this room hosted by you?)", 3, false) && lvz) lvz.click(); return; }
+        r.prev = rec ? raceId(rec) : ""; r.verified = false; r.skipCount = null; r.startTries = 0; r.startWait = 0; r.autoNavUntil = 0; r.raceStartedAt = Date.now(); go.click(); r.stage = "racing"; r.t = Date.now(); r.room = RUN.roomOf(location.search) || r.room || ""; r.roomLaps = r.laps; r.roomPoints = RUNNER_POINTS; rput(r);   // the room's code, to come back to after the flag
       }
-    } catch (e) { rstop("error: " + e); }
+    } catch (e) { var rc = rget(); if (rc.on) { if (rsoft(rc, "exception", "error: " + e, 5)) runnerStatus = "recovered from an error (" + e + ")"; } else runnerStatus = "error: " + e; }
     finally { runnerBusy = false; }
   }
   setInterval(runnerTick, 2500);
@@ -1755,12 +1816,13 @@ var RK = (function () {
     var row3 = mk(ctlBody, "div", null, "");
     cbtn(row3, "Map guide", function () { GM_setValue("pll_guide_open", true); var d = panel && panel.querySelector("details[data-section=mapguide]"); if (d) d.open = true; panelSig = ""; loadMapGuide(true); ctlNote = "Reading the map guide (see Map guide on the right)."; });
     cbtn(row3, "Rebuild history", function () { rebuildHistory(false); });
+    cbtn(row3, "Runner log", function () { var lg = (rget().log || []).slice(-8); ctlNote = lg.length ? "Worked around (newest last): " + lg.map(function (e) { return new Date(e.at).toLocaleTimeString() + " " + e.kind + " x" + e.n + ": " + e.why; }).join("  |  ") : "Nothing has needed working around."; });
   }
   function refreshCtl() {
     if (!ctl) return;
     var state = rget(), on = !!state.on;
     ctlChip.textContent = on ? "RUNNING" : state.paused ? "PAUSED" : "off"; ctlChip.style.background = on ? "#3a2f08" : "#272b33"; ctlChip.style.color = on ? "#edb512" : "#c2c5cc";
-    ctlStatus.textContent = "Runner: " + runnerStatus + (RUNNER_MAP ? "  |  map: " + RUNNER_MAP : "  |  no map set");
+    ctlStatus.textContent = "Runner: " + runnerStatus + (RUNNER_MAP ? "  |  map: " + RUNNER_MAP : "  |  no map set") + (state.recovered ? "  |  worked around " + state.recovered + " problem" + (state.recovered > 1 ? "s" : "") + " (last: " + ((state.log || [])[(state.log || []).length - 1] || {}).kind + ")" : "");
     ctlProgress.textContent = comparisonProgress(state);
     ctlLast.textContent = state.lastSaved ? "Last saved: " + state.lastSaved.track + " · " + state.lastSaved.weather + " · " + new Date(state.lastSaved.at).toLocaleTimeString() : "";
     ctlSheet.textContent = "Sheet: " + appStatus + (runStatus ? " | " + runStatus : "");
@@ -2134,6 +2196,7 @@ var RK = (function () {
     row(panel,"Upload queue",queueSummary());
     if(runStatus) row(panel,"Runs",runStatus);
     if(runnerAvailable() || rget().on || rget().paused) row(panel,"Test runner",runnerStatus);
+    if(rget().recovered) row(panel,"Worked around",rget().recovered + " problem" + (rget().recovered > 1 ? "s" : "") + " so far; last: " + (((rget().log || [])[(rget().log || []).length - 1] || {}).why || ""));
     if(rget().compare) row(panel,"Progress",comparisonProgress(rget()));
     element(panel,"div","Use the separate runner controls to start, stop or change settings.","color:#8f9ba9;font-size:11px;margin-top:10px;line-height:1.4");
   }
