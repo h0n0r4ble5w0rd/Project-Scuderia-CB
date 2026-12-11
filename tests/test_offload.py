@@ -89,3 +89,27 @@ def test_driver_tab_house_format():
     assert DP.format_requests(1, "nonsense")[1]["updateSheetProperties"]["properties"]["tabColorStyle"]["rgbColor"]["red"] == 0.612
     # field masks have no parentheses (the Sheets API rejects them)
     assert all("(" not in r[k]["fields"] for r in reqs for k in r if "fields" in r[k])
+
+
+def test_bot_hides_a_team(monkeypatch):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "discord-bot"))
+    import bot_core as B
+    grid = [["Driver", "Team", "Rank", "Composite"], ["A", "Edge", 1, 9.0], ["B", "Ferrari", 2, 8.0], ["C", "ferrari ", 3, 7.0], ["D", "Snow", 4, 6.0]]
+    monkeypatch.delenv("PLL_HIDDEN_TEAMS", raising=False)
+    assert B.hidden_teams() == {"Ferrari"}
+    assert [r["Driver"] for r in B.ovr_rows(grid)] == ["A", "D"]
+    monkeypatch.setenv("PLL_HIDDEN_TEAMS", "none")
+    assert B.hidden_teams() == set() and [r["Driver"] for r in B.ovr_rows(grid)] == ["A", "B", "C", "D"]
+    monkeypatch.setenv("PLL_HIDDEN_TEAMS", "snow;ferrari")
+    assert [r["Driver"] for r in B.ovr_rows(grid)] == ["A"]
+
+    class Data:
+        def ovr(self):
+            return grid
+
+        def teams(self):
+            return [["Team", "Median composite"], ["Edge", 9], ["Ferrari", 8], ["Snow", 6]]
+    monkeypatch.setenv("PLL_HIDDEN_TEAMS", "Ferrari")
+    out = B.cmd_standings({}, Data())["data"]["embeds"]
+    text = " ".join(e["description"] for e in out)
+    assert "Ferrari" not in text and "Edge" in text and "Snow" in text

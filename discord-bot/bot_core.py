@@ -1,6 +1,7 @@
 """Slash-command brain for the PLL Discord bot. No network, no Discord library: it takes an interaction (the JSON Discord sends) and a data object, and returns the reply.
 The web wrapper (api/interactions.py) checks Discord's signature, loads the sheets and calls handle()."""
 import hashlib
+import os
 import re
 import secrets
 import time
@@ -43,15 +44,28 @@ def _num(x, nd=2):
         return "-"
 
 
+ALL_TEAMS = ("Edge", "BMW", "Carbon", "Ferrari", "Snow")
+
+
+def hidden_teams():
+    """Teams kept out of the standings, the rank lookup and the team choice. PLL_HIDDEN_TEAMS is a comma list; missing means Ferrari, "none" means nothing is hidden.
+    The same switch the app reads (HIDDEN_TEAMS). Discord roles are not touched by it."""
+    raw = os.environ.get("PLL_HIDDEN_TEAMS")
+    raw = "Ferrari" if raw is None else raw
+    low = {t.lower(): t for t in ALL_TEAMS}
+    return {low[p.strip().lower()] for p in raw.replace(";", ",").split(",") if p.strip().lower() in low}
+
+
 def ovr_rows(grid):
-    """The OVR tab as dicts (header row first)."""
+    """The OVR tab as dicts (header row first), without drivers on a hidden team."""
     if not grid:
         return []
     head = [str(c).strip() for c in grid[0]]
+    hid = {t.lower() for t in hidden_teams()}
     out = []
     for r in grid[1:]:
         row = dict(zip(head, list(r) + [""] * (len(head) - len(r))))
-        if str(row.get("Driver", "")).strip():
+        if str(row.get("Driver", "")).strip() and str(row.get("Team", "")).strip().lower() not in hid:
             out.append(row)
     return out
 
@@ -76,7 +90,7 @@ def cmd_standings(opts, data):
         t = data.teams()
         if len(t) > 1:
             head = [str(c).strip() for c in t[0]]
-            body = [dict(zip(head, r)) for r in t[1:] if r and str(r[0]).strip()]
+            body = [dict(zip(head, r)) for r in t[1:] if r and str(r[0]).strip() and str(r[0]).strip() not in hidden_teams()]
             body.sort(key=lambda x: float(x["Median composite"]) if str(x.get("Median composite", "")).replace(".", "", 1).isdigit() else 1e9)
             emb.append({"title": "Teams (median composite, lower is better)", "color": COLORS["info"],
                         "description": "\n".join(f"**{x['Team']}** · {_num(x.get('Median composite'))}" for x in body)})
@@ -157,7 +171,7 @@ def handle(interaction, data):
 
 COMMANDS = [
     {"name": "standings", "description": "Top drivers and teams in the league", "options": [{"type": 3, "name": "team", "description": "Only this team", "required": False,
-        "choices": [{"name": t, "value": t} for t in ("Edge", "BMW", "Carbon", "Ferrari", "Snow")]}]},
+        "choices": [{"name": t, "value": t} for t in ALL_TEAMS if t not in hidden_teams()]}]},
     {"name": "rank", "description": "Look up one driver", "options": [{"type": 3, "name": "driver", "description": "Driver name as in the league tables", "required": True}]},
     {"name": "next-race", "description": "When the next daily race opens"},
     {"name": "link", "description": "Get a one-time code to claim your driver profile in the PLL Assistant app"},
