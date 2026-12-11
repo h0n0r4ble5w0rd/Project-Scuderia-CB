@@ -848,7 +848,7 @@ def tire_text(key):
     return f"{c}({mode})" if mode else c
 
 
-def publish_fields(key, entry, header, row, laps=6, runs_n=None):
+def publish_fields(key, entry, header, row, laps=6, runs_n=None, note=None):
     """What to write on a map's Ranked row so the build the tests found best is the only one there. -> {column: text or None}; None clears the cell.
     Stats and pits come from the key. The tyre plan goes in the column for this run length (with fuel when the setup carries a fuel load), and the
     other run lengths' cells are cleared: they belong to other builds. Priority and human notes are kept; our own note (starts with 'Auto:') is replaced."""
@@ -870,7 +870,8 @@ def publish_fields(key, entry, header, row, laps=6, runs_n=None):
         if have and txt:
             txt = txt.replace("(", f"/{txt[0]}(", 1) if "(" in txt else f"{txt}/{txt}"   # start/finish compound, e.g. S/S(Push)
         out[col] = txt or None
-    note = f"{AUTO_TAG} best build of {entry['n']} runs" + (f" (of {runs_n} on this map)" if runs_n else "") + f", median {entry['median']:+.3f}s" + (" vs the other car" if entry.get("delta") else "")
+    if note is None:
+        note = f"{AUTO_TAG} best build of {entry['n']} runs" + (f" (of {runs_n} on this map)" if runs_n else "") + f", median {entry['median']:+.3f}s" + (" vs the other car" if entry.get("delta") else "")
     old = ""
     if "Notes, Comments, Future Testing" in header:
         old = str(row.get("Notes, Comments, Future Testing", "") or "").strip()

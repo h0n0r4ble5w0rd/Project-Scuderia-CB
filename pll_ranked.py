@@ -57,6 +57,15 @@ def legend_html():
     return f'<div class="rlegend"><small>Map colour = priority</small>{chips}</div>'
 
 
+def _release_line(r):
+    """A map's released build and the race plan it was tested with, as one footer line (empty when the map has no release)."""
+    rel = str(r.get("Release", "") or "").strip()
+    if not rel:
+        return ""
+    plan = str(r.get("Race plan", "") or "").strip()
+    return f'<div class="rfoot">{ART.inline_icon("Pit", 15)}<b>{H.escape(rel)}</b>' + (f" · {H.escape(plan)}" if plan else "") + "</div>"
+
+
 def map_cards_html(df):
     """One card per map: priority chip, the car split and the driver stats that were used, the pit plan, and the notes."""
     cards = []
@@ -72,6 +81,7 @@ def map_cards_html(df):
         note = str(r.get("Notes, Comments, Future Testing", "")).strip()
         foot = f'<div class="rfoot">{ART.inline_icon("Pit", 15)}Pits <b>{H.escape(pits)}</b></div>' if pits else ""
         notes = f'<details class="rnote"><summary>Notes</summary><p>{H.escape(note)}</p></details>' if note else ""
+        foot += _release_line(r)
         chip = f'<span class="rchip" style="--pc:{col}">{H.escape(pr)}</span>' if pr else '<span class="rchip" style="--pc:#8B93A1">No priority yet</span>'
         cards.append(f'<div class="mcard" style="--pc:{col}"><div class="mhead"><b>{H.escape(name)}</b>{chip}</div>'
                      f'<div class="mcols"><div><small>Car</small>{car}</div><div><small>Driver</small>{drv}</div></div>{foot}{notes}</div>')
@@ -103,7 +113,7 @@ def strategy_html(df):
         pits = str(r.get("Pits", "")).strip()
         pr = str(r.get("Priority", "")).strip()
         head = f'<div class="mhead"><b>{H.escape(name)}</b>' + (f'<span class="rchip" style="--pc:{col}">{H.escape(pr)}</span>' if pr else "") + "</div>"
-        pit = f'<div class="rfoot">{ART.inline_icon("Pit", 15)}Pits <b>{H.escape(pits)}</b></div>' if pits else ""
+        pit = (f'<div class="rfoot">{ART.inline_icon("Pit", 15)}Pits <b>{H.escape(pits)}</b></div>' if pits else "") + _release_line(r)
         cards.append(f'<div class="mcard" style="--pc:{col}">{head}<div class="tlabel">Tires</div><div class="tgrid">{row(plain)}</div>'
                      f'<div class="tlabel">Tires with fuel</div><div class="tgrid">{row(fuel)}</div>{pit}</div>')
     return '<div class="mapgrid">' + "".join(cards) + "</div>" if cards else ""

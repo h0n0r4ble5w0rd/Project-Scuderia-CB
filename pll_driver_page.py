@@ -9,6 +9,30 @@ GROUP = {"Engine": "Main", "Handling": "Main", "Aerodynamics": "Main", "Reliabil
          "Tyre": "Crew", "Fuel": "Crew", "Mechanic": "Crew", "Composure": "Crew"}
 STAT_ORDER = ["Pace", "Focus", "Control", "Craft", "Intel", "Nerve"]
 
+HEADER_GREY = {"red": 0.847, "green": 0.847, "blue": 0.847}   # the house header fill used on every sheet the app makes
+COL_WIDTHS = [(0, 1, 150), (1, 2, 170), (2, 3, 110), (3, 4, 200), (7, 8, 150), (8, 13, 85)]   # (first column, end column, pixels); H is the history time
+
+
+def _rgb(hex_color):
+    h = str(hex_color or "#9C9C9C").lstrip("#")
+    if len(h) != 6:
+        h = "9C9C9C"
+    return {"red": round(int(h[0:2], 16) / 255, 3), "green": round(int(h[2:4], 16) / 255, 3), "blue": round(int(h[4:6], 16) / 255, 3)}
+
+
+def format_requests(sheet_id, color_hex="#9C9C9C"):
+    """The house look for a new driver tab as sheet requests: a grey bold header row over A:M, the top row frozen, set column widths and the team's tab colour."""
+    reqs = [
+        {"repeatCell": {"range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 13},
+                        "cell": {"userEnteredFormat": {"textFormat": {"bold": True}, "backgroundColorStyle": {"rgbColor": HEADER_GREY}, "verticalAlignment": "MIDDLE"}},
+                        "fields": "userEnteredFormat.textFormat.bold,userEnteredFormat.backgroundColorStyle,userEnteredFormat.verticalAlignment"}},
+        {"updateSheetProperties": {"properties": {"sheetId": sheet_id, "gridProperties": {"frozenRowCount": 1}, "tabColorStyle": {"rgbColor": _rgb(color_hex)}},
+                                   "fields": "gridProperties.frozenRowCount,tabColorStyle"}},
+    ]
+    for a, b, px in COL_WIDTHS:
+        reqs.append({"updateDimensionProperties": {"range": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": a, "endIndex": b}, "properties": {"pixelSize": px}, "fields": "pixelSize"}})
+    return reqs
+
 
 def build_snapshot(driver, team, handle, g, inv, cards, equipped, unmapped, now):
     """-> (rows, header_rows). Rows are lists of up to 6 cells; header_rows are the 1-based row numbers to show in bold."""

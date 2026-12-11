@@ -102,3 +102,23 @@ Checked by: unit tests (spec building, data that tries to break out of the page,
 2. Install the new recorder (v3.5) in Tampermonkey. The old prompt-based "Configure ..." menu items are gone, use **Settings** in the panel or the Tampermonkey menu.
 3. Re-deploy the Apps Script only if you want the new text: the script itself did not change in this patch.
 4. Decide whether to delete the `Team Handles` tab in PLLStats (see 3).
+
+## Efficiency audit, 2026-12-11 (alpha.76)
+**Reads (the limit is about 60 read requests a minute for the service account)**
+- A full app load is 3 batch requests (two on PLLTrack, because OVR is read unformatted and the rest formatted, and one on PLLStats). It is cached for 5 minutes for every session together. Steady state with nobody doing anything: load 0.6 a minute, `data_stamp` 1, `roster` 0.5, `release_data` 0.2, so about 2.3 a minute. The Accounts page adds 3 a minute while it is open. No code path reads a whole tab (`get_all_values` and `get_all_records` appear nowhere in the app), and the 14 cached readers all use bounded ranges.
+- The Release overlay costs one extra request per 5 minutes. The admin sync costs one read and one write however many maps it touches.
+- Not changed, low value: `data_stamp` and `load` both read OVR (two requests in the worst minute).
+
+**Writes**
+- A game sync for one driver (`write_driver_page`) makes about 6 requests (read history, clear, two updates, bold the headers, sometimes add rows). Syncing all 39 drivers in one go would exceed the write limit, so the sync stays per driver or in batches. Merging the two updates and the clear into one `values_batch_update` would cut it to 3 and is the first thing to do if the all-drivers sync is wanted. Not done here because it cannot be tried against a real game page from this workspace.
+- Creating new driver tabs is already one request for all of them, and it now carries their formatting too.
+
+**Size (cell limit is 10 million per workbook)**
+- PLLStats: 17 tabs, about 391,000 cells (3.9 percent). The biggest is the empty tail of `PLL Telemetry` (5,000 rows by 23). PLLDrivers: 39 tabs, about 447,000 cells, of which 4 tabs still have the old 1,000 by 26 grid. Nothing is near a limit, so no tab was trimmed: the app appends to several of them and a smaller grid only moves work to row-adding calls.
+
+**Sheets: what was wrong and what was done**
+- The tabs the app creates (Ranked in PLLStats, PLL Race Uploads, Announcements, PLL Telemetry, Catalog snapshot, PLL Cards, PLL Inventory, driver tabs) had the default look. The test workbook's findings tabs had a 420 px first column and no header or freeze, and its tabs were in a messy order. All are formatted now; see BETA_NOTES for the rules.
+- PLLStats Ranked held one map. It now holds the five released maps.
+- Still open: 28 of the 39 driver tabs say "never synced". Only the game-link sync in the app fills them, and it needs the player's own game page. Team Handles has one entry marked "Not in roster".
+- Hidden templates (`Template`, `Findings template`) in the test workbook were formatted too, so a copied map tab starts in the house look.
+

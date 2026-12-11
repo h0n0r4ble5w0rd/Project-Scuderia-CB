@@ -1,9 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.75"
+BETA_VERSION = "1.0-alpha.76"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.76", tag="ALPHA", date="Dec 11", series="1.0 Alpha", title="The Ranked pages follow the Release tab",
+         added=["**Ranked:** every map card and strategy now shows the released build next to the sheet's own numbers, and changes when the Release tab changes.",
+                "**Admin:** a Sync releases button writes the released builds into the Ranked tab. It adds a row for a map that has none and never touches notes or priorities somebody wrote.",
+                "**Teams:** a team can be taken out of every view, ranking and login with one setting. Admins can still open it from View as, and see it empty."],
+         fixed=["New driver tabs were created without the look the other tabs have. They now get it."],
+         improved=["The sheets share one look: a grey header, a frozen top row, set column widths and a tab colour by purpose or team.", "Tab order of the test workbook."]),
     dict(v="1.0-alpha.75", tag="ALPHA", date="Dec 11", series="1.0 Alpha", title="A smarter test runner, and a Release tab",
          added=["**Test runner:** it now weighs a pit stop against the lap time worn tyres and a dry tank would cost, keeps the engine map in step with the fuel, and can choose its own pace and strategy during a race.",
                 "**Test runner:** nitro can be fired at a chosen spot on the lap, so the whole track can be tested.",

@@ -61,6 +61,8 @@ import pll_trends as TR
 import pll_tables as PT
 import pll_art as ART
 import pll_ranked as RK
+import pll_release as REL
+import pll_offload as OFF
 import pll_link as PLK
 import pll_rounds as PR
 import pll_garage as PLG
@@ -117,7 +119,16 @@ def _page_icon():
 st.set_page_config(page_title="PLL Assistant (alpha)" if closed_beta() else "PLL Assistant", page_icon=_page_icon(), layout="wide", initial_sidebar_state="auto")
 HERO_ART = ART.data_uri(ART.hero_art())
 
-TEAMS = ["Edge", "BMW", "Carbon", "Ferrari", "Snow"]
+def _hidden_setting():
+    try:
+        return st.secrets.get("app", {}).get("HIDDEN_TEAMS")
+    except Exception:
+        return None
+
+
+HIDDEN_TEAMS = OFF.parse_hidden(_hidden_setting())  # teams offloaded from the app (see pll_offload.py); an admin can still open them, empty
+TEAMS_ALL = list(OFF.TEAMS_ALL)
+TEAMS = OFF.public_teams(HIDDEN_TEAMS)  # the teams that have data, pages and logins
 PAIR_BLOCKS = {"Edge": (7, 14), "BMW": (18, 25), "Carbon": (29, 36), "Ferrari": (40, 47), "Snow": (51, 58)}  # 1-based data rows on Pairs
 STAT_COLS = ["Pace", "Focus", "Control", "Craft", "Intel", "Nerve"]
 RARITIES = ["Bronze", "Silver", "Gold", "Platinum", "Diamond"]
@@ -189,7 +200,7 @@ def palette_options():
         return []
     role = st.session_state.get("role")
     if role == "admin":
-        return ["admin"] + TEAMS
+        return ["admin"] + TEAMS_ALL
     t = [x for x in st.session_state.get("teams_ok") or [] if x in TEAMS]
     return t if len(t) > 1 else []
 
@@ -814,7 +825,7 @@ def claim_flow(p, user=None):
         st.caption("Claim your driver to get your own login. You can claim more than one game account and use them all from one login.")
         drv = st.text_input("Your Discord name (the name used in the spreadsheets)", key=f"{key}_drv",
                             help="Your in-game username can be different. Use the name your team knows you by on Discord.")
-        ros = roster()
+        ros = OFF.strip_roster(roster(), HIDDEN_TEAMS)
         canon = next((k for k in ros if k.lower() == drv.strip().lower()), "") if drv.strip() else ""
         pre = ros.get(canon, {}).get("handle", "") if canon else ""
         handle = st.text_input("Your in-game username (the part after /racers/ in your profile link)", value=pre, key=f"{key}_hd_{canon}",
@@ -874,7 +885,7 @@ def claim_flow(p, user=None):
             err = ""
             if not user:
                 rows = accounts_rows()
-                err = AC.check_username(username, TEAMS + ["admin"], rows) or AC.check_password(pw, pw2)
+                err = AC.check_username(username, TEAMS_ALL + ["admin"], rows) or AC.check_password(pw, pw2)
             if err:
                 st.error(err)
             else:
@@ -1137,8 +1148,8 @@ def _load_once():
         except ValueError:
             pass
     ratings = {"Skill": L.card_ratings(skills.to_dict("records")), "Sponsor": L.card_ratings(sponsors.to_dict("records"))}
-    return dict(stamp=_stamp(ovr_g), ballast_rec=ballast_rec, handles=handles, sells=sells, emap=emap, ratings=ratings, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
-                skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign, stash=stash)
+    return OFF.strip(dict(stamp=_stamp(ovr_g), ballast_rec=ballast_rec, handles=handles, sells=sells, emap=emap, ratings=ratings, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
+                          skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign, stash=stash), HIDDEN_TEAMS)
 
 
 def pairs_for(team, raw):
@@ -2386,7 +2397,7 @@ def sync_handles_panel(d):
         if st.button("Sync handles now", type="primary", key="shp_go"):
             try:
                 with st.spinner("Reading team pages..."):
-                    ro = roster()
+                    ro = OFF.strip_roster(roster(), HIDDEN_TEAMS)
                     found, slugs = {}, {}
                     for t in sorted({v["team"] for v in ro.values() if v.get("team") in SC.TEAM_SLUGS}):
                         slug, mem = SC.fetch_team(t)
@@ -2399,7 +2410,7 @@ def sync_handles_panel(d):
         if st.button("Check for changed handles", key="shp_chk"):
             try:
                 with st.spinner("Reading team pages..."):
-                    ro = roster()
+                    ro = OFF.strip_roster(roster(), HIDDEN_TEAMS)
                     found = {}
                     for t in sorted({v["team"] for v in ro.values() if v.get("team") in SC.TEAM_SLUGS}):
                         mem = SC.fetch_team(t)[1]
@@ -2641,14 +2652,14 @@ def access_check(rows):
         ro = roster()
     except Exception:
         ro = {}
-    rep = AC.audit(rows, TEAMS, ro)
+    rep = AC.audit(rows, TEAMS_ALL, ro)
     admins = [x["Username"] for x in rep if x["Access"] == "admin"]
     with st.expander(lbl("🛡️", "Access check") + f" · {len(admins)} admin account(s)" + (f" · {sum(1 for x in rep if x['Flags'])} to look at" if any(x["Flags"] for x in rep) else ""), expanded=True):
         st.caption("This is what each login gets when the person signs in. Admin only comes from an Active row whose Role column says admin (only people who can edit the sheet can set that). "
                    "Everyone else gets the team their driver is on in the roster. Open sessions re-check this about every 20 seconds.")
         st.markdown("**Admin accounts:** " + (", ".join(admins) if admins else "none personal (the shared admin login still works)"))
         st.dataframe(pd.DataFrame(rep), hide_index=True, width="stretch")
-        todo = AC.fixes(rows, TEAMS, ro)
+        todo = AC.fixes(rows, TEAMS_ALL, ro)
         if todo:
             st.markdown("**Auto fill: Role is set to driver where blank (admin is never filled in), and Team follows the roster**")
             for t in todo:
@@ -3345,7 +3356,11 @@ def insights_panel():
                 st.error(f"Could not read the map: {why(e, 160)}")
         if is_admin() and st.button("Publish the best build to the Ranked tab", key="ins_pub", help="Writes the setup with the best score (at least 3 counted runs) on this map's Ranked row and clears the tyre plans of other builds, so the best build to date is the only one listed. Your own notes and the Priority stay."):
             try:
-                st.success(ranked_publish_best(pick, _with_retry(lambda: sh.worksheet(pick).get_values("A1:CC2000")), int(st.session_state.get("ins_pub_laps", 6))))
+                rel_now = release_data()
+                if rel_now and any(REL.map_key(r.get("Map")) == REL.map_key(pick) and REL.has_build(r) for r in rel_now["rows"]):
+                    st.success(ranked_sync_releases(only=pick))   # the Release tab decides which build a map has; the best build is only the fallback for a map that has no release yet
+                else:
+                    st.success(ranked_publish_best(pick, _with_retry(lambda: sh.worksheet(pick).get_values("A1:CC2000")), int(st.session_state.get("ins_pub_laps", 6))))
             except Exception as e:
                 st.error(f"Could not publish: {why(e, 160)}")
         st.number_input("Run length for the published tyre plan (laps)", 4, 10, 6, 2, key="ins_pub_laps")
@@ -3778,6 +3793,10 @@ def write_driver_page(d, drv, g, inv, cards, equipped, left, team=None, handle=N
         ws = sh.worksheet(name)
     except gspread.exceptions.WorksheetNotFound:
         ws = sh.add_worksheet(name, rows=700, cols=14)
+        try:  # a new tab gets the house look at once
+            sh.batch_update({"requests": DP.format_requests(ws.id, CH.team_color(team if team is not None else (team_of(d, drv) if d else "")))})
+        except Exception:
+            pass  # looks only
     team = team if team is not None else (team_of(d, drv) if d else "")
     handle = handle or (d["handles"].get(drv, {}).get("handle") if d else "") or g.get("handle", "")
     rows, heads = DP.build_snapshot(drv, team, handle, g, inv, cards, equipped, left, now)
@@ -3800,12 +3819,18 @@ def ensure_driver_tabs(d):
     """Gives every driver on the stats sheet a tab in PLLDrivers, not only the ones who synced. A new tab holds what the stats sheet already knows;
     the first game sync replaces it. Existing tabs are never touched. One request creates the tabs and one fills them. Returns the names added."""
     sh = book_by_id(drivers_sheet_id())
-    have = {w.title for w in sh.worksheets()}
+    existing = sh.worksheets()
+    have = {w.title for w in existing}
     names = [n for n in dict.fromkeys(str(x).strip() for x in d["drivers"]["Driver"]) if n and DP.safe_tab_name(n) not in have]
     if not names:
         return []
     fresh = {n: DP.safe_tab_name(n) for n in names}
-    sh.batch_update({"requests": [{"addSheet": {"properties": {"title": t, "gridProperties": {"rowCount": 700, "columnCount": 14}}}} for t in fresh.values()]})
+    first = max([w.id for w in existing] + [0]) + 1   # explicit ids, so the same request can format each new tab
+    ids = {n: first + i for i, n in enumerate(fresh)}
+    reqs = [{"addSheet": {"properties": {"sheetId": ids[n], "title": t, "gridProperties": {"rowCount": 700, "columnCount": 14}}}} for n, t in fresh.items()]
+    for n in fresh:
+        reqs += DP.format_requests(ids[n], CH.team_color(team_of(d, n)))
+    sh.batch_update({"requests": reqs})
     data = []
     for n, t in fresh.items():
         rows, _ = DP.build_starter(n, team_of(d, n), (d["handles"].get(n, {}) or {}).get("handle", ""), car_levels(d, n), driver_stats(d, n)[0], driver_stats(d, n)[1])
@@ -4820,18 +4845,84 @@ def empty_state(kind, text):
     st.markdown(f'<div style="text-align:center;padding:18px 0;opacity:.9">{ART.empty_svg(kind, acc)}<div style="margin-top:6px">{html_mod.escape(text)}</div></div>', unsafe_allow_html=True)
 
 
+def release_panel():
+    """Where the Ranked pages get their builds from, and for an admin the button that writes the releases into the Ranked tab."""
+    rel = release_data()
+    if rel:
+        st.caption(f"Builds follow the Release tab ({len(rel['rows'])} maps, updated {rel['updated'] or 'time not shown'} UTC). The notes and Priority are the sheet's own.")
+    elif is_admin():
+        st.caption("The Release tab could not be read, so these are the Ranked tab's own rows.")
+    if is_admin() and rel and st.button("Sync releases to the Ranked tab", key="rk_sync_rel", help="Writes every released build into the Ranked tab of PLLStats (one read, one write). New maps get a row; a row you named differently only gets its numbers; notes and Priority are never touched."):
+        try:
+            st.success(ranked_sync_releases())
+            st.rerun()
+        except Exception as e:
+            save_error(e)
+
+
 def _ranked_maps(d):
-    rk = d["ranked"]
+    rk_all = ranked_view(d)
+    release_panel()
     c1, c2 = st.columns([2, 3])
     q = c1.text_input("Search maps", placeholder="Type a map name", key="rk_search")
     pr = c2.radio("Priority", ["All"] + list(RK.PRIO_COLORS), horizontal=True, key="rk_prio")
     st.markdown(RK.legend_html(), unsafe_allow_html=True)
-    rk = RK.filter_maps(rk, q, pr)
+    rk = RK.filter_maps(rk_all, q, pr)
     html = RK.map_cards_html(rk)
     if html:
         st.markdown(html, unsafe_allow_html=True)
     else:
-        empty_state("search" if len(d["ranked"]) else "garage", "No maps match." if len(d["ranked"]) else "No ranked maps logged yet.")
+        empty_state("search" if len(rk_all) else "garage", "No maps match." if len(rk_all) else "No ranked maps logged yet.")
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def release_data():
+    """The Release tab of the test workbook (one cheap read, shared by every session, at most every 5 minutes). None when it cannot be read, so the Ranked pages fall back to the sheet's own rows."""
+    try:
+        sh = book_by_id(testloop_id())
+        vals = _with_retry(lambda: _vals(sh, [REL.REL_RANGE])[0])
+        got = REL.parse(vals)
+        return got if got["rows"] else None
+    except Exception:
+        return None
+
+
+def ranked_view(d):
+    """The Ranked table with the releases applied on top (display only), so the pages follow the Release tab. Falls back to the sheet's rows when the Release tab is not readable."""
+    rel = release_data()
+    rk = d["ranked"]
+    if not rel:
+        return rk.assign(**{"Release": "", "Race plan": ""}) if len(rk.columns) else rk
+    return REL.overlay(rk, rel["rows"], int(st.session_state.get("ins_pub_laps", 6)))
+
+
+def ranked_sync_releases(only=None):
+    """Admin: write the releases into the Ranked tab of PLLStats in one read and one write. New maps get a row, a row the person named differently only gets its numbers,
+    notes and Priority are never touched. Returns a short message."""
+    if not is_admin():
+        raise PermissionError("Only admins can change the Ranked tab.")
+    from gspread.utils import rowcol_to_a1
+    release_data.clear()   # a sync reads the Release tab fresh
+    rel = release_data()
+    if not rel:
+        return "The Release tab could not be read, nothing was changed."
+    ws = book("PLLSTATS_ID").worksheet("Ranked")
+    vals = _with_retry(lambda: ws.get_values("A1:V200"))
+    hdr = [str(h).strip() for h in vals[0]]
+    steps = REL.plan_sync(vals, rel["rows"], int(st.session_state.get("ins_pub_laps", 6)), only=only)
+    if not steps:
+        return "The Ranked tab already matches the releases."
+    top = max([s.get("new_row", 0) for s in steps] + [len(vals)])
+    if top > ws.row_count:
+        ws.add_rows(top - ws.row_count + 10)
+    ups = []
+    for s in steps:
+        r = s["row"] or s["new_row"]
+        ups += [{"range": rowcol_to_a1(r, hdr.index(c) + 1), "values": [[v]]} for c, v in s["fields"].items() if c in hdr]
+    _with_retry(lambda: ws.batch_update(ups, value_input_option="USER_ENTERED"))
+    load.clear()
+    n_new = sum(1 for s in steps if s["kind"] in ("new", "placeholder"))
+    return f"Ranked tab updated for {len(steps)} map(s): {n_new} added, {len(steps) - n_new} changed."
 
 
 def ranked_write_map(map_name, fields):
@@ -4911,7 +5002,8 @@ def _strategy_editor(d):
 
 
 def _ranked_strategy(d):
-    rk = d["ranked"]
+    rk = ranked_view(d)
+    release_panel()
     st.caption("Tire and fuel plans tested per map, for each run length. A plan reads as the team logged it.")
     with st.expander("By run length", expanded=True):
         st.caption("What has been tested for each run length, with the maps. The word in brackets after a plan is the approach logged with it.")
@@ -4933,7 +5025,7 @@ def tab_ranked(d, section=None):
         _ranked_strategy(d)
     else:  # the old tab layout
         q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search_all")
-        rk = d["ranked"]
+        rk = ranked_view(d)
         if q.strip():
             rk = rk[rk["Map"].astype(str).str.contains(q.strip(), case=False, regex=False)]
         st.dataframe(rk, hide_index=True, width="stretch")
@@ -5267,7 +5359,7 @@ def assistant_system(d, scope_drivers, scope_label, pairs_text):
         "then give a short recommendation with the numbers from the tools. Trends come from few drivers, so state the sample size (drivers_with_data) and keep claims modest. "
         "Rules: car parts level 1-10 for subs, Main parts (Engine, Handling, Aerodynamics, Reliability) go to 20; levels above 10 cost dev points "
         f"(shared, cap {L.DEV_CAP} per car). A combo needs all its parts at 5+ and its bonus is lowest part level x 10%. "
-        "Each driver stat runs 1-10 and each stat point is one level. Ferrari, Carbon and Snow car/driver data is not public, so it is blank. "
+        "Each driver stat runs 1-10 and each stat point is one level. Car and driver data of the other teams is not public, so it is blank. "
         f"You are talking to: {scope_label}. Drivers you can look up: {', '.join(scope_drivers)}.\n\nRANKINGS:\n{ovr.to_csv(index=False)}"
         f"\n\nCOMBOS:\n{pd.DataFrame(combos).to_csv(index=False)}\n\nPAIRS:\n{pairs_text}")
 
@@ -5342,7 +5434,7 @@ def tab_assistant(d, scope_drivers, scope_label, pairs_text):
 def pov_enter():
     """Beta: a real admin can look at the app as one of the team logins. The session is swapped for the run and put back afterwards."""
     pick = st.session_state.get("view_as_sel")
-    if beta_on() and st.session_state.get("role") == "admin" and pick in TEAMS:
+    if beta_on() and st.session_state.get("role") == "admin" and pick in TEAMS_ALL:
         st.session_state["_real"] = {k: st.session_state.get(k) for k in ("role", "user", "own")}
         st.session_state.update(role=pick, user=None, own={})
         return pick
@@ -5429,7 +5521,7 @@ def _main(pov=None):
         if _wc:
             st.markdown(_wc, unsafe_allow_html=True)
         if beta_on() and (pov or st.session_state.get("role") == "admin"):
-            st.selectbox(lbl("👁", "View as"), ["Admin"] + TEAMS, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
+            st.selectbox(lbl("👁", "View as"), ["Admin"] + TEAMS_ALL, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
         _po = palette_options()
         if _po:
             st.session_state.setdefault("palette", role)
@@ -5476,6 +5568,10 @@ def _main(pov=None):
                 '<div class="flagbar"></div>', unsafe_allow_html=True)
     if admin and not str(st.secrets.get("app", {}).get("SESSION_SECRET", "") or ""):
         st.warning("Admin note: SESSION_SECRET is not set under [app] in Secrets. Sign-in tokens are being signed with a key derived from the password hashes. Set it to a long random text.")
+    if pov and pov in HIDDEN_TEAMS:  # an offloaded team: the option stays for the admin, with nothing in it
+        empty_state("beta", f"{pov} is offloaded from the app. Its drivers, results and pairs are not shown. Choose another team under View as, or go back to Admin.")
+        st.markdown('<div class="foot">PLL Assistant · a fan-made helper for Pit Lane Legends</div>', unsafe_allow_html=True)
+        return
     if pov:
         st.warning(f"👁 You are looking at the app as the {pov} team login. Anything you save is saved for real.")
     if beta_on():
