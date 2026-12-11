@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.74"
+BETA_VERSION = "1.0-alpha.75"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.75", tag="ALPHA", date="Dec 11", series="1.0 Alpha", title="A smarter test runner, and a Release tab",
+         added=["**Test runner:** it now weighs a pit stop against the lap time worn tyres and a dry tank would cost, keeps the engine map in step with the fuel, and can choose its own pace and strategy during a race.",
+                "**Test runner:** nitro can be fired at a chosen spot on the lap, so the whole track can be tested.",
+                "**Sheet:** a Release tab holds the best setup of each map from its Findings page and follows it as the findings change, with a log of every change."],
+         fixed=["Test races could end without their result being sent to the sheet. They are sent now, and one that is missed is sent again by itself.",
+                "The pit and nitro tactics were not seeing the race. They do now.",
+                "**Backend fixes:** runner and sheet brought up to date."],
+         improved=["Recorder 5.4."]),
     dict(v="1.0-alpha.74", tag="ALPHA", date="Dec 10", series="1.0 Alpha", title="A test runner that keeps going",
          added=["**Test runner:** problems that can be worked around no longer stop it. It starts the test again, waits and asks again, or moves on to the next test, and it stops only when the same problem keeps coming back.",
                 "**Test runner:** a Runner log button shows what was worked around."],

@@ -6,7 +6,7 @@ const between = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b, i); ass
 const runner = between("// ==RUNNER CORE START==", "// ==RUNNER CORE END==");
 const region = between("  function comparisonKeys(baseKey, offsets) {", "  function sameTrack(actual, expected) {");
 const wx = between("  function wxState(w) {", "  function weatherByLap("), isObjFn = src.match(/function isObj\([^)]*\)[^\n]*/)[0];
-const api = new Function("window", "document", runner + "\n" + isObjFn + "\n" + wx + "\nvar RUNNER_CHASSIS = 'formula';\n" + region + "\nreturn { RUN: typeof RUN !== 'undefined' ? RUN : null, comparisonKeys: comparisonKeys, parseLapList: parseLapList, keyWith: keyWith, itemSig: itemSig, campaignItems: campaignItems, expectedLaps: expectedLaps, pickItem: pickItem, raceForecast: raceForecast };")({}, {});
+const api = new Function("window", "document", runner + "\n" + isObjFn + "\n" + wx + "\nvar RK = { wxState: wxState };\nvar RUNNER_CHASSIS = 'formula';\n" + region + "\nreturn { RUN: typeof RUN !== 'undefined' ? RUN : null, comparisonKeys: comparisonKeys, parseLapList: parseLapList, keyWith: keyWith, itemSig: itemSig, campaignItems: campaignItems, expectedLaps: expectedLaps, pickItem: pickItem, raceForecast: raceForecast };")({}, {});
 const { campaignItems, parseLapList, expectedLaps, itemSig, pickItem, raceForecast } = api;
 
 const BASE = "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1|formula|Balanced|Balanced|Off";

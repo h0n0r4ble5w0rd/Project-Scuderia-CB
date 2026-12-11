@@ -8,7 +8,7 @@
  *  4. Copy the Web app URL. In the Tampermonkey script, set UPLOAD_URL to it and UPLOAD_KEY to the same password.
  * The script only ever appends rows to one tab, and only when the key matches. In the PLLRanked workbook it can also write finished test runs into the map tabs (action "runs").
  */
-var ALPHA_ = "1.0-alpha.73";
+var ALPHA_ = "1.0-alpha.75";
 var TAB = "PLL Race Uploads";
 var HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data", "Short ID"];   // Short ID (R0001, R0002, ...) is the number people use; Race ID stays as the internal key
 var CHUNK = 45000;
@@ -135,7 +135,7 @@ function prune_(sh) {
 
 // ---------------------------------------------------------------- Ranked test rig: the recorder computes each run's row; this writes it into the workbook (no app step).
 // Needs the hidden tabs "Template" and "Findings template", and the tabs "Plan" and "Map intel", exactly as the PLLRanked workbook has them.
-var RESERVED = ["findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs", "changes", "requests", "leaders", "leader log"];
+var RESERVED = ["findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs", "changes", "requests", "leaders", "leader log", "release", "release log"];
 function isRig_(ss) { return !!(ss.getSheetByName("Template") && ss.getSheetByName("Findings template")); }   // only a test workbook has the hidden tabs a new map's tabs are copied from
 var PLAN_FIRST = 11;   // the Plan tab's queue starts under its header row 10
 var INTEL_COLS = 11;
@@ -375,7 +375,7 @@ function publishMaps_(ss, titles, errors) {
   titles.forEach(function (t) {
     var ws = ss.getSheetByName(t);
     if (!ws || ws.getLastRow() < 2) return;
-    var runs = runsFromSheet_(ws.getRange(1, 1, Math.min(ws.getLastRow(), 2000), 47).getValues()), best = bestBuild_(runs);
+    var runs = runsFromSheet_(ws.getRange(1, 1, Math.min(ws.getLastRow(), 2000), 47).getValues()), best = releasedBuild_(ss, t) || bestBuild_(runs);   // the Release tab's setup is what the app gets; maps it has none for yet fall back to the best build
     if (!best) return;
     var vals = target.getRange(1, 1, Math.max(target.getLastRow(), 1), Math.max(target.getLastColumn(), 1)).getValues(), header = vals[0].map(function (h) { return String(h).trim(); }), at = -1;
     for (var i = 1; i < vals.length; i++) if (String(vals[i][0]).trim().toLowerCase() === t.trim().toLowerCase()) { at = i; break; }
@@ -497,7 +497,7 @@ function neighbours_(key) {
       }
     }
   });
-  if (p.length >= 20) [[17, ["Safe", "Balanced", "Attack"], "Strategy"], [18, ["Conserve", "Balanced", "Push"], "Pace mode"], [19, ["On", "Off"], "Defend"]].forEach(function (t) {
+  if (p.length >= 20) [[17, ["Safe", "Balanced", "Attack", "Auto"], "Strategy"], [18, ["Conserve", "Balanced", "Push", "Auto"], "Pace mode"], [19, ["On", "Off"], "Defend"]].forEach(function (t) {
     t[1].forEach(function (o) { if (o !== p[t[0]]) { var q = p.slice(); q[t[0]] = o; out.push([q.join("|"), t[2] + " " + (p[t[0]] || "?") + " to " + o]); } });
   });
   return out;
@@ -754,7 +754,7 @@ function ensureRequestsTab_(ss) {
   var notes = [["Ask the macro for specific tests. One row = one test, run Repeats times. These go before the planned rounds, and a runner that is already running picks them up at its next test."],
     ["Changes: field=value pairs separated by ;   for example  engine=+1; aero=-1    or    tyre=inter; pit=auto:80:hard; nitro=longest    or    pace=9; nerve=10.   A plain number sets the value, +n or -n moves it. Car, driver and pit crew points must still add up to the room's points, so move a point, do not add one."],
     ["Fields: engine handling aero reliability | pace focus control craft intel nerve | tyregun fuelrig mechanic calm | tyre (soft medium hard inter wet) fuel (laps, or auto) | chassis strategy (safe balanced attack) pacemode (conserve balanced push) defend (on off) | pit nitro."],
-    ["pit: off | auto[:limit][:compound][:follow] | lap:N[:compound][:follow] | follow   (auto stops only when the tyres will not last the race; follow swaps to inter or wet when rain comes).   nitro: off | longest | second | third | all | late.   Weather needed: leave blank for no need (rain is assumed for inter, wet and follow). Status: type Cancel to drop what is left of a request."]];
+    ["pit: off | auto[:limit][:compound][:follow] | lap:N[:compound][:follow] | follow   (auto stops when the stop saves lap time over the worn tyres or a dry tank, with no limit given; follow swaps to inter or wet when rain comes).   nitro: off | longest | second | third | all | late | at:NN (fire at NN % of the lap on three laps spread over the race: a sweep round the track, for example nitro=at:20).   strategy and pace may be auto (the runner decides during the race).   Weather needed: leave blank for no need (rain is assumed for inter, wet and follow). Status: type Cancel to drop what is left of a request."]];
   var head = ["Map", "Changes", "Base setup key (blank = the map's current #1)", "Race laps (blank = the map's usual)", "Weather needed (any / dry / rain / heavy)", "Repeats (1 to 50, default 5)", "Status", "Progress", "Setup key that will be run", "Request #"];
   try { ensureRows_(sh, 60); } catch (e0) {}
   try { if (sh.getMaxColumns() < REQ_COLS) sh.insertColumnsAfter(sh.getMaxColumns(), REQ_COLS - sh.getMaxColumns()); } catch (e1) {}
@@ -779,11 +779,11 @@ function reqValue_(idx, raw, cur) {   // one value of one field: {v} or {err}
   }
   if (idx === 11) { if (low === "" || low === "auto") return { v: "" }; var f = /^\d+$/.test(t) ? parseInt(t, 10) : -1; return f >= 1 && f <= 50 ? { v: String(f) } : { err: "is not 1 to 50 or auto" }; }
   if (idx === 16) return /^[A-Za-z0-9 _.\-]{1,24}$/.test(t) ? { v: t } : { err: "is not a car name" };
-  if (idx === 17) { var s1 = { safe: "Safe", balanced: "Balanced", attack: "Attack" }[low]; return s1 ? { v: s1 } : { err: "is not safe, balanced or attack" }; }
-  if (idx === 18) { var s2 = { conserve: "Conserve", balanced: "Balanced", neutral: "Balanced", push: "Push" }[low]; return s2 ? { v: s2 } : { err: "is not conserve, balanced or push" }; }
+  if (idx === 17) { var s1 = { safe: "Safe", balanced: "Balanced", attack: "Attack", auto: "Auto" }[low]; return s1 ? { v: s1 } : { err: "is not safe, balanced, attack or auto" }; }
+  if (idx === 18) { var s2 = { conserve: "Conserve", balanced: "Balanced", neutral: "Balanced", push: "Push", auto: "Auto" }[low]; return s2 ? { v: s2 } : { err: "is not conserve, balanced, push or auto" }; }
   if (idx === 19) { var s3 = { on: "On", off: "Off" }[low]; return s3 ? { v: s3 } : { err: "is not on or off" }; }
   if (idx === 20) return low === "" || validPit_(low) ? { v: low } : { err: "is not a pit plan (off, auto[:limit][:compound][:follow], lap:N[:compound][:follow] or follow)" };
-  if (idx === 21) return low === "" || ["off", "longest", "second", "third", "all", "late"].indexOf(low) >= 0 ? { v: low } : { err: "is not off, longest, second, third, all or late" };
+  if (idx === 21) return low === "" || ["off", "longest", "second", "third", "all", "late"].indexOf(low) >= 0 || /^at:\d{1,2}$/.test(low) ? { v: low } : { err: "is not off, longest, second, third, all, late or at:0 to at:99" };
   return { err: "is not a field" };
 }
 function validPit_(t) {
@@ -1040,6 +1040,100 @@ function backfillWeather_(ss, facts) {
   ensureRows_(planSh, from + add.length + 5);
   planSh.getRange(from, 1, add.length, 9).setValues(add);
   return add.length;
+}
+
+// ---------------------------------------------------------------- Release (alpha.75): the setup the app releases for each map
+// One row per map, taken from that map's Findings tab: the row marked Leader. A leader becomes the released setup once it has REL_MIN_RUNS runs; a newer leader with fewer runs is only shown as a candidate,
+// so the app never flips to a lucky single run. Every change is numbered and written to the Release log. The row is the one the app (and the PLLStats Ranked publishing) reads.
+var REL_TAB = "Release", REL_LOG_TAB = "Release log", REL_W = 35, REL_MIN_RUNS = LEAD_MIN;
+var REL_HEAD = ["Map", "Status", "Release #", "Released (UTC)", "Runs", "Median delta (s)", "Margin over #2 (s)", "Noise floor (s)", "Engine", "Handling", "Aero", "Reliability", "Pace", "Focus", "Control", "Craft", "Intel", "Nerve",
+  "Tire", "Fuel", "Mechanic", "Composure", "Tyre", "Fuel laps", "Chassis", "Strategy", "Pace mode", "Defend", "Tyre text for the app", "Pit plan", "Nitro plan", "Setup key", "Previous release", "Candidate (not released yet)", "App feed"];
+function findingsLeaders_(ss) {   // [{map, leader: {key, runs, med, spread, score, status, fuel}|null, second: {score}|null, floor, byKey}] read from the "<map> Findings" tabs; the tabs are the source, nothing is recomputed here
+  var out = [];
+  ss.getSheets().forEach(function (sh) {
+    var name = sh.getName();
+    if (!/ Findings$/.test(name) || name === "Findings template") return;
+    var map = name.replace(/ Findings$/, ""), last = Math.min(sh.getLastRow(), 120), rows = [], byKey = {}, leader = null, second = null, floor = null;
+    if (last >= 4) {
+      var v = sh.getRange(1, 1, last, 10).getValues();
+      floor = num_(v[0][9]);
+      for (var i = 3; i < v.length; i++) {
+        var r = v[i], rank = String(r[0]).trim();
+        if (!/^\d+$/.test(rank) || !String(r[1]).trim()) continue;
+        var row = { rank: parseInt(rank, 10), key: String(r[1]).trim(), runs: num_(r[2]), med: num_(r[3]), spread: num_(r[4]), score: num_(r[5]), status: String(r[6]).trim(), fuel: num_(r[7]) };
+        rows.push(row); byKey[row.key] = row;
+      }
+    }
+    leader = rows.filter(function (x) { return x.status === "Leader"; })[0] || rows.filter(function (x) { return x.rank === 1; })[0] || null;
+    second = leader ? rows.filter(function (x) { return x !== leader && x.score !== null; }).sort(function (a, b) { return a.score - b.score; })[0] || null : null;
+    out.push({ map: map, leader: leader, second: second, floor: floor, byKey: byKey });
+  });
+  return out;
+}
+function releaseState_(ss) {   // what the Release tab said last time: {mapKey: {key, rel, at, runs, med, margin, floor}}
+  var sh = ss.getSheetByName(REL_TAB), out = {};
+  if (!sh || sh.getLastRow() < 5) return out;
+  var v = sh.getRange(1, 1, sh.getLastRow(), REL_W).getValues();
+  for (var i = 4; i < v.length; i++) {
+    var r = v[i], k = mapKey_(r[0]), key = String(r[31] || "").trim();
+    if (!k || !key) continue;
+    out[k] = { key: key, rel: num_(r[2]) || 1, at: String(r[3] || ""), runs: num_(r[4]), med: num_(r[5]), margin: num_(r[6]), floor: num_(r[7]) };
+  }
+  return out;
+}
+function releaseRows_(ss, now, leaders, state, log) {   // the table body, and the log rows (pushed to `log`) for every setup that changed this time
+  var props = PropertiesService.getScriptProperties(), feed = props.getProperty("STATS_ID") ? "Published to PLLStats Ranked" : "Not linked (set STATS_ID to publish)";
+  var sg = function (x) { return x === null || x === undefined || x === "" ? "" : (x > 0 ? "+" : "") + r3_(x); };
+  var by = {}; leaders.forEach(function (l) { by[mapKey_(l.map)] = l; });
+  var names = knownMaps_(ss, leaders.map(function (l) { return l.map; }), planCounts_(ss)), body = [];
+  names.forEach(function (name) {
+    var l = by[mapKey_(name)], old = state[mapKey_(name)], lead = l && l.leader, enough = lead && lead.runs !== null && lead.runs >= REL_MIN_RUNS;
+    var rel = null, status = "", cand = "", prevKey = "";
+    if (lead && enough && (!old || old.key !== lead.key)) {   // a new release: the first one for this map, or a leader that took over with enough runs
+      rel = { key: lead.key, rel: old ? old.rel + 1 : 1, at: now, runs: lead.runs, med: lead.med, margin: l.second ? r3_(l.second.score - lead.score) : null, floor: l.floor };
+      prevKey = old ? old.key : "";
+      log.push([now, l.map, rel.rel, lead.key, prevKey, lead.runs, lead.med === null ? "" : lead.med, rel.margin === null ? "" : rel.margin, old ? "New #1 on the Findings page" : "First release"]);
+      status = "Released";
+    } else if (old) {   // keep what was released; refresh its numbers from the Findings tab while it still appears there
+      var cur = l && l.byKey[old.key];
+      rel = { key: old.key, rel: old.rel, at: old.at, runs: cur ? cur.runs : old.runs, med: cur ? cur.med : old.med, margin: lead && lead.key === old.key && l.second ? r3_(l.second.score - lead.score) : old.margin, floor: l && l.floor !== null ? l.floor : old.floor };
+      status = "Released";
+      if (lead && lead.key !== old.key) { cand = lead.key + " (" + (lead.runs === null ? "?" : lead.runs) + " run" + (lead.runs === 1 ? "" : "s") + ", needs " + REL_MIN_RUNS + ")"; status = "Released (a newer #1 is waiting for runs)"; }
+    } else if (lead) {
+      cand = lead.key + " (" + (lead.runs === null ? "?" : lead.runs) + " run" + (lead.runs === 1 ? "" : "s") + ", needs " + REL_MIN_RUNS + ")"; status = "Waiting for runs";
+    } else status = l ? "Not tested yet" : "Not tested yet";
+    var p = rel ? rel.key.split("|") : [], cell = function (i) { return rel && p[i] !== undefined ? String(p[i]).trim() : ""; };
+    var tyreText = rel ? tireText_(rel.key) : "";
+    body.push([name, status, rel ? rel.rel : "", rel ? rel.at : "", rel && rel.runs !== null ? rel.runs : "", rel ? sg(rel.med) : "", rel ? sg(rel.margin) : "", rel && rel.floor !== null ? rel.floor : "",
+      cell(0), cell(1), cell(2), cell(3), cell(4), cell(5), cell(6), cell(7), cell(8), cell(9), cell(12), cell(13), cell(14), cell(15), cell(10), cell(11) || (rel ? "auto" : ""), cell(16), cell(17), cell(18), cell(19), tyreText, cell(20), cell(21),
+      rel ? rel.key : "", prevKey || (old && rel && old.key !== rel.key ? old.key : ""), cand, rel ? feed : ""]);
+  });
+  body.sort(function (a, b) { return (a[2] === "" ? 1 : 0) - (b[2] === "" ? 1 : 0) || (String(a[0]).toLowerCase() < String(b[0]).toLowerCase() ? -1 : 1); });
+  return body;
+}
+function writeReleaseTab_(ss) {
+  var now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), leaders = findingsLeaders_(ss), state = releaseState_(ss), log = [];
+  var sh = ss.getSheetByName(REL_TAB) || ss.insertSheet(REL_TAB), W = REL_W;
+  var pad = function (a) { a = a.slice(); while (a.length < W) a.push(""); return a.slice(0, W); };
+  var body = releaseRows_(ss, now, leaders, state, log).map(pad);
+  var rows = [pad(["Release: the setup the app releases for each map, taken from that map's Findings tab (the row marked Leader). A setup is released once it has " + REL_MIN_RUNS + " or more runs; a newer leader with fewer runs is shown as a candidate and the released one stays until it has them. Rebuilt by the sheet script; do not type here."]),
+    pad(["Updated (UTC)", now, "Release # counts the changes of a map's released setup (see the Release log tab). Tyre text for the app is the form the Ranked tab uses, like H(Balanced). Pit plan and Nitro plan stay empty unless the released setup carries one."]), pad([]), pad(REL_HEAD)].concat(body);
+  ensureRows_(sh, rows.length + 5);
+  try { if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns()); } catch (e1) {}
+  var last = sh.getLastRow(); if (last > 0) { try { sh.getRange(1, 1, last, W).clearContent(); } catch (e0) { sh.getRange(1, 1, last, W).setValues(Array.apply(null, Array(last)).map(function () { return pad([]); })); } }
+  sh.getRange(1, 1, rows.length, W).setNumberFormat("@").setValues(rows);   // text, so the time stays a time string and nothing turns into a date or a number
+  try { sh.getRange(4, 1, 1, W).setFontWeight("bold"); sh.setFrozenRows(4); sh.setFrozenColumns(1); } catch (e) {}
+  if (log.length) {
+    var lg = ss.getSheetByName(REL_LOG_TAB);
+    if (!lg) { lg = ss.insertSheet(REL_LOG_TAB); lg.getRange(1, 1, 1, 9).setValues([["Time (UTC)", "Map", "Release #", "Released setup key", "Previous setup key", "Runs", "Median delta (s)", "Margin over #2 (s)", "Why"]]); try { lg.getRange(1, 1, 1, 9).setFontWeight("bold"); lg.setFrozenRows(1); } catch (e3) {} }
+    ensureRows_(lg, lg.getLastRow() + log.length + 5);
+    lg.getRange(lg.getLastRow() + 1, 1, log.length, 9).setNumberFormat("@").setValues(log);
+  }
+  return body.length;
+}
+function releasedBuild_(ss, map) {   // the released setup of a map for the PLLStats Ranked publishing: {key, entry: {n, median, delta}} or null when the Release tab has none yet
+  var st = releaseState_(ss)[mapKey_(map)];
+  return st && st.key ? { key: st.key, entry: { n: st.runs || 0, median: st.med === null || st.med === undefined ? 0 : st.med, delta: true } } : null;
 }
 
 // ---------------------------------------------------------------- Run facts, the Map guide and the history rebuild (alpha.71)
@@ -1433,13 +1527,14 @@ function writeKeysTab_(ss, list) {
   try { sh.getRange(4, 1, 1, W).setFontWeight("bold"); sh.setFrozenRows(4); } catch (e) {}
   return body.length;
 }
-function refreshViews_(ss, warns) {   // the Map guide, Key builds and Leaders tabs, the Requests tab and the weather backfill from one read of the facts; each one's failure is reported on its own and never blocks the others
+function refreshViews_(ss, warns) {   // the Map guide, Key builds, Leaders and Release tabs, the Requests tab and the weather backfill from one read of the facts; each one's failure is reported on its own and never blocks the others
   var facts = readFacts_(ss).rows, list = mapListFor_(facts);
   try { writeGuideTab_(ss, list); } catch (e1) { warns.push("guide: " + e1); }
   try { writeKeysTab_(ss, list); } catch (e2) { warns.push("key builds: " + e2); }
   try { writeLeadersTab_(ss, facts); } catch (e3) { warns.push("leaders: " + e3); }
   try { ensureRequestsTab_(ss); } catch (e4) { warns.push("requests: " + e4); }
   try { backfillWeather_(ss, facts); } catch (e5) { warns.push("weather backfill: " + e5); }
+  try { writeReleaseTab_(ss); } catch (e6) { warns.push("release: " + e6); }
   return list;
 }
 function keysAction_(b) {

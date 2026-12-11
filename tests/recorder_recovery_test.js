@@ -1,4 +1,4 @@
-// Recorder 4.14: the runner works around problems instead of stopping, and one refused result no longer blocks the ones behind it.
+// Recorder 5.4 (first written for 4.14): the runner works around problems instead of stopping, and one refused result no longer blocks the ones behind it.
 // Part 1: what counts as a saved result (a duplicate with a side note), a refusal that does not block the next race, a refusal that passes by itself.
 // Part 2: the runner's own recoveries (a race that goes silent, a Start press that did not take, a sheet that does not answer, an error in a stage, a page that reloads) and the limit after which it still stops.
 const { chromium } = require("playwright"); const fs = require("fs"); const assert = require("assert");
@@ -19,8 +19,10 @@ window.GM_xmlhttpRequest=o=>{const b=JSON.parse(o.data);window.__posts.push(b);c
   setTimeout(()=>o.onload({status:200,responseText:JSON.stringify(r)}),5)};
 window.WebSocket=class{constructor(u){this.url=u;this.readyState=1;this.L=[];window.__ws=this}addEventListener(t,f){this.L.push(f)}send(d){}};window.__early=new WebSocket("wss://racing.mdesigns.dk/rt?room=E");`;
 const runner = (o) => JSON.stringify(Object.assign({ on: true, stage: "racing", count: 0, t: Date.now(), runId: "x" }, o));
-const stored = (p) => p.evaluate(() => { const s = JSON.parse(sessionStorage.getItem("st") || "{}"); return { runner: JSON.parse(s.pll_runner || "{}"), queue: s.pll_run_upload_queue_v1 || [] }; });
-const ui = (p) => p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join("\n"));
+// the runner reloads the page on purpose, so a read that lands in the middle of a reload is tried again once the new page is up
+const again = async (p, f) => { for (let i = 0; ; i++) { try { return await f(); } catch (e) { if (i >= 5 || !/context was destroyed|navigation/i.test(String(e && e.message))) throw e; await p.waitForLoadState("domcontentloaded").catch(() => {}); await p.waitForTimeout(150); } } };
+const stored = (p) => again(p, () => p.evaluate(() => { const s = JSON.parse(sessionStorage.getItem("st") || "{}"); return { runner: JSON.parse(s.pll_runner || "{}"), queue: s.pll_run_upload_queue_v1 || [] }; }));
+const ui = (p) => again(p, () => p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join("\n")));
 (async () => {
   const b = await chromium.launch();
   const open = async (initial, body, url, load) => {

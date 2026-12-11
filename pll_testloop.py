@@ -593,7 +593,7 @@ def neighbours(key, compounds=("Soft", "Medium", "Hard"), fuel_step=2):
                     q[a], q[b] = str(int(x + 1)), str(int(y - 1))
                     out.append(("|".join(q), f"{SETUP_COLS[a]} {int(x)} to {int(x + 1)}, {SETUP_COLS[b]} {int(y)} to {int(y - 1)}"))
     if len(p) == 20:   # tactics: one thing at a time, from where the leader is
-        for idx, opts, name in ((17, STRATEGIES, "Strategy"), (18, MODES, "Pace mode"), (19, DEFEND, "Defend")):
+        for idx, opts, name in ((17, STRATEGIES + ("Auto",), "Strategy"), (18, MODES + ("Auto",), "Pace mode"), (19, DEFEND, "Defend")):
             for o in opts:
                 if o != p[idx]:
                     q = list(p)
@@ -770,7 +770,7 @@ def match_plan(plan_rows, key, weather="", map_name=""):
 
 # ---------------------------------------------------------------- maps: one tab per map, and what the uploads tell us about each map
 INTEL_HEADER = ["Map", "Track id", "Length", "Laps (latest)", "Races seen", "Last race", "Fastest lap seen (s)", "Set by", "Weather seen", "Ranked seen", "Track data (everything the game sent about the map)"]
-RESERVED = {"findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs", "changes"}   # the same list as in tools/pll_upload.gs
+RESERVED = {"findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs", "changes", "release", "release log"}   # the same list as in tools/pll_upload.gs
 
 
 def map_tab_name(name):

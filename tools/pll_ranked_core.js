@@ -167,6 +167,10 @@ var RK = (function () {
     });
     var out = {};
     ["strategy", "mode", "defend"].forEach(function (k) { if (k in ran) out[k] = ran[k]; else if (k in first) out[k] = first[k]; });
+    (rec.inputs || []).forEach(function (i) {   // the runner decided this during the race (setup field 17 / 18 = auto): that is the setup that was tested
+      var m = isObj(i) ? i.msg : null;
+      if (isObj(m) && i.by === "auto") { if ("aggression" in m) out.strategy = "Auto"; if ("pace" in m) out.mode = "Auto"; }
+    });
     return out;
   }
   function inputLog(rec) {   // [ms since the first input, message] pairs for the run's Raw JSON (at most 40)
@@ -369,6 +373,6 @@ var RK = (function () {
     (rec.snapshots || []).forEach(function (s) { var now = ((((s || {}).wx || {}).out) || {}).now; if (typeof now === "string" && now && seen.indexOf(now) < 0) seen.push(now); });
     return { map: name, id: String(t.id || h.trackSlug || ""), length: t.length || "", laps: h.laps || "", fastest: fastest, by: who, weather: seen, ranked: !!h.ranked, data: JSON.stringify(flat(t)).slice(0, 3000) };
   }
-  return { laps: laps, racers: racers, clean: clean, runRows: runRows, sheetCells: sheetCells, tailCells: tailCells, mapIntel: mapIntel, weatherOf: weatherOf, fuelUse: fuelUse, nitroUses: nitroUses, tacticsOf: tacticsOf, setupOf: setupOf, keyOf: keyOf, perspectives: perspectives };
+  return { laps: laps, racers: racers, clean: clean, runRows: runRows, sheetCells: sheetCells, tailCells: tailCells, mapIntel: mapIntel, weatherOf: weatherOf, fuelUse: fuelUse, nitroUses: nitroUses, tacticsOf: tacticsOf, setupOf: setupOf, keyOf: keyOf, perspectives: perspectives, wxState: wxState };
 })();
 // ==CORE END==

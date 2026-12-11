@@ -22,17 +22,17 @@ var RUN = (function () {
   // pit:   off | auto[:limit][:compound][:follow] | lap:N[:compound][:follow] | follow
   //        auto = stop only when the tyres will not last: the wear predicted at the end of the race is over `limit` % (default 85) and a stop still pays; compound = soft|medium|hard|inter|wet|same|auto.
   //        lap:N = stop at the pit entry on lap N. follow = also change to inter/wet when rain comes (and back to slicks when it dries).
-  // nitro: off | longest | second | third | all | late
+  // nitro: off | longest | second | third | all | late | at:NN
   //        a charge is fired just before the Nth longest straight; all = a charge on each of the three longest straights, late = only on the longest in the last laps.
   function parsePit(x) {
     var t = String(x || "").trim().toLowerCase(); if (!t) return null;
     var p = t.split(":"), mode = p[0];
     if (mode === "off") return { mode: "off", limit: 0, compound: "", lap: 0, wx: false };
     if (["auto", "lap", "follow"].indexOf(mode) < 0) return null;
-    var o = { mode: mode, limit: 85, compound: "auto", lap: 0, wx: mode === "follow" };
+    var o = { mode: mode, limit: 85, compound: "auto", lap: 0, wx: mode === "follow", explicit: false };   // explicit: the key names a wear limit (auto:80); without one auto weighs the stop against the lap time the worn tyres cost (5.1)
     for (var i = 1; i < p.length; i++) {
       var q = p[i].trim();
-      if (/^\d+$/.test(q)) { var n = parseInt(q, 10); if (mode === "lap") o.lap = Math.max(1, Math.min(50, n)); else o.limit = Math.max(40, Math.min(100, n)); }
+      if (/^\d+$/.test(q)) { var n = parseInt(q, 10); if (mode === "lap") o.lap = Math.max(1, Math.min(50, n)); else { o.limit = Math.max(40, Math.min(100, n)); o.explicit = true; } }
       else if (COMPOUNDS.indexOf(q) >= 0 || q === "same" || q === "auto") o.compound = q;
       else if (q === "follow") o.wx = true;
       else return null;
@@ -41,6 +41,8 @@ var RUN = (function () {
   }
   function parseNitro(x) {
     var t = String(x || "").trim().toLowerCase(); if (!t) return null;
+    var at = /^at:(\d{1,2})$/.exec(t);   // at:NN = fire at NN % of the lap, on three laps spread over the race (a position sweep round the track; see nitroLaps)
+    if (at) return { mode: "at", pct: Math.min(99, parseInt(at[1], 10)) };
     return ["off", "longest", "second", "third", "all", "late"].indexOf(t) >= 0 ? { mode: t } : null;
   }
   function wxClass(s) {   // a weather word from the game ("rain", "heavy", "dry", "Heavy rain later", ...) -> "dry" | "rain" | "heavy" | ""
@@ -103,11 +105,25 @@ var RUN = (function () {
     st.lap = Math.max(1, Math.floor(Math.max(0, pos) / len) + (st.wraps || 0) + 1);
     return st.lap;
   }
+  // The laps a position-sweep plan fires on: n of them spread from lap 2 to the lap before the last (10 laps, 3 charges: 2, 6 and 9).
+  function nitroLaps(laps, n) {
+    laps = Math.max(1, Math.floor(Number(laps) || 1)); n = Math.max(1, Math.floor(n || 1));
+    var lo = laps >= 4 ? 2 : 1, hi = laps >= 4 ? laps - 1 : laps, out = [];
+    for (var i = 0; i < n; i++) { var v = n === 1 ? lo : Math.round(lo + i * (hi - lo) / (n - 1)); if (out.indexOf(v) < 0) out.push(v); }
+    return out;
+  }
   // Nitro: fire just before a straight. c = {cum, v, len, laps, charges, pit, straights}; st = {fired: {}}. -> messages to send now.
   function nitroStep(plan, st, c) {
-    if (!plan || plan.mode === "off" || !(c.charges > 0) || !c.straights || !c.straights.length || !(c.len > 0) || c.cum < 0 || c.pit) return [];
+    if (!plan || plan.mode === "off" || !(c.charges > 0) || !(c.len > 0) || c.cum < 0 || c.pit) return [];
+    if (plan.mode !== "at" && (!c.straights || !c.straights.length)) return [];   // the straight-based modes need the map's straights; "at" is a fixed spot on the lap and does not
     var ranks = plan.mode === "second" ? [1] : plan.mode === "third" ? [2] : plan.mode === "all" ? [0, 1, 2] : [0];
     var lapNow = Math.floor(c.cum / c.len) + 1, pos = c.cum % c.len, lead = Math.max(15, (c.v || 60) * 0.4);
+    if (plan.mode === "at") {   // a fixed spot on the lap: fire as the car reaches plan.pct % of the lap, on the laps nitroLaps names
+      var tgt = plan.pct / 100 * c.len, dd = (tgt - pos + c.len) % c.len, onLap = Math.floor((c.cum + dd) / c.len) + 1, kk = onLap + ":at";
+      st.fired = st.fired || {};
+      if (dd > Math.max(8, (c.v || 60) * 0.15) || st.fired[kk] || nitroLaps(c.laps, 3).indexOf(onLap) < 0) return [];
+      st.fired[kk] = 1; return [{ type: "input", nitro: true }];
+    }
     if (plan.mode === "late" && c.laps - lapNow + 1 > c.charges) return [];   // keep the charges for the last laps
     st.fired = st.fired || {};
     for (var q = 0; q < ranks.length; q++) {
@@ -120,10 +136,68 @@ var RUN = (function () {
     }
     return [];
   }
+  // ---- tyres, fuel and what a stop costs (5.1). Measured on 10-lap races at Mexico (medium tyres, 17-18 % wear a lap): lap time is flat up to about 70 % wear, loses 1.6 s a lap by 94 %,
+  // and a finished set (100 %) loses 6 s a lap and more with every further lap (6 to 8 s, in one race 12 and 22 s), so a stop that costs about 21 s in all (pit lane, stand-still, slow out lap) pays as soon as more than three finished-tyre laps are left.
+  var PEN = [[0, 0], [70, 0], [80, 0.15], [88, 0.7], [94, 1.6], [100, 3.3], [106, 6], [125, 10], [160, 16]];
+  var PIT_LOSS = 21, MIN_GAIN = 2;   // a stop must save at least this many seconds to be taken
+  var FACTOR = { soft: 1.3, medium: 1, hard: 0.75, inter: 1, wet: 1 };   // wear a lap against the medium set (estimates; the real rate is measured after the stop)
+  var FUEL_X = { lean: 0.86, standard: 1, rich: 1.24 };   // fuel a lap against the standard engine map (measured: about 0.9, 1.05 and 1.3 units a lap)
+  var CONSERVE_SAVE = 2, CONSERVE_COST = 0.3;   // conserve pace: about 2 wear points a lap less, about 0.3 s a lap slower than push (measured)
+  function tyrePen(w) {   // seconds a lap lost to tyre wear w (%, may be over 100)
+    if (!(w > 0)) return 0;
+    for (var i = 1; i < PEN.length; i++) if (w <= PEN[i][0]) return PEN[i - 1][1] + (PEN[i][1] - PEN[i - 1][1]) * (w - PEN[i - 1][0]) / (PEN[i][0] - PEN[i - 1][0]);
+    return PEN[PEN.length - 1][1];
+  }
+  function wearCost(w0, rate, laps) {   // seconds lost over the next `laps` laps starting at wear w0 and wearing `rate` points a lap
+    var sum = 0, step = 0.25;
+    for (var x = step / 2; x < laps; x += step) sum += tyrePen(w0 + rate * x) * step;
+    return sum;
+  }
+  function pickCompound(base, laps) {   // the softest set that is still under 80 % at the flag; base = medium-set wear a lap
+    var order = ["soft", "medium", "hard"];
+    for (var i = 0; i < order.length; i++) if (base * FACTOR[order[i]] * laps <= 80) return order[i];
+    return "hard";
+  }
+  // change of a value per lap over the last `span` laps from samples kept in st[key]; null until at least minCover (default 0.4) of a lap is covered
+  function perLap(st, key, cum, val, len, span, minCover) {
+    var a = st[key] = st[key] || [], l = a[a.length - 1];
+    if (!l || cum - l[0] >= 5) { a.push([cum, val]); if (a.length > 800) a.splice(1, 1); }
+    var i = 0; while (i < a.length - 1 && cum - a[i][0] > span * len) i++;
+    var covered = (cum - a[i][0]) / len;
+    return covered >= (minCover || 0.4) ? (val - a[i][1]) / covered : null;
+  }
+  // Fuel left at the flag against what the lean engine map could still save. fuelRate = units a lap at the current map; -> laps of fuel missing even on lean (0 = it lasts)
+  function fuelShort(c, fuelRate, R) {
+    if (!isFinite(c.fuel) || fuelRate === null || !(fuelRate > 0)) return 0;
+    var cur = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", lean = fuelRate / FUEL_X[cur] * FUEL_X.lean;
+    var miss = lean * R - (c.fuel - 0.05);
+    return miss > 0 ? miss / lean : 0;
+  }
+  function fuelLaps(c, fuelRate) {   // laps the fuel lasts on the lean map; Infinity when unknown
+    if (!isFinite(c.fuel) || fuelRate === null || !(fuelRate > 0)) return Infinity;
+    var cur = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard";
+    return Math.max(0, (c.fuel - 0.05) / (fuelRate / FUEL_X[cur] * FUEL_X.lean));
+  }
+  // The stop that costs least. R laps to the flag, e laps to the next pit entry, rate = wear a lap on this set, maxX = laps the fuel still lasts on the lean map. -> {now, j, comp, gain, stay, at}: j = which pass (0 = this one), gain = seconds saved against staying out.
+  function planStop(c, rate, R, e, short, maxX) {
+    var cur = COMPOUNDS[c.compound] || "medium", base = rate / (FACTOR[cur] || 1);
+    var stay = wearCost(c.wear, rate, R) + (short > 0 && !(c.stops > 0) ? 100 + short * 100 : 0);   // a car that runs dry does not finish: a stop that refuels wins whatever it costs
+    var plans = [];
+    for (var j = 0; e + j <= R - 0.8 + 1e-9; j++) {
+      if (e + j > (maxX === undefined || maxX === null ? Infinity : maxX)) break;   // the tank is empty before that pass
+      var x = e + j, comp = pickCompound(base, R - x), cost = wearCost(c.wear, rate, x) + PIT_LOSS + wearCost(0, base * FACTOR[comp], R - x);
+      plans.push({ j: j, comp: comp, cost: cost });
+    }
+    if (!plans.length) return { now: false, j: -1, comp: "", gain: 0, stay: stay, at: null };
+    var min = plans.reduce(function (m, p) { return p.cost < m ? p.cost : m; }, Infinity), pick = plans[0];
+    plans.forEach(function (p) { if (p.cost <= min + 0.2) pick = p; });   // among equal plans the later stop: the tyres might still last
+    var gain = stay - pick.cost;
+    return { now: pick.j === 0 && gain >= MIN_GAIN, j: pick.j, comp: pick.comp, gain: gain, stay: stay, at: gain >= MIN_GAIN ? e + pick.j : null };   // at = laps until the stop it would make, null when no stop pays
+  }
   // Pit: decide from the tyre wear. c = {cum, len, laps, wear, stops, armed, compound, nextCompound, wx, pitEntry, now}; st = {stops, samples, armedAt, sent, wxClass, wxAt}. -> messages to send now ({compound} then {pit:true}).
   function pitStep(plan, st, c) {
     if (!plan || plan.mode === "off" || !(c.len > 0) || c.cum < 0 || c.pitEntry === null || c.pitEntry === undefined || !isFinite(c.wear)) return [];
-    if (st.stops !== c.stops) { st.stops = c.stops; st.samples = []; st.sent = ""; st.armedAt = 0; }
+    if (st.stops !== c.stops) { st.stops = c.stops; st.samples = []; st.fs = []; st.plan = null; st.sent = ""; st.armedAt = 0; }
     st.samples = st.samples || [];
     var last = st.samples[st.samples.length - 1];
     if (!last || c.cum - last[0] >= 5) { st.samples.push([c.cum, c.wear]); if (st.samples.length > 600) st.samples.splice(1, 1); }
@@ -133,8 +207,19 @@ var RUN = (function () {
     var first = st.samples[0], span = (c.cum - first[0]) / c.len, rate = span >= 0.25 ? Math.max(0, (c.wear - first[1]) / span) : null;
     var cls = wxClass(c.wx);
     if (cls !== st.wxClass) { st.wxClass = cls; st.wxAt = c.now; }
-    var want = "", stop = false, curName = COMPOUNDS[c.compound] || "";
-    if (plan.mode === "auto" && rate !== null && (c.stops || 0) < 2 && after >= 0.8) {
+    var want = "", stop = false, curName = COMPOUNDS[c.compound] || "", out0 = [];
+    if (plan.mode === "auto" && !plan.explicit && rate !== null && (c.stops || 0) < 2 && after >= 0.8) {   // 5.1: weigh the stop against the lap time the worn tyres (and a dry tank) would cost
+      var fr = isFinite(c.fuel) ? perLap(st, "fs", c.cum, -c.fuel, c.len, 1) : null, pl = planStop(c, rate, remLaps, dEntry / c.len, fuelShort(c, fr, remLaps), fuelLaps(c, fr));
+      st.plan = pl;
+      if (pl.now) {
+        stop = true; want = plan.compound === "same" ? curName : plan.compound === "auto" ? (cls === "heavy" ? "wet" : cls === "rain" ? "inter" : pl.comp) : plan.compound;
+        if (fr !== null && fr > 0 && isFinite(c.fuel) && c.tank > 0 && st.fuelSent !== c.stops) {   // fuel for the laps after the stop, a little over, never more than the tank takes
+          var curMap = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", atStop = c.fuel - fr * dEntry / c.len, add = Math.max(0, Math.min(c.tank - Math.max(0, atStop), fr / FUEL_X[curMap] * after + 0.6 - Math.max(0, atStop)));
+          st.fuelSent = c.stops; if (add > 0.05) out0.push({ type: "input", pitFuel: Math.round(add * 10) / 10 });
+        }
+      }
+    }
+    if (plan.mode === "auto" && plan.explicit && rate !== null && (c.stops || 0) < 2 && after >= 0.8) {
       var atEntry = c.wear + rate * dEntry / c.len, atEnd = c.wear + rate * remLaps;
       if (atEnd > plan.limit && atEntry + rate > plan.limit) stop = true;   // will not last, and the next pass after this one would already be over the limit
       if (stop) want = plan.compound === "same" ? curName : plan.compound === "auto" ? (cls === "heavy" ? "wet" : cls === "rain" ? "inter" : after > 5 ? "hard" : after > 2.5 ? "medium" : "soft") : plan.compound;
@@ -145,16 +230,65 @@ var RUN = (function () {
       if (wet && curName !== wet && (curName !== "wet" || cls === "heavy")) { stop = true; want = wet; }
       else if (!wet && cur && after >= 1.5) { stop = true; want = plan.dryCompound || "medium"; }
     }
-    var out = [];
-    if (!stop) return out;
+    var out = out0;
+    if (!stop) return [];
     if (want && want !== (COMPOUNDS[c.nextCompound] || "") && st.sent !== want) { out.push({ type: "input", compound: want }); st.sent = want; }
     if (!c.armed && c.now - (st.armedAt || 0) > 4000) { out.push({ type: "input", pit: true }); st.armedAt = c.now; }
     return out;
   }
+  // ---- Auto strategy, auto pace and the fuel guard (5.2). setup key fields 17 / 18 = auto: the runner picks them during the race from the telemetry.
+  // c = {cum, len, laps, wear, fuel, fmode, stops, armed, pit, stopSoon, dmg, gapAhead, gapBehind, now}; st = per-race state. -> messages ({type:"input", ...}) to send now.
+  //  pace:     push when the tyres and fuel are comfortable (a stop is near, or they last), neutral when the fuel is tight, conserve only when it saves more lap time in worn-tyre loss than it costs.
+  //  strategy: balanced, attack while a car is within reach ahead and the tyres are good, safe once the car is damaged or the tyres are finished.
+  function autoStep(tac, st, c) {
+    var out = [];
+    if (!tac || (tac.aggression !== "auto" && tac.pace !== "auto") || !(c.len > 0) || c.cum < 0 || !isFinite(c.wear)) return out;
+    if (st.stops !== c.stops) { st.stops = c.stops; st.w = []; st.f = []; }
+    var R = Math.max(0, (c.laps * c.len - c.cum) / c.len), wr = perLap(st, "w", c.cum, c.wear, c.len, 1, 0.95), fr = isFinite(c.fuel) ? perLap(st, "f", c.cum, -c.fuel, c.len, 1, 0.95) : null;   // a full lap of data: fresh tyres wear faster at first
+    if (c.stopIn !== undefined && c.stopIn !== null) R = Math.min(R, c.stopIn);   // what the tyres do after a planned stop does not matter
+    if (!st.init) {
+      st.init = true; st.pace = "neutral"; st.aggr = "balanced"; st.paceAt = st.aggrAt = c.now;
+      if (tac.pace === "auto") out.push({ type: "input", pace: "neutral" });
+      if (tac.aggression === "auto") out.push({ type: "input", aggression: "balanced" });
+      return out;
+    }
+    var soon = !!(c.stopSoon || c.armed || c.pit > 0) || R < 0.15;   // R is the laps to the flag, or to the planned stop
+    if (tac.pace === "auto" && wr !== null && c.now - st.paceAt >= 8000) {
+      var base = wr + (st.pace === "conserve" ? CONSERVE_SAVE : 0), next = "neutral";   // base = wear a lap at neutral (push wears the same)
+      var curMap = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", fuelOk = fr === null || !isFinite(c.fuel) || c.fuel - fr / FUEL_X[curMap] * R > 0.8;
+      if (soon) next = fuelOk ? "push" : "neutral";
+      else {
+        var keep = wearCost(c.wear, base, R), save = wearCost(c.wear, Math.max(0, base - CONSERVE_SAVE), R) + R * CONSERVE_COST;
+        if (save < keep - 0.3) next = "conserve"; else if (fuelOk && base * R + c.wear <= 85) next = "push";
+      }
+      if (next !== st.pace) { st.pace = next; st.paceAt = c.now; out.push({ type: "input", pace: next }); }
+    }
+    if (tac.aggression === "auto" && c.now - st.aggrAt >= 6000) {
+      var a = "balanced";
+      if ((isFinite(c.dmg) && c.dmg > 0) || c.wear >= 97) a = "safe";
+      else if (c.gapAhead !== null && c.gapAhead !== undefined && c.gapAhead < 35 && c.wear < 88 && R > 0.3) a = "attack";
+      if (a !== st.aggr) { st.aggr = a; st.aggrAt = c.now; out.push({ type: "input", aggression: a }); }
+    }
+    return out;
+  }
+  // The engine map: lean as soon as the fuel will not last at the map it is on, standard again after a stop has refuelled the car. st = per-race state.
+  function fuelStep(st, c) {
+    var out = [];
+    if (!(c.len > 0) || c.cum < 0 || !isFinite(c.fuel)) return out;
+    if (st.stops !== c.stops) { st.stops = c.stops; st.f = []; st.relax = true; }
+    var R = Math.max(0, (c.laps * c.len - c.cum) / c.len), fr = perLap(st, "f", c.cum, -c.fuel, c.len, 1);
+    if (c.stopIn !== undefined && c.stopIn !== null) R = Math.min(R, c.stopIn + 0.3);   // a stop that refuels is planned: the fuel only has to reach it
+    if (fr === null || !(fr > 0) || R < 0.1 || c.now - (st.mapAt || 0) < 5000) return out;
+    var cur = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", std = fr / FUEL_X[cur], want = cur;
+    if (c.fuel - std * R < 0.3) want = "lean";                                  // would run dry or nearly: lean
+    else if (cur === "lean" && st.relax && c.fuel - std * R > 0.8) want = "standard";   // refuelled: back to standard
+    if (want !== cur) { st.mapAt = c.now; st.relax = false; out.push({ type: "input", fuelMode: want }); }
+    return out;
+  }
   // ---- what the game takes during a race: {type:"input", aggression:"safe|balanced|attack"}, {type:"input", pace:"conserve|neutral|push"}, {type:"input", defend:true|false} (seen on the live race screen)
   function chassisOf(x) { var t = String(x || "").trim().toLowerCase(); return /formula/.test(t) ? "formula" : /capsule|v1/.test(t) ? "v1 capsule" : ""; }
-  function normAggr(x) { var t = String(x || "").trim().toLowerCase(); return t === "safe" || t === "balanced" || t === "attack" ? t : ""; }
-  function normPace(x) { var t = String(x || "").trim().toLowerCase(); return t === "conserve" || t === "push" ? t : t === "balanced" || t === "neutral" ? "neutral" : ""; }
+  function normAggr(x) { var t = String(x || "").trim().toLowerCase(); return t === "safe" || t === "balanced" || t === "attack" || t === "auto" ? t : ""; }   // auto = the runner decides during the race (autoStep)
+  function normPace(x) { var t = String(x || "").trim().toLowerCase(); return t === "conserve" || t === "push" || t === "auto" ? t : t === "balanced" || t === "neutral" ? "neutral" : ""; }
   function normDefend(x) { var t = String(x || "").trim().toLowerCase(); return ["on", "true", "yes", "defend"].indexOf(t) >= 0 ? true : ["off", "false", "no"].indexOf(t) >= 0 ? false : null; }
   // "3:pace=push;4:defend=on;2:strategy=safe" -> [{lap, msg}] sorted by lap (a change made from that lap on, while the race runs)
   function parseChanges(text) {
@@ -163,8 +297,8 @@ var RUN = (function () {
       var m = /^\s*(\d+)\s*:\s*(strategy|pace|defend)\s*=\s*([a-z]+)\s*$/i.exec(tok);
       if (!m) return;
       var k = m[2].toLowerCase(), v = m[3], msg = { type: "input" };
-      if (k === "strategy") { v = normAggr(v); if (!v) return; msg.aggression = v; }
-      else if (k === "pace") { v = normPace(v); if (!v) return; msg.pace = v; }
+      if (k === "strategy") { v = normAggr(v); if (!v || v === "auto") return; msg.aggression = v; }
+      else if (k === "pace") { v = normPace(v); if (!v || v === "auto") return; msg.pace = v; }
       else { v = normDefend(v); if (v === null) return; msg.defend = v; }
       out.push({ lap: parseInt(m[1], 10), msg: msg });
     });
@@ -175,8 +309,8 @@ var RUN = (function () {
     var out = [];
     if (!state.started) {
       state.started = true;
-      if (tactics && tactics.aggression) out.push({ type: "input", aggression: tactics.aggression });
-      if (tactics && tactics.pace) out.push({ type: "input", pace: tactics.pace });
+      if (tactics && tactics.aggression && tactics.aggression !== "auto") out.push({ type: "input", aggression: tactics.aggression });
+      if (tactics && tactics.pace && tactics.pace !== "auto") out.push({ type: "input", pace: tactics.pace });
       if (tactics && tactics.defend !== null && tactics.defend !== undefined) out.push({ type: "input", defend: tactics.defend });
     }
     (changes || []).forEach(function (c, i) { if (lap >= c.lap && state.done.indexOf(i) < 0) { state.done.push(i); out.push(c.msg); } });
@@ -312,6 +446,6 @@ var RUN = (function () {
   }
   function sameRoom(r, laps) { return !!(r && r.room && r.roomLaps && laps && Number(laps) === Number(r.roomLaps)); }   // the lap count is fixed when a room is created
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { COMPOUNDS: COMPOUNDS, parsePit: parsePit, parseNitro: parseNitro, wxClass: wxClass, forecastOf: forecastOf, wxMatches: wxMatches, straights: straights, pitEntryPos: pitEntryPos, lapOf: lapOf, nitroStep: nitroStep, pitStep: pitStep, parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, lobbyPoint: lobbyPoint, clickToLobby: clickToLobby, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+  return { COMPOUNDS: COMPOUNDS, parsePit: parsePit, parseNitro: parseNitro, wxClass: wxClass, forecastOf: forecastOf, wxMatches: wxMatches, straights: straights, pitEntryPos: pitEntryPos, lapOf: lapOf, nitroStep: nitroStep, nitroLaps: nitroLaps, pitStep: pitStep, planStop: planStop, fuelLaps: fuelLaps, fuelShort: fuelShort, tyrePen: tyrePen, wearCost: wearCost, autoStep: autoStep, fuelStep: fuelStep, parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, lobbyPoint: lobbyPoint, clickToLobby: clickToLobby, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==
