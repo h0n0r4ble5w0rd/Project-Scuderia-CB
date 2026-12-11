@@ -3,7 +3,8 @@
 // Pasted unchanged into tools/pll_recorder.user.js; tests/runner_dom_test.js runs it against a mock of the lobby.
 var RUN = (function () {
   var GROUPS = { car: ["engine", "handling", "aero", "reliability"], driver: ["pace", "focus", "control", "racecraft", "intellect", "nerve"], crew: ["tyre gun", "fuel rig", "mechanics", "calm"] };
-  var COMP = { soft: "SOFT", medium: "MED", med: "MED", hard: "HARD" };
+  var COMP = { soft: "SOFT", medium: "MED", med: "MED", hard: "HARD", inter: "INTER", intermediate: "INTER", wet: "WET" };   // the lobby's start-tyre buttons; INTER and WET exist only in rooms with weather
+  var COMPOUNDS = ["soft", "medium", "hard", "inter", "wet"];   // the game's own order: the number in a snapshot's tyre / tyreNext list is an index into it, and {compound: name} picks the next stop's tyre
   function n_(x) { var v = parseInt(String(x).trim(), 10); return isNaN(v) ? null : v; }
   // "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||" -> targets per stat, tyre, fuel and the point budgets the room needs (stats start at 1; budget = sum - count)
   function parseKey(key) {
@@ -14,7 +15,141 @@ var RUN = (function () {
     var sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
     return { stats: { car: car, driver: drv, crew: crew }, comp: COMP[String(p[10]).trim().toLowerCase()] || "", fuel: n_(p[11]),
              budgets: { car: sum(car) - 4, driver: sum(drv) - 6, crew: sum(crew) - 4 },
-             chassis: chassisOf(p[16]), tactics: { aggression: normAggr(p[17]), pace: normPace(p[18]), defend: normDefend(p[19]) } };
+             chassis: chassisOf(p[16]), tactics: { aggression: normAggr(p[17]), pace: normPace(p[18]), defend: normDefend(p[19]) },
+             pit: parsePit(p[20]), nitro: parseNitro(p[21]) };
+  }
+  // ---- pit and nitro plans (setup key fields 20 and 21; blank = the runner sends nothing, as before)
+  // pit:   off | auto[:limit][:compound][:follow] | lap:N[:compound][:follow] | follow
+  //        auto = stop only when the tyres will not last: the wear predicted at the end of the race is over `limit` % (default 85) and a stop still pays; compound = soft|medium|hard|inter|wet|same|auto.
+  //        lap:N = stop at the pit entry on lap N. follow = also change to inter/wet when rain comes (and back to slicks when it dries).
+  // nitro: off | longest | second | third | all | late
+  //        a charge is fired just before the Nth longest straight; all = a charge on each of the three longest straights, late = only on the longest in the last laps.
+  function parsePit(x) {
+    var t = String(x || "").trim().toLowerCase(); if (!t) return null;
+    var p = t.split(":"), mode = p[0];
+    if (mode === "off") return { mode: "off", limit: 0, compound: "", lap: 0, wx: false };
+    if (["auto", "lap", "follow"].indexOf(mode) < 0) return null;
+    var o = { mode: mode, limit: 85, compound: "auto", lap: 0, wx: mode === "follow" };
+    for (var i = 1; i < p.length; i++) {
+      var q = p[i].trim();
+      if (/^\d+$/.test(q)) { var n = parseInt(q, 10); if (mode === "lap") o.lap = Math.max(1, Math.min(50, n)); else o.limit = Math.max(40, Math.min(100, n)); }
+      else if (COMPOUNDS.indexOf(q) >= 0 || q === "same" || q === "auto") o.compound = q;
+      else if (q === "follow") o.wx = true;
+      else return null;
+    }
+    return o;
+  }
+  function parseNitro(x) {
+    var t = String(x || "").trim().toLowerCase(); if (!t) return null;
+    return ["off", "longest", "second", "third", "all", "late"].indexOf(t) >= 0 ? { mode: t } : null;
+  }
+  function wxClass(s) {   // a weather word from the game ("rain", "heavy", "dry", "Heavy rain later", ...) -> "dry" | "rain" | "heavy" | ""
+    var t = String(s || "").toLowerCase();
+    if (/heavy|storm|downpour|thunder|torrential|deluge/.test(t)) return "heavy";
+    if (/rain|shower|drizzle|wet|damp/.test(t)) return /\bno rain\b|\bdry\b/.test(t) && !/rain (later|at|from)|then/.test(t) ? "dry" : "rain";
+    if (/\bdry\b|clear|sunny|\bfine\b/.test(t)) return "dry";
+    return "";
+  }
+  // The lobby's weather forecast panel ("FORECAST", then the kind of weather, then a line about the start). on = the room has weather at all (its start-tyre picker lists INTER and WET, and the forecast panel is there).
+  function forecastOf(doc) {
+    doc = doc || document;
+    var text = (doc.body && doc.body.innerText) || "", hasWetBtn = buttons(doc).some(function (b) { return /^(inter|wet)/i.test(txt(b)); });
+    var m = /forecast/i.exec(text);
+    if (!m) return { on: hasWetBtn, state: "", wetStart: false, text: "" };
+    var lines = text.slice(m.index).split(/\n+/).map(function (x) { return x.replace(/\s+/g, " ").trim(); }).filter(Boolean).slice(0, 4);
+    var kind = lines[0].replace(/^forecast[:\s-]*/i, "") || lines[1] || "", rest = lines.slice(kind === lines[0] ? 1 : 2).join(" ");
+    return { on: true, state: wxClass(kind) || wxClass(rest.split(/\bwet track\b/i)[0]), wetStart: /wet track at the start|wet start|starts? wet|track is wet/i.test(lines.join(" ")), text: lines.join(" | ").slice(0, 200) };
+  }
+  // Does a forecast satisfy a test's weather gate? gate: "" / "any" always; "dry" a dry (or weather-free) race; "rain" rain or heavy; "heavy" heavy rain. fc = null (not looked at yet) satisfies only an ungated test.
+  function wxMatches(gate, fc) {
+    var g = String(gate || "").trim().toLowerCase();
+    if (!g || g === "any") return true;
+    if (!fc) return false;
+    if (g === "dry") return !fc.on || fc.state === "dry";
+    if (g === "rain" || g === "wet") return fc.state === "rain" || fc.state === "heavy" || (fc.state === "" && fc.wetStart);
+    if (g === "heavy") return fc.state === "heavy";
+    return false;
+  }
+  // ---- the track: straights from the game's own curvature list (hello.track: curvature[], s[], length, startIdx, pit.entryS)
+  // -> [{from, len}] in lap position (metres past the start line, 0..length), longest first; a straight that runs over the start line is one piece.
+  function straights(track) {
+    var cur = track && track.curvature, S = track && track.s, L = Number(track && track.length);
+    if (!Array.isArray(cur) || !Array.isArray(S) || cur.length !== S.length || cur.length < 50 || !(L > 0)) return [];
+    var n = cur.length, a = cur.map(Math.abs), sorted = a.slice().sort(function (x, y) { return x - y; });
+    var thr = Math.min(0.01, Math.max(0.002, sorted[Math.floor(n * 0.45)])), i0 = Math.max(0, Math.min(n - 1, Number(track.startIdx) || 0)), s0 = S[i0];
+    var pos = function (k) { var v = S[(i0 + k) % n] - s0; return v < 0 ? v + L : v; };
+    var runs = [], st = -1, k;
+    for (k = 0; k < n; k++) {
+      var low = a[(i0 + k) % n] <= thr;
+      if (low && st < 0) st = k;
+      if ((!low || k === n - 1) && st >= 0) { var en = low ? k : k - 1; runs.push({ a: st, b: en }); st = -1; }
+    }
+    if (runs.length > 1 && runs[0].a === 0 && runs[runs.length - 1].b === n - 1) { var first = runs.shift(), last = runs.pop(); runs.push({ a: last.a, b: first.b + n }); }   // one straight over the start line
+    var step = L / n, out = runs.map(function (r) { return { from: pos(r.a), len: (r.b - r.a + 1) * step }; }).filter(function (x) { return x.len >= 0.04 * L; });
+    return out.sort(function (x, y) { return y.len - x.len; });
+  }
+  function pitEntryPos(track) {   // lap position of the pit entry, or null
+    try {
+      var S = track.s, L = Number(track.length), i0 = Number(track.startIdx) || 0, e = Number(track.pit && track.pit.entryS);
+      if (!Array.isArray(S) || !(L > 0) || !isFinite(e)) return null;
+      var v = (e - S[Math.max(0, Math.min(S.length - 1, i0))]) % L; return v < 0 ? v + L : v;
+    } catch (_) { return null; }
+  }
+  // The lap a car is on, from a snapshot position. The game sends metres since the start line (growing past the lap length); a position that wraps back is counted too. st = {wraps, last}.
+  function lapOf(pos, len, st) {
+    if (typeof pos !== "number" || !(len > 0)) return st && st.lap || 1;
+    if (st.last !== undefined && pos < st.last - len / 2) st.wraps = (st.wraps || 0) + 1;
+    st.last = pos;
+    st.lap = Math.max(1, Math.floor(Math.max(0, pos) / len) + (st.wraps || 0) + 1);
+    return st.lap;
+  }
+  // Nitro: fire just before a straight. c = {cum, v, len, laps, charges, pit, straights}; st = {fired: {}}. -> messages to send now.
+  function nitroStep(plan, st, c) {
+    if (!plan || plan.mode === "off" || !(c.charges > 0) || !c.straights || !c.straights.length || !(c.len > 0) || c.cum < 0 || c.pit) return [];
+    var ranks = plan.mode === "second" ? [1] : plan.mode === "third" ? [2] : plan.mode === "all" ? [0, 1, 2] : [0];
+    var lapNow = Math.floor(c.cum / c.len) + 1, pos = c.cum % c.len, lead = Math.max(15, (c.v || 60) * 0.4);
+    if (plan.mode === "late" && c.laps - lapNow + 1 > c.charges) return [];   // keep the charges for the last laps
+    st.fired = st.fired || {};
+    for (var q = 0; q < ranks.length; q++) {
+      var s = c.straights[ranks[q]]; if (!s) continue;
+      var dist = (s.from - pos + c.len) % c.len;   // metres until that straight starts
+      if (dist > lead || dist < 2) continue;
+      var key = Math.floor((c.cum + dist) / c.len) + ":" + ranks[q];
+      if (st.fired[key]) continue;
+      st.fired[key] = 1; return [{ type: "input", nitro: true }];
+    }
+    return [];
+  }
+  // Pit: decide from the tyre wear. c = {cum, len, laps, wear, stops, armed, compound, nextCompound, wx, pitEntry, now}; st = {stops, samples, armedAt, sent, wxClass, wxAt}. -> messages to send now ({compound} then {pit:true}).
+  function pitStep(plan, st, c) {
+    if (!plan || plan.mode === "off" || !(c.len > 0) || c.cum < 0 || c.pitEntry === null || c.pitEntry === undefined || !isFinite(c.wear)) return [];
+    if (st.stops !== c.stops) { st.stops = c.stops; st.samples = []; st.sent = ""; st.armedAt = 0; }
+    st.samples = st.samples || [];
+    var last = st.samples[st.samples.length - 1];
+    if (!last || c.cum - last[0] >= 5) { st.samples.push([c.cum, c.wear]); if (st.samples.length > 600) st.samples.splice(1, 1); }
+    var pos = c.cum % c.len, dEntry = (c.pitEntry - pos + c.len) % c.len;
+    if (dEntry < 40) dEntry += c.len;   // too close to arm for this pass: the next one
+    var remLaps = (c.laps * c.len - c.cum) / c.len, after = remLaps - dEntry / c.len;
+    var first = st.samples[0], span = (c.cum - first[0]) / c.len, rate = span >= 0.25 ? Math.max(0, (c.wear - first[1]) / span) : null;
+    var cls = wxClass(c.wx);
+    if (cls !== st.wxClass) { st.wxClass = cls; st.wxAt = c.now; }
+    var want = "", stop = false, curName = COMPOUNDS[c.compound] || "";
+    if (plan.mode === "auto" && rate !== null && (c.stops || 0) < 2 && after >= 0.8) {
+      var atEntry = c.wear + rate * dEntry / c.len, atEnd = c.wear + rate * remLaps;
+      if (atEnd > plan.limit && atEntry + rate > plan.limit) stop = true;   // will not last, and the next pass after this one would already be over the limit
+      if (stop) want = plan.compound === "same" ? curName : plan.compound === "auto" ? (cls === "heavy" ? "wet" : cls === "rain" ? "inter" : after > 5 ? "hard" : after > 2.5 ? "medium" : "soft") : plan.compound;
+    }
+    if (plan.mode === "lap" && plan.lap && !st.lapDone && Math.floor(c.cum / c.len) + 1 === plan.lap && after >= 0.8) { stop = true; want = plan.compound === "same" ? curName : plan.compound === "auto" ? "hard" : plan.compound; st.lapDone = true; }
+    if (plan.wx && after >= 0.8 && cls && c.now - st.wxAt >= (cls === "dry" ? 20000 : 6000)) {   // rain: inter or wet; dry again: back to slicks
+      var wet = cls === "heavy" ? "wet" : cls === "rain" ? "inter" : "", cur = c.compound >= 3;
+      if (wet && curName !== wet && (curName !== "wet" || cls === "heavy")) { stop = true; want = wet; }
+      else if (!wet && cur && after >= 1.5) { stop = true; want = plan.dryCompound || "medium"; }
+    }
+    var out = [];
+    if (!stop) return out;
+    if (want && want !== (COMPOUNDS[c.nextCompound] || "") && st.sent !== want) { out.push({ type: "input", compound: want }); st.sent = want; }
+    if (!c.armed && c.now - (st.armedAt || 0) > 4000) { out.push({ type: "input", pit: true }); st.armedAt = c.now; }
+    return out;
   }
   // ---- what the game takes during a race: {type:"input", aggression:"safe|balanced|attack"}, {type:"input", pace:"conserve|neutral|push"}, {type:"input", defend:true|false} (seen on the live race screen)
   function chassisOf(x) { var t = String(x || "").trim().toLowerCase(); return /formula/.test(t) ? "formula" : /capsule|v1/.test(t) ? "v1 capsule" : ""; }
@@ -127,7 +262,12 @@ var RUN = (function () {
   async function applyLobby(plan, doc, pause, keepGoing) {   // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
     doc = doc || document; pause = pause === undefined ? 40 : pause;
     if (keepGoing && !keepGoing()) return "cancelled";
-    if (plan.comp) { var tb = buttons(doc).filter(function (b) { return txt(b).toUpperCase() === plan.comp; })[0]; if (tb) tb.click(); await sleep(pause); }
+    if (plan.comp) {
+      var wantC = plan.comp, wetC = wantC === "INTER" || wantC === "WET";
+      var tb = buttons(doc).filter(function (b) { var u = txt(b).toUpperCase(); return u === wantC || (wetC && u.indexOf(wantC) === 0); })[0];
+      if (!tb && wetC) return "wx:this room has no " + wantC + " tyre button (a room without weather)";   // a plain "wx:" answer: the runner skips this test for this room instead of stopping
+      if (tb) tb.click(); await sleep(pause);
+    }
     if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.fuel) { var fr = rangeBy(/fuel load/i, doc); if (fr) setNative(fr, Math.max(Number(fr.min || 0), Math.min(Number(fr.max || plan.fuel), plan.fuel))); }
     var errs = [], todo = [];
@@ -172,6 +312,6 @@ var RUN = (function () {
   }
   function sameRoom(r, laps) { return !!(r && r.room && r.roomLaps && laps && Number(laps) === Number(r.roomLaps)); }   // the lap count is fixed when a room is created
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, lobbyPoint: lobbyPoint, clickToLobby: clickToLobby, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+  return { COMPOUNDS: COMPOUNDS, parsePit: parsePit, parseNitro: parseNitro, wxClass: wxClass, forecastOf: forecastOf, wxMatches: wxMatches, straights: straights, pitEntryPos: pitEntryPos, lapOf: lapOf, nitroStep: nitroStep, pitStep: pitStep, parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, lobbyPoint: lobbyPoint, clickToLobby: clickToLobby, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==

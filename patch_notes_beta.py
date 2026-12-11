@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.72"
+BETA_VERSION = "1.0-alpha.73"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.73", tag="ALPHA", date="Dec 10", series="1.0 Alpha", title="A test runner that pits, uses nitro and checks the weather",
+         added=["**Test runner:** pit stops when the tyres will not last the race, inter and wet tyres, nitro used just before a long straight, and wider experiments with the driver and the pit crew.",
+                "**Test runner:** the weather is checked before every race. A test that needs a certain weather runs when it is there, any other race runs an ordinary test, and nothing stops the runner for weather. Weather tests that never ran are queued again.",
+                "**Leaders:** a sheet tab with the current #1 setup on every map, for dry and wet races, and a log of every change at the top.",
+                "**Requests:** a sheet tab where a specific test can be asked for; the runner does it before its planned tests."],
+         fixed=["Lap-based test actions followed the wrong lap. They now follow the real one.",
+                "**Backend fixes:** sheet script and runner brought up to date."],
+         improved=["Recorder 4.13."]),
     dict(v="1.0-alpha.72", tag="ALPHA", date="Dec 10", series="1.0 Alpha", title="Key builds for every map",
          added=["**Key builds:** a sheet tab with one row for every map, filled in as the plan fills and tests finish, with the best build and the tyre for each race length."],
          fixed=["**Backend fixes:** sheet script brought up to date."],

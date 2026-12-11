@@ -117,6 +117,10 @@ var RK = (function () {
     var vals = [car.engine, car.handling, car.aero, car.reliability, drv.pace, drv.focus, drv.control, drv.racecraft, drv.intellect, drv.nerve, comp, you.fuelStart, crew.tyreGun, crew.fuelRig, crew.mechanics, crew.calm];
     return vals.map(function (v) { return v === undefined || v === null ? "" : v; });
   }
+  function planTail(rec, mine) {   // "|pit|nitro" for my own run when the test had a pit or nitro plan (setup key fields 20 and 21), so those tests are told apart from the same setup without them
+    var t = mine && rec && rec.testContext;
+    return t && (t.pit || t.nitro) ? "|" + (t.pit || "") + "|" + (t.nitro || "") : "";
+  }
   function keyOf(setup) { return setup.map(function (v) { return v === null || v === undefined ? "" : String(v); }).join("|"); }
   function nk(k) { return String(k).toLowerCase().replace(/[^a-z0-9]/g, ""); }
   function vocab(v, words) { var t = String(v).trim().toLowerCase(); for (var i = 0; i < words.length; i++) if (t.indexOf(words[i].toLowerCase()) >= 0) return words[i]; return ""; }
@@ -345,7 +349,7 @@ var RK = (function () {
       var text = JSON.stringify(raw);
       if (text.length > 45000) { delete raw.others; text = JSON.stringify(raw); }
       var sum = valid.reduce(function (a, b) { return a + b; }, 0);
-      out.push({ driver: names[i], track: track, setup: setup, key: keyOf(full), car: tac.car, strategy: tac.strategy, mode: tac.mode, defend: tac.defend, nitro_n: nit[0], nitro_where: nit[1], fuel: fuel, extra: extra,
+      out.push({ driver: names[i], track: track, setup: setup, key: keyOf(full) + planTail(rec, i === h.myIdx), car: tac.car, strategy: tac.strategy, mode: tac.mode, defend: tac.defend, nitro_n: nit[0], nitro_where: nit[1], fuel: fuel, extra: extra,
         fastest: valid.length ? r3(Math.min.apply(null, valid)) : null, slowest: valid.length ? r3(Math.max.apply(null, valid)) : null, average: valid.length ? r3(sum / valid.length) : null, total: valid.length ? r3(sum) : null, laps: valid.length, pitted: pitted, raw: text,
         weather: weather, changed: changed ? "yes" : "no", other: other, clean_n: c.n, clean_median: c.median, slope: c.slope, race_id: raceId });
     });

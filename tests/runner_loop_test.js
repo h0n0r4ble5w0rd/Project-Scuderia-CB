@@ -9,7 +9,7 @@ function left(g){return B[g]-G[g].reduce((a,n)=>a+S[n]-1,0)}
 function draw(){var h='';
  if(mode=='live')h='<button id=cr>Create room</button>';
  if(mode=='dialog')h='<button id=pv onclick="window.__m=(window.__m||[]).concat(1)">PRIVATEInvite-only</button><button id=sp2 onclick="window.__m=(window.__m||[]).concat(2)">SETUP POINTSLevel field</button><label>PLAYER SEATS: 4<input type=range min=1 max=4 value=4 id=seats></label><label>BOTS: 2<input type=range min=0 max=3 value=2></label><label>LAPS: 4<input type=range min=2 max=12 value=4 id=laps></label><select><option>Albert Park Circuit · PIT LANE</option></select><label><input type=checkbox> Pit racing</label><button id=cr2>Create room</button>';
- if(mode=='lobby'){h='<div>YOUR CAR</div><div>'+chassis+'</div><button class=ch>V1 CAPSULE</button><button class=ch>FORMULA</button><button>SOFT</button><button>MED</button><button>HARD</button>';Object.keys(G).forEach(g=>{h+='<div>'+left(g)+' points left</div>';G[g].forEach(n=>{h+='<button aria-label="remove point from '+n+'">-</button><button aria-label="add point to '+n+'">+</button>'})});h+='<button id=ru>Ready up</button><button id=st>Start</button><button id=lv>Leave the room</button>'}
+ if(mode=='lobby'){h='<div>YOUR CAR</div><div>'+chassis+'</div><button class=ch>V1 CAPSULE</button><button class=ch>FORMULA</button><button>SOFT</button><button>MED</button><button>HARD</button>'+(/[?&]wx=1/.test(location.search)?'<button>INTER</button><button>WET</button>':'')+(/[?&]fc=(rain|dry|heavy)/.test(location.search)?'<div>FORECAST</div><div>'+({rain:'Rain all race',dry:'Dry all race',heavy:'Heavy rain'})[/[?&]fc=([a-z]+)/.exec(location.search)[1]]+'</div>':'');Object.keys(G).forEach(g=>{h+='<div>'+left(g)+' points left</div>';G[g].forEach(n=>{h+='<button aria-label="remove point from '+n+'">-</button><button aria-label="add point to '+n+'">+</button>'})});h+='<button id=ru>Ready up</button><button id=st>Start</button><button id=lv>Leave the room</button>'}
  if(mode=='race')h='<div>LIVE RACE</div>';
  if(mode=='results')h='<canvas id=cv width=1071 height=1904 style="width:536px;height:953px;display:block"></canvas>';
  document.getElementById('root').innerHTML=h;
@@ -36,7 +36,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     await p.addInitScript(() => {   // the userscript's grants
       window.__store = { pll_run_campaign: "sheet" }; window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
       window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window;
-      window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); window.__asked = (window.__asked || []).concat(a.action);
+      window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); if (a.action === "request") { setTimeout(() => o.onload({ responseText: JSON.stringify({ ok: true, none: true }) }), 5); return; } window.__asked = (window.__asked || []).concat(a.action);
         setTimeout(() => o.onload({ responseText: JSON.stringify({ ok: true, item: { round: 1, planId: "CAL", key: "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", why: "x", map: "Albert Park Circuit" }, laps: 6 }) }), 10); };
     });
     await p.goto("https://racing.mdesigns.dk/live");
@@ -46,7 +46,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     await p.waitForTimeout(dry ? 14000 : 500);
     const S = await p.evaluate(() => window.__S), form = await p.evaluate(() => window.__form), asked = await p.evaluate(() => window.__asked), started = await p.evaluate(() => window.__started());
     const rs = await p.evaluate(() => JSON.parse(window.__store.pll_runner));
-    assert.deepStrictEqual(asked, ["next"]);
+    assert.deepStrictEqual(asked, dry ? ["next"] : ["next", "next"]);   // a real start asks once for the test and once more from the lobby, with the forecast (the weather check before every race)
     assert.strictEqual(await p.evaluate(() => window.__chassis()), "FORMULA");
     assert.deepStrictEqual(form, { laps: "6", seats: "1", m: "1,2" });
     assert.deepStrictEqual([S.engine, S.handling, S.pace, S.nerve, S["tyre gun"], S["fuel rig"]], [9, 5, 10, 10, 6, 4]);
@@ -63,7 +63,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
       window.__store = { pll_runner: JSON.stringify({ on: true, stage: "idle", item: null, count: 1, back: true, room: "ABC123", roomLaps, t: Date.now() }) };
       window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
       window.GM_registerMenuCommand = () => {}; window.unsafeWindow = window;
-      window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); window.__asked = (window.__asked || []).concat(a.action);
+      window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); if (a.action === "request") { setTimeout(() => o.onload({ responseText: JSON.stringify({ ok: true, none: true }) }), 5); return; } window.__asked = (window.__asked || []).concat(a.action);
         setTimeout(() => o.onload({ responseText: JSON.stringify({ ok: true, item: { round: 2, planId: "CAL", key: "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", why: "x", map: "Albert Park Circuit" }, laps: 6 }) }), 10); };
     }, sc.roomLaps);
     await p.goto("https://racing.mdesigns.dk/live?room=ABC123&results=1" + (sc.pre ? "&pre=1" : ""));
@@ -218,7 +218,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     await p.addInitScript(([c]) => {
       window.__store = { pll_run_campaign: "tyres", pll_runner: JSON.stringify({ on: false, paused: true, stage: "idle", item: null, count: 3, room: "ABC123", roomLaps: 6, compare: c, t: Date.now(), runId: "x" }) };
       window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
-      window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window; window.GM_xmlhttpRequest = o => { window.__asked = (window.__asked || []).concat(JSON.parse(o.data).action); };
+      window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window; window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); if (a.action === "request") { setTimeout(() => o.onload({ responseText: JSON.stringify({ ok: true, none: true }) }), 5); return; } window.__asked = (window.__asked || []).concat(a.action); };
     }, [compare]);
     await p.goto("https://racing.mdesigns.dk/live?room=ABC123");
     await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
@@ -240,7 +240,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     await p.addInitScript(([c]) => {
       window.__store = { pll_run_campaign: "tyres", pll_runner: JSON.stringify({ on: false, paused: true, stage: "idle", item: null, count: 1, room: "ABC123", roomLaps: 6, compare: c, t: Date.now(), runId: "x" }) };
       window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
-      window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window; window.GM_xmlhttpRequest = o => { window.__asked = (window.__asked || []).concat(JSON.parse(o.data).action); };
+      window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window; window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); if (a.action === "request") { setTimeout(() => o.onload({ responseText: JSON.stringify({ ok: true, none: true }) }), 5); return; } window.__asked = (window.__asked || []).concat(a.action); };
     }, [compare]);
     await p.goto("https://racing.mdesigns.dk/live?room=ABC123");
     await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
@@ -259,7 +259,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
       window.__store = { pll_run_campaign: "modes" }; window.__posts = [];
       window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
       window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window;
-      window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); window.__posts.push(a);
+      window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); if (a.action === "request") { setTimeout(() => o.onload({ responseText: JSON.stringify({ ok: true, none: true }) }), 5); return; } window.__posts.push(a);
         setTimeout(() => o.onload({ responseText: JSON.stringify({ ok: true, item: { round: 1, planId: "CAL", key: "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||", why: "x", map: "Albert Park Circuit" }, laps: 6 }) }), 10); };
     });
     await p.goto("https://racing.mdesigns.dk/live");
@@ -272,6 +272,42 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     assert.ok(/dry run done/.test(rs.lastReason || ""), rs.lastReason); assert.deepStrictEqual(posts.map(x => x.action + (x.dry ? ":dry" : "")), ["next:dry"], "one preview of the baseline, no test claimed");
     assert.deepStrictEqual([S.engine, S.handling], [9, 5]);
     console.log("modes campaign ok (list built from the sheet's baseline)");
+    await ctx.close();
+  }
+  // weather before every race: a rain test goes first when the lobby's forecast shows rain; a dry lobby carries on with the ordinary test; a request from the sheet comes before the campaign; a room with no rain tyres never stops the runner
+  const KW = "9|5|1|1|10|1|1|1|1|10|%T||6|4|1|1|formula|Balanced|Balanced|Off";
+  for (const sc of [
+    { name: "rain lobby: the rain test", url: "?room=ABC123&fc=rain&wx=1", want: "rain tyre inter", tyre: "INTER", planId: "rain tyre inter, run 1/2" },
+    { name: "dry lobby: the ordinary test", url: "?room=ABC123&fc=dry&wx=1", want: "tyre hard", tyre: "HARD", planId: "tyre hard, run 2/2" },
+    { name: "a room with no weather: the ordinary test", url: "?room=ABC123", want: "tyre hard", tyre: "HARD", planId: "tyre hard, run 2/2" },
+    { name: "a request from the sheet goes first", url: "?room=ABC123&fc=dry", want: "request", tyre: "MED", planId: "REQ-3-1", request: { key: KW.replace("%T", "medium"), planId: "REQ-3-1", laps: 6 } },
+    { name: "a request for rain tyres in a room that has none: another test, no stop", url: "?room=ABC123", want: "tyre hard", tyre: "HARD", planId: "tyre hard, run 2/2", request: { key: KW.replace("%T", "inter"), planId: "REQ-4-1", laps: 6 }, once: true }
+  ]) {
+    const compare = { kind: "full", map: "Albert Park Circuit", points: "12/18/8", changes: "", chassis: "formula", seats: 1, bots: "", roomLaps: 6, repeats: 2, offsets: [0], lapList: [6], source: "sheet", customKey: "", keys: null, done: { 0: 1, 1: 0 }, cur: 0,
+      items: [{ tag: "tyre hard", key: KW.replace("%T", "hard"), laps: 6 }, { tag: "rain tyre inter", key: KW.replace("%T", "inter"), laps: 6, wx: "rain" }], total: 4 };
+    const ctx = await b.newContext(); const p = await ctx.newPage(); p.on("pageerror", e => console.log("PAGEERR", e.message));
+    await p.route("**/*", r => r.fulfill({ contentType: "text/html", body: page }));
+    await p.addInitScript(([c, rq, once]) => {
+      window.__store = { pll_run_campaign: "full", pll_runner: JSON.stringify({ on: false, paused: true, stage: "idle", item: null, count: 1, room: "ABC123", roomLaps: 6, compare: c, t: Date.now(), runId: "x" }) };
+      window.GM_getValue = (k, d) => (k in window.__store ? window.__store[k] : d); window.GM_setValue = (k, v) => { window.__store[k] = v; };
+      window.GM_registerMenuCommand = (n, f) => { (window.__menu = window.__menu || {})[n] = f; }; window.unsafeWindow = window; window.__reqs = 0;
+      document.addEventListener("click", e => { const t = e.target.closest && e.target.closest("button"); if (t && /^(SOFT|MED|HARD|INTER|WET)$/.test(t.textContent.trim())) window.__tyre = t.textContent.trim(); }, true);
+      window.GM_xmlhttpRequest = o => { const a = JSON.parse(o.data); window.__posts = (window.__posts || []).concat([a]);
+        let res = { ok: true, none: true };
+        if (a.action === "request" && rq && (!once || window.__reqs === 0)) { window.__reqs++; res = { ok: true, request: true, item: { round: "REQ", planId: rq.planId, key: rq.key, why: "Request", map: "Albert Park Circuit" }, laps: rq.laps }; }
+        setTimeout(() => o.onload({ responseText: JSON.stringify(res) }), 5); };
+    }, [compare, sc.request || null, !!sc.once]);
+    await p.goto("https://racing.mdesigns.dk/live" + sc.url);
+    await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript=="  , "//"));
+    await p.waitForTimeout(800); await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui] button")].find(b => b.textContent === "Resume").click());
+    for (let i = 0; i < 80 && (await p.evaluate(() => JSON.parse(window.__store.pll_runner).stage)) !== "racing"; i++) await p.waitForTimeout(500);
+    const rs = await p.evaluate(() => JSON.parse(window.__store.pll_runner)), posts = await p.evaluate(() => window.__posts || []);
+    assert.strictEqual(rs.stage, "racing", "it started a race: " + (rs.lastReason || "")); assert.strictEqual(rs.on, true);
+    assert.strictEqual(rs.item.tag, sc.want, sc.name + ": " + JSON.stringify(rs.item)); assert.strictEqual(rs.item.planId, sc.planId);
+    assert.strictEqual(await p.evaluate(() => window.__tyre), sc.tyre, sc.name + ": the lobby's tyre"); assert.strictEqual(!!rs.item.request, !!sc.request && !sc.once);
+    assert.ok(posts.some(x => x.action === "request"), "the sheet's Requests tab was looked at before the race");
+    if (/rain lobby/.test(sc.name)) assert.ok(posts.some(x => x.action === "request" && x.weather === "rain" && x.wxOn === true && x.lobby === true), "and told the weather: " + JSON.stringify(posts[0]));
+    console.log("weather ok (" + sc.name + ")");
     await ctx.close();
   }
   await b.close();

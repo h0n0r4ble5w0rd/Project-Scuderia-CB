@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      4.12
+// @version      4.13
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -33,11 +33,12 @@
   var RUNNER_ROOM_LAPS = 4; // used when a new comparison room has no sheet-provided lap count
   var RUNNER_SEATS = 1;   // player seats in the test room (1 = just this account; raise it when other accounts join the room by code to test in tandem)
   var RUNNER_BOTS = "";   // AI cars in the room; blank keeps the game's default
+  var RUNNER_FILL_MAX = 60;   // kept for the progress line: races that repeated an ordinary test while every test left was waiting for rain. The runner never stops for weather, so there is no limit
   var RUNNER_RETRY_MS = 45000, RUNNER_RETRIES = 20;   // another runner holds the last open test: ask again after this long, up to this many times (about 15 minutes), instead of stopping
   var RUNNER_POINTS = "12/18/8";   // the standard setup points a test room gives: car / driver / pit crew. The room is built with exactly these, and the sheet fits every plan row to them
   var RUNNER_CHASSIS = "formula"; // test runner: the chassis used when the plan row's Car type part is blank: formula or v1 capsule (the lobby is switched to it and checked)
   var RUNNER_CHANGES = "";        // test runner: changes made while the race runs, for every test. lap:what=value, separated by ; e.g. 3:pace=push;4:defend=on (strategy safe|balanced|attack, pace conserve|neutral|push, defend on|off)
-  var CAMPAIGNS = ["sheet", "engine", "modes", "tactics", "tyres", "chassis", "all"];   // sheet = the sheet's own planner; the others are fixed test campaigns (campaignItems below)
+  var CAMPAIGNS = ["sheet", "engine", "modes", "tactics", "tyres", "chassis", "driver", "crew", "pit", "nitro", "wet", "all", "full"];   // sheet = the sheet's own planner; the others are fixed test campaigns (campaignItems below)
   var CAMPAIGN = "engine", CAMPAIGN_LAPS = "4,6,8,10";   // the race lengths the tyre campaign tests each compound at
   var COMPARE_ENABLED = true, COMPARE_REPEATS = 3, COMPARE_OFFSETS = "0,+1,-1,+2,-2", COMPARE_SOURCE = "sheet";
   var DIRECT_RUNS = false; // true only for the PLLRanked test rig: the finished race is turned into run rows here and written straight into the workbook by the script (no app sync)
@@ -58,7 +59,8 @@
 // Pasted unchanged into tools/pll_recorder.user.js; tests/runner_dom_test.js runs it against a mock of the lobby.
 var RUN = (function () {
   var GROUPS = { car: ["engine", "handling", "aero", "reliability"], driver: ["pace", "focus", "control", "racecraft", "intellect", "nerve"], crew: ["tyre gun", "fuel rig", "mechanics", "calm"] };
-  var COMP = { soft: "SOFT", medium: "MED", med: "MED", hard: "HARD" };
+  var COMP = { soft: "SOFT", medium: "MED", med: "MED", hard: "HARD", inter: "INTER", intermediate: "INTER", wet: "WET" };   // the lobby's start-tyre buttons; INTER and WET exist only in rooms with weather
+  var COMPOUNDS = ["soft", "medium", "hard", "inter", "wet"];   // the game's own order: the number in a snapshot's tyre / tyreNext list is an index into it, and {compound: name} picks the next stop's tyre
   function n_(x) { var v = parseInt(String(x).trim(), 10); return isNaN(v) ? null : v; }
   // "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||" -> targets per stat, tyre, fuel and the point budgets the room needs (stats start at 1; budget = sum - count)
   function parseKey(key) {
@@ -69,7 +71,141 @@ var RUN = (function () {
     var sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
     return { stats: { car: car, driver: drv, crew: crew }, comp: COMP[String(p[10]).trim().toLowerCase()] || "", fuel: n_(p[11]),
              budgets: { car: sum(car) - 4, driver: sum(drv) - 6, crew: sum(crew) - 4 },
-             chassis: chassisOf(p[16]), tactics: { aggression: normAggr(p[17]), pace: normPace(p[18]), defend: normDefend(p[19]) } };
+             chassis: chassisOf(p[16]), tactics: { aggression: normAggr(p[17]), pace: normPace(p[18]), defend: normDefend(p[19]) },
+             pit: parsePit(p[20]), nitro: parseNitro(p[21]) };
+  }
+  // ---- pit and nitro plans (setup key fields 20 and 21; blank = the runner sends nothing, as before)
+  // pit:   off | auto[:limit][:compound][:follow] | lap:N[:compound][:follow] | follow
+  //        auto = stop only when the tyres will not last: the wear predicted at the end of the race is over `limit` % (default 85) and a stop still pays; compound = soft|medium|hard|inter|wet|same|auto.
+  //        lap:N = stop at the pit entry on lap N. follow = also change to inter/wet when rain comes (and back to slicks when it dries).
+  // nitro: off | longest | second | third | all | late
+  //        a charge is fired just before the Nth longest straight; all = a charge on each of the three longest straights, late = only on the longest in the last laps.
+  function parsePit(x) {
+    var t = String(x || "").trim().toLowerCase(); if (!t) return null;
+    var p = t.split(":"), mode = p[0];
+    if (mode === "off") return { mode: "off", limit: 0, compound: "", lap: 0, wx: false };
+    if (["auto", "lap", "follow"].indexOf(mode) < 0) return null;
+    var o = { mode: mode, limit: 85, compound: "auto", lap: 0, wx: mode === "follow" };
+    for (var i = 1; i < p.length; i++) {
+      var q = p[i].trim();
+      if (/^\d+$/.test(q)) { var n = parseInt(q, 10); if (mode === "lap") o.lap = Math.max(1, Math.min(50, n)); else o.limit = Math.max(40, Math.min(100, n)); }
+      else if (COMPOUNDS.indexOf(q) >= 0 || q === "same" || q === "auto") o.compound = q;
+      else if (q === "follow") o.wx = true;
+      else return null;
+    }
+    return o;
+  }
+  function parseNitro(x) {
+    var t = String(x || "").trim().toLowerCase(); if (!t) return null;
+    return ["off", "longest", "second", "third", "all", "late"].indexOf(t) >= 0 ? { mode: t } : null;
+  }
+  function wxClass(s) {   // a weather word from the game ("rain", "heavy", "dry", "Heavy rain later", ...) -> "dry" | "rain" | "heavy" | ""
+    var t = String(s || "").toLowerCase();
+    if (/heavy|storm|downpour|thunder|torrential|deluge/.test(t)) return "heavy";
+    if (/rain|shower|drizzle|wet|damp/.test(t)) return /\bno rain\b|\bdry\b/.test(t) && !/rain (later|at|from)|then/.test(t) ? "dry" : "rain";
+    if (/\bdry\b|clear|sunny|\bfine\b/.test(t)) return "dry";
+    return "";
+  }
+  // The lobby's weather forecast panel ("FORECAST", then the kind of weather, then a line about the start). on = the room has weather at all (its start-tyre picker lists INTER and WET, and the forecast panel is there).
+  function forecastOf(doc) {
+    doc = doc || document;
+    var text = (doc.body && doc.body.innerText) || "", hasWetBtn = buttons(doc).some(function (b) { return /^(inter|wet)/i.test(txt(b)); });
+    var m = /forecast/i.exec(text);
+    if (!m) return { on: hasWetBtn, state: "", wetStart: false, text: "" };
+    var lines = text.slice(m.index).split(/\n+/).map(function (x) { return x.replace(/\s+/g, " ").trim(); }).filter(Boolean).slice(0, 4);
+    var kind = lines[0].replace(/^forecast[:\s-]*/i, "") || lines[1] || "", rest = lines.slice(kind === lines[0] ? 1 : 2).join(" ");
+    return { on: true, state: wxClass(kind) || wxClass(rest.split(/\bwet track\b/i)[0]), wetStart: /wet track at the start|wet start|starts? wet|track is wet/i.test(lines.join(" ")), text: lines.join(" | ").slice(0, 200) };
+  }
+  // Does a forecast satisfy a test's weather gate? gate: "" / "any" always; "dry" a dry (or weather-free) race; "rain" rain or heavy; "heavy" heavy rain. fc = null (not looked at yet) satisfies only an ungated test.
+  function wxMatches(gate, fc) {
+    var g = String(gate || "").trim().toLowerCase();
+    if (!g || g === "any") return true;
+    if (!fc) return false;
+    if (g === "dry") return !fc.on || fc.state === "dry";
+    if (g === "rain" || g === "wet") return fc.state === "rain" || fc.state === "heavy" || (fc.state === "" && fc.wetStart);
+    if (g === "heavy") return fc.state === "heavy";
+    return false;
+  }
+  // ---- the track: straights from the game's own curvature list (hello.track: curvature[], s[], length, startIdx, pit.entryS)
+  // -> [{from, len}] in lap position (metres past the start line, 0..length), longest first; a straight that runs over the start line is one piece.
+  function straights(track) {
+    var cur = track && track.curvature, S = track && track.s, L = Number(track && track.length);
+    if (!Array.isArray(cur) || !Array.isArray(S) || cur.length !== S.length || cur.length < 50 || !(L > 0)) return [];
+    var n = cur.length, a = cur.map(Math.abs), sorted = a.slice().sort(function (x, y) { return x - y; });
+    var thr = Math.min(0.01, Math.max(0.002, sorted[Math.floor(n * 0.45)])), i0 = Math.max(0, Math.min(n - 1, Number(track.startIdx) || 0)), s0 = S[i0];
+    var pos = function (k) { var v = S[(i0 + k) % n] - s0; return v < 0 ? v + L : v; };
+    var runs = [], st = -1, k;
+    for (k = 0; k < n; k++) {
+      var low = a[(i0 + k) % n] <= thr;
+      if (low && st < 0) st = k;
+      if ((!low || k === n - 1) && st >= 0) { var en = low ? k : k - 1; runs.push({ a: st, b: en }); st = -1; }
+    }
+    if (runs.length > 1 && runs[0].a === 0 && runs[runs.length - 1].b === n - 1) { var first = runs.shift(), last = runs.pop(); runs.push({ a: last.a, b: first.b + n }); }   // one straight over the start line
+    var step = L / n, out = runs.map(function (r) { return { from: pos(r.a), len: (r.b - r.a + 1) * step }; }).filter(function (x) { return x.len >= 0.04 * L; });
+    return out.sort(function (x, y) { return y.len - x.len; });
+  }
+  function pitEntryPos(track) {   // lap position of the pit entry, or null
+    try {
+      var S = track.s, L = Number(track.length), i0 = Number(track.startIdx) || 0, e = Number(track.pit && track.pit.entryS);
+      if (!Array.isArray(S) || !(L > 0) || !isFinite(e)) return null;
+      var v = (e - S[Math.max(0, Math.min(S.length - 1, i0))]) % L; return v < 0 ? v + L : v;
+    } catch (_) { return null; }
+  }
+  // The lap a car is on, from a snapshot position. The game sends metres since the start line (growing past the lap length); a position that wraps back is counted too. st = {wraps, last}.
+  function lapOf(pos, len, st) {
+    if (typeof pos !== "number" || !(len > 0)) return st && st.lap || 1;
+    if (st.last !== undefined && pos < st.last - len / 2) st.wraps = (st.wraps || 0) + 1;
+    st.last = pos;
+    st.lap = Math.max(1, Math.floor(Math.max(0, pos) / len) + (st.wraps || 0) + 1);
+    return st.lap;
+  }
+  // Nitro: fire just before a straight. c = {cum, v, len, laps, charges, pit, straights}; st = {fired: {}}. -> messages to send now.
+  function nitroStep(plan, st, c) {
+    if (!plan || plan.mode === "off" || !(c.charges > 0) || !c.straights || !c.straights.length || !(c.len > 0) || c.cum < 0 || c.pit) return [];
+    var ranks = plan.mode === "second" ? [1] : plan.mode === "third" ? [2] : plan.mode === "all" ? [0, 1, 2] : [0];
+    var lapNow = Math.floor(c.cum / c.len) + 1, pos = c.cum % c.len, lead = Math.max(15, (c.v || 60) * 0.4);
+    if (plan.mode === "late" && c.laps - lapNow + 1 > c.charges) return [];   // keep the charges for the last laps
+    st.fired = st.fired || {};
+    for (var q = 0; q < ranks.length; q++) {
+      var s = c.straights[ranks[q]]; if (!s) continue;
+      var dist = (s.from - pos + c.len) % c.len;   // metres until that straight starts
+      if (dist > lead || dist < 2) continue;
+      var key = Math.floor((c.cum + dist) / c.len) + ":" + ranks[q];
+      if (st.fired[key]) continue;
+      st.fired[key] = 1; return [{ type: "input", nitro: true }];
+    }
+    return [];
+  }
+  // Pit: decide from the tyre wear. c = {cum, len, laps, wear, stops, armed, compound, nextCompound, wx, pitEntry, now}; st = {stops, samples, armedAt, sent, wxClass, wxAt}. -> messages to send now ({compound} then {pit:true}).
+  function pitStep(plan, st, c) {
+    if (!plan || plan.mode === "off" || !(c.len > 0) || c.cum < 0 || c.pitEntry === null || c.pitEntry === undefined || !isFinite(c.wear)) return [];
+    if (st.stops !== c.stops) { st.stops = c.stops; st.samples = []; st.sent = ""; st.armedAt = 0; }
+    st.samples = st.samples || [];
+    var last = st.samples[st.samples.length - 1];
+    if (!last || c.cum - last[0] >= 5) { st.samples.push([c.cum, c.wear]); if (st.samples.length > 600) st.samples.splice(1, 1); }
+    var pos = c.cum % c.len, dEntry = (c.pitEntry - pos + c.len) % c.len;
+    if (dEntry < 40) dEntry += c.len;   // too close to arm for this pass: the next one
+    var remLaps = (c.laps * c.len - c.cum) / c.len, after = remLaps - dEntry / c.len;
+    var first = st.samples[0], span = (c.cum - first[0]) / c.len, rate = span >= 0.25 ? Math.max(0, (c.wear - first[1]) / span) : null;
+    var cls = wxClass(c.wx);
+    if (cls !== st.wxClass) { st.wxClass = cls; st.wxAt = c.now; }
+    var want = "", stop = false, curName = COMPOUNDS[c.compound] || "";
+    if (plan.mode === "auto" && rate !== null && (c.stops || 0) < 2 && after >= 0.8) {
+      var atEntry = c.wear + rate * dEntry / c.len, atEnd = c.wear + rate * remLaps;
+      if (atEnd > plan.limit && atEntry + rate > plan.limit) stop = true;   // will not last, and the next pass after this one would already be over the limit
+      if (stop) want = plan.compound === "same" ? curName : plan.compound === "auto" ? (cls === "heavy" ? "wet" : cls === "rain" ? "inter" : after > 5 ? "hard" : after > 2.5 ? "medium" : "soft") : plan.compound;
+    }
+    if (plan.mode === "lap" && plan.lap && !st.lapDone && Math.floor(c.cum / c.len) + 1 === plan.lap && after >= 0.8) { stop = true; want = plan.compound === "same" ? curName : plan.compound === "auto" ? "hard" : plan.compound; st.lapDone = true; }
+    if (plan.wx && after >= 0.8 && cls && c.now - st.wxAt >= (cls === "dry" ? 20000 : 6000)) {   // rain: inter or wet; dry again: back to slicks
+      var wet = cls === "heavy" ? "wet" : cls === "rain" ? "inter" : "", cur = c.compound >= 3;
+      if (wet && curName !== wet && (curName !== "wet" || cls === "heavy")) { stop = true; want = wet; }
+      else if (!wet && cur && after >= 1.5) { stop = true; want = plan.dryCompound || "medium"; }
+    }
+    var out = [];
+    if (!stop) return out;
+    if (want && want !== (COMPOUNDS[c.nextCompound] || "") && st.sent !== want) { out.push({ type: "input", compound: want }); st.sent = want; }
+    if (!c.armed && c.now - (st.armedAt || 0) > 4000) { out.push({ type: "input", pit: true }); st.armedAt = c.now; }
+    return out;
   }
   // ---- what the game takes during a race: {type:"input", aggression:"safe|balanced|attack"}, {type:"input", pace:"conserve|neutral|push"}, {type:"input", defend:true|false} (seen on the live race screen)
   function chassisOf(x) { var t = String(x || "").trim().toLowerCase(); return /formula/.test(t) ? "formula" : /capsule|v1/.test(t) ? "v1 capsule" : ""; }
@@ -182,7 +318,12 @@ var RUN = (function () {
   async function applyLobby(plan, doc, pause, keepGoing) {   // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
     doc = doc || document; pause = pause === undefined ? 40 : pause;
     if (keepGoing && !keepGoing()) return "cancelled";
-    if (plan.comp) { var tb = buttons(doc).filter(function (b) { return txt(b).toUpperCase() === plan.comp; })[0]; if (tb) tb.click(); await sleep(pause); }
+    if (plan.comp) {
+      var wantC = plan.comp, wetC = wantC === "INTER" || wantC === "WET";
+      var tb = buttons(doc).filter(function (b) { var u = txt(b).toUpperCase(); return u === wantC || (wetC && u.indexOf(wantC) === 0); })[0];
+      if (!tb && wetC) return "wx:this room has no " + wantC + " tyre button (a room without weather)";   // a plain "wx:" answer: the runner skips this test for this room instead of stopping
+      if (tb) tb.click(); await sleep(pause);
+    }
     if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.fuel) { var fr = rangeBy(/fuel load/i, doc); if (fr) setNative(fr, Math.max(Number(fr.min || 0), Math.min(Number(fr.max || plan.fuel), plan.fuel))); }
     var errs = [], todo = [];
@@ -227,7 +368,7 @@ var RUN = (function () {
   }
   function sameRoom(r, laps) { return !!(r && r.room && r.roomLaps && laps && Number(laps) === Number(r.roomLaps)); }   // the lap count is fixed when a room is created
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, lobbyPoint: lobbyPoint, clickToLobby: clickToLobby, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+  return { COMPOUNDS: COMPOUNDS, parsePit: parsePit, parseNitro: parseNitro, wxClass: wxClass, forecastOf: forecastOf, wxMatches: wxMatches, straights: straights, pitEntryPos: pitEntryPos, lapOf: lapOf, nitroStep: nitroStep, pitStep: pitStep, parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, lobbyPoint: lobbyPoint, clickToLobby: clickToLobby, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==
 
@@ -349,6 +490,10 @@ var RK = (function () {
     if (typeof t === "string") comp = t; else comp = t === undefined || t === null ? "" : (TYRES[t] !== undefined ? TYRES[t] : "Code " + t);
     var vals = [car.engine, car.handling, car.aero, car.reliability, drv.pace, drv.focus, drv.control, drv.racecraft, drv.intellect, drv.nerve, comp, you.fuelStart, crew.tyreGun, crew.fuelRig, crew.mechanics, crew.calm];
     return vals.map(function (v) { return v === undefined || v === null ? "" : v; });
+  }
+  function planTail(rec, mine) {   // "|pit|nitro" for my own run when the test had a pit or nitro plan (setup key fields 20 and 21), so those tests are told apart from the same setup without them
+    var t = mine && rec && rec.testContext;
+    return t && (t.pit || t.nitro) ? "|" + (t.pit || "") + "|" + (t.nitro || "") : "";
   }
   function keyOf(setup) { return setup.map(function (v) { return v === null || v === undefined ? "" : String(v); }).join("|"); }
   function nk(k) { return String(k).toLowerCase().replace(/[^a-z0-9]/g, ""); }
@@ -578,7 +723,7 @@ var RK = (function () {
       var text = JSON.stringify(raw);
       if (text.length > 45000) { delete raw.others; text = JSON.stringify(raw); }
       var sum = valid.reduce(function (a, b) { return a + b; }, 0);
-      out.push({ driver: names[i], track: track, setup: setup, key: keyOf(full), car: tac.car, strategy: tac.strategy, mode: tac.mode, defend: tac.defend, nitro_n: nit[0], nitro_where: nit[1], fuel: fuel, extra: extra,
+      out.push({ driver: names[i], track: track, setup: setup, key: keyOf(full) + planTail(rec, i === h.myIdx), car: tac.car, strategy: tac.strategy, mode: tac.mode, defend: tac.defend, nitro_n: nit[0], nitro_where: nit[1], fuel: fuel, extra: extra,
         fastest: valid.length ? r3(Math.min.apply(null, valid)) : null, slowest: valid.length ? r3(Math.max.apply(null, valid)) : null, average: valid.length ? r3(sum / valid.length) : null, total: valid.length ? r3(sum) : null, laps: valid.length, pitted: pitted, raw: text,
         weather: weather, changed: changed ? "yes" : "no", other: other, clean_n: c.n, clean_median: c.median, slope: c.slope, race_id: raceId });
     });
@@ -611,7 +756,7 @@ var RK = (function () {
   var warnCache = [], warnAt = 0, retries = 0;
   var wearHistory = [], wearPrediction = null, panelInteractionAt = 0;
   var appStatus = "App upload: not configured", runStatus = "", rigKnown = null, appSending = false, guide = null, guideStatus = "";
-  var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit"];
+  var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit", "armed", "tyreNext"];
   var tyreNames = { 0: "Soft", 1: "Medium", 2: "Hard", 3: "Intermediate", 4: "Wet" };
 
   function cfg() {
@@ -672,10 +817,15 @@ var RK = (function () {
     done = true;
     var rs = rget();
     if (rs.compare && rs.stage === "racing" && rs.item && raceId(rec) !== rs.prev) {
-      var si = Math.floor((rs.count || 0) / rs.compare.repeats), many = rs.compare.items && rs.compare.items.length || rs.compare.offsets.length, cur = rs.compare.items && rs.compare.items[si] || {};
-      rec.testContext = { version: 2, comparison: true, campaign: rs.compare.kind || "engine", tag: cur.tag || rs.item.tag || "", setupIndex: si + 1,
-        setupCount: many, repeat: (rs.count || 0) % rs.compare.repeats + 1, repeats: rs.compare.repeats, laps: rs.item.laps || cur.laps || 0,
-        engineOffset: cur.offset !== undefined ? cur.offset : rs.compare.offsets[si], baselineSource: rs.compare.source };
+      var it1 = rs.item, si = it1.idx !== undefined && it1.idx >= 0 ? it1.idx : Math.floor((rs.count || 0) / rs.compare.repeats), many = rs.compare.items && rs.compare.items.length || rs.compare.offsets.length, cur = !it1.request && rs.compare.items && rs.compare.items[si] || {};   // the test this race really is (a request or a filler is not the one the count points at)
+      var pk1 = RUN.parseKey(it1.key || cur.key || "") || {}, pl1 = String(it1.key || "").split("|");
+      rec.testContext = { version: 2, comparison: true, campaign: it1.request ? "request" : rs.compare.kind || "engine", tag: it1.request ? String(it1.planId || "request") : (cur.tag || it1.tag || ""), setupIndex: si + 1,
+        setupCount: many, repeat: it1.request ? 1 : ((rs.compare.done || {})[si] || 0) + 1, repeats: rs.compare.repeats, laps: it1.laps || cur.laps || 0,
+        engineOffset: cur.offset !== undefined ? cur.offset : (rs.compare.offsets || [])[si], baselineSource: rs.compare.source,
+        pit: pk1.pit ? String(pl1[20] || "") : "", nitro: pk1.nitro ? String(pl1[21] || "") : "", wx: it1.wx || "", weather: raceForecast(rec).state };
+    } else if (!rs.compare && rs.stage === "racing" && rs.item && raceId(rec) !== rs.prev && rs.plan && (rs.plan.pit || rs.plan.nitro)) {   // a test from the sheet that has a pit or nitro plan: the plan travels with the race
+      var pl2 = String(rs.item.key || "").split("|");
+      rec.testContext = { version: 2, comparison: false, campaign: "sheet", tag: String(rs.item.planId || ""), pit: rs.plan.pit ? String(pl2[20] || "") : "", nitro: rs.plan.nitro ? String(pl2[21] || "") : "", weather: raceForecast(rec).state };
     }
     showButton("Race finished. " + (appConfigured() ? "Click to send again." : "Click to save the file."), true);
     deliver(rec, false);
@@ -1049,9 +1199,11 @@ var RK = (function () {
     var c = cfg();
     try { post(c.url, { key: c.key, action: "release", map: RUNNER_MAP, who: runnerWho() }, function () {}, function () {}, 20000); } catch (_) {}
   }
+  function doneCount(r) { var d = (r && r.compare && r.compare.done) || {}, n = 0; Object.keys(d).forEach(function (k) { n += d[k]; }); return n; }   // races that counted toward the campaign (a rain test run on a dry track, a filler or a request does not)
+  function campaignFinished(r) { return !!(r && r.compare && r.compare.items && doneCount(r) >= r.compare.total); }
   function rstop(why) {   // stop the runner; a room it is in stays open (Start new or Resume carries on from it)
     var r = rget(); releaseClaim(r); r.on = false; r.lastReason = String(why || "stopped");
-    if (r.compare && !r.dry && (r.count || 0) < r.compare.total) r.paused = true;
+    if (r.compare && !r.dry && !campaignFinished(r)) r.paused = true;
     else { r.paused = false; r.item = null; }
     rput(r); runnerStatus = "stopped: " + why;
     // Leave the current room open, including when a run stops or completes.
@@ -1099,35 +1251,81 @@ var RK = (function () {
     var pk = RUN.parseKey(key), def = RUN.parseKey("1|1|1|1|1|1|1|1|1|1|hard||1|1|1|1|" + RUNNER_CHASSIS);
     if (!pk) return key + "@" + laps;
     var t = pk.tactics || {};
-    return [pk.stats.car.join(","), pk.stats.driver.join(","), pk.stats.crew.join(","), pk.comp, pk.fuel === null ? "" : pk.fuel, pk.chassis || (def && def.chassis) || "formula", t.aggression || "balanced", t.pace || "neutral", t.defend === true ? "on" : "off", laps].join("|");
+    return [pk.stats.car.join(","), pk.stats.driver.join(","), pk.stats.crew.join(","), pk.comp, pk.fuel === null ? "" : pk.fuel, pk.chassis || (def && def.chassis) || "formula", t.aggression || "balanced", t.pace || "neutral", t.defend === true ? "on" : "off", laps,
+      pk.pit ? [pk.pit.mode, pk.pit.limit, pk.pit.compound, pk.pit.lap, pk.pit.wx ? "w" : ""].join(",") : "", pk.nitro ? pk.nitro.mode : ""].join("|");
+  }
+  var DRIVER_STATS = ["pace", "focus", "control", "racecraft", "intellect", "nerve"], CREW_STATS = ["tyre gun", "fuel rig", "mechanics", "calm"];
+  var PIT_PLANS = ["off", "auto:70:auto", "auto:80:auto", "auto:90:auto", "auto:85:soft", "auto:85:medium", "auto:85:hard", "lap:2:hard", "lap:3:medium"], NITRO_PLANS = ["off", "longest", "second", "third", "all", "late"];
+  var RAIN_TESTS = [["rain tyre medium", { 10: "medium" }], ["rain tyre hard", { 10: "hard" }], ["rain tyre inter", { 10: "inter" }], ["rain tyre wet", { 10: "wet" }], ["rain follow from hard", { 10: "hard", 20: "follow" }], ["rain follow from inter", { 10: "inter", 20: "follow" }]];
+  function shifts(vals, names, first, noun) {   // move 3 points from one stat to another (each stays 1 to 10), then an even spread: the setups that experiment with a stat group. -> [[tag, edits]]
+    var out = [], n = vals.length, total = vals.reduce(function (a, b) { return a + b; }, 0), d, r, v, ed;
+    for (d = 0; d < n; d++) if (vals[d] >= 4) for (r = 0; r < n; r++) if (r !== d && vals[r] <= 7) {
+      v = vals.slice(); v[d] -= 3; v[r] += 3; ed = {}; v.forEach(function (x, i) { ed[first + i] = String(x); });
+      out.push([noun + " +3 " + names[r] + " (-3 " + names[d] + ")", ed]);
+    }
+    var even = Math.floor(total / n), extra = total - even * n; v = vals.map(function (_, i) { return even + (i < extra ? 1 : 0); });
+    if (even >= 1 && v.every(function (x) { return x <= 10; }) && v.join() !== vals.join()) { ed = {}; v.forEach(function (x, i) { ed[first + i] = String(x); }); out.push([noun + " even spread", ed]); }
+    return out.slice(0, 14);
   }
   function campaignItems(kind, baseKey, baseLaps, opts) {
     opts = opts || {};
     var items = [], lens = opts.laps && opts.laps.length ? opts.laps : [baseLaps], add = function (tag, edits, laps, extra) { var it = { tag: tag, key: keyWith(baseKey, edits), laps: laps || baseLaps }; if (extra) Object.keys(extra).forEach(function (k) { it[k] = extra[k]; }); items.push(it); };
     if (!RUN.parseKey(baseKey)) return { error: "The baseline setup key is invalid." };
-    if (kind === "engine" || kind === "all") {
+    if (kind === "engine" || kind === "all" || kind === "full") {
       var ck = comparisonKeys(baseKey, opts.offsets || [0]);
       if (ck.error) return { error: ck.error };
       ck.keys.forEach(function (k, i) { var o = (opts.offsets || [0])[i]; items.push({ tag: "engine " + (o > 0 ? "+" : "") + o, key: k, laps: baseLaps, offset: o }); });
     }
     if (kind === "modes") AGG.forEach(function (a) { PACE.forEach(function (m) { DEFEND.forEach(function (d) { add(a.toLowerCase() + "/" + m.toLowerCase() + "/defend " + d.toLowerCase(), { 17: a, 18: m, 19: d }); }); }); });
-    if (kind === "tactics" || kind === "all") {   // one input at a time around Balanced / Balanced / Off
+    if (kind === "tactics" || kind === "all" || kind === "full") {   // one input at a time around Balanced / Balanced / Off
       add("tactics baseline", { 17: "Balanced", 18: "Balanced", 19: "Off" });
       AGG.forEach(function (a) { if (a !== "Balanced") add("strategy " + a.toLowerCase(), { 17: a, 18: "Balanced", 19: "Off" }); });
       PACE.forEach(function (m) { if (m !== "Balanced") add("pace " + m.toLowerCase(), { 17: "Balanced", 18: m, 19: "Off" }); });
       add("defend on", { 17: "Balanced", 18: "Balanced", 19: "On" });
     }
-    if (kind === "chassis" || kind === "all") CHASSIS_LIST.forEach(function (c) { add("chassis " + c, { 16: c }); });
+    if (kind === "chassis" || kind === "all" || kind === "full") CHASSIS_LIST.forEach(function (c) { add("chassis " + c, { 16: c }); });
     var baseFuel = Number(String(baseKey).split("|")[11]);
-    if (kind === "tyres" || kind === "all") lens.forEach(function (L) { COMPOUND_LIST.forEach(function (c) { var ed = { 10: c }; if (L !== baseLaps && Number.isFinite(baseFuel) && baseFuel > 0 && baseFuel < L) ed[11] = ""; add("tyre " + c + " @" + L, ed, L); }); });   // a longer race than the baseline's fuel setting: leave the fuel at the game's own default so the tyre test is not also a fuel stop test
+    if (kind === "tyres" || kind === "all" || kind === "full") lens.forEach(function (L) { COMPOUND_LIST.forEach(function (c) { var ed = { 10: c }; if (L !== baseLaps && Number.isFinite(baseFuel) && baseFuel > 0 && baseFuel < L) ed[11] = ""; add("tyre " + c + " @" + L, ed, L); }); });   // a longer race than the baseline's fuel setting: leave the fuel at the game's own default so the tyre test is not also a fuel stop test
+    var bk = RUN.parseKey(baseKey);
+    if (kind === "driver" || kind === "full") shifts(bk.stats.driver, DRIVER_STATS, 4, "driver").forEach(function (x) { add(x[0], x[1]); });
+    if (kind === "crew" || kind === "full") shifts(bk.stats.crew, CREW_STATS, 12, "crew").forEach(function (x) { add(x[0], x[1]); });
+    if (kind === "pit" || kind === "full") {   // stops at the base length and at the longest length asked for (a stop pays on a longer race)
+      var longest = Math.max.apply(null, lens), pl = longest > baseLaps ? [baseLaps, longest] : [baseLaps];
+      pl.forEach(function (L) { PIT_PLANS.forEach(function (pp) { var ed = { 20: pp }; if (L !== baseLaps && Number.isFinite(baseFuel) && baseFuel > 0 && baseFuel < L) ed[11] = ""; add("pit " + pp + " @" + L, ed, L); }); });
+    }
+    if (kind === "nitro" || kind === "full") NITRO_PLANS.forEach(function (np) { add("nitro " + np, { 21: np }); });
+    if (kind === "wet") add("dry baseline", {});   // the test that runs while the rain tests wait for rain (the weather alone never stops the runner)
+    if (kind === "wet" || kind === "full") RAIN_TESTS.forEach(function (x) { add(x[0], x[1], baseLaps, { wx: "rain" }); });   // these wait for rain: the runner looks at the lobby's forecast before every race
     var seen = {}, out = [];
-    items.forEach(function (it, n) { var sg = itemSig(it.key, it.laps); if (seen[sg]) return; seen[sg] = 1; it.n = n; out.push(it); });
+    items.forEach(function (it, n) { var sg = itemSig(it.key, it.laps) + (it.wx ? "|" + it.wx : "");   /* a rain test is not the same test as the dry one with the same setup */ if (seen[sg]) return; seen[sg] = 1; it.n = n; out.push(it); });
     out.sort(function (a, b) { var la = a.laps === baseLaps ? -1 : a.laps, lb = b.laps === baseLaps ? -1 : b.laps; return la !== lb ? la - lb : a.n - b.n; });   // one race length after the other (a room is made for one length): the base length first, then the others from short to long
     out.forEach(function (it) { delete it.n; });
     return { items: out };
   }
+  // Which campaign test to run next. items: [{tag, key, laps, wx?}]; done: {index: races counted}; fc: the lobby's forecast (null = not looked at yet); roomLaps: the lap count of the room the runner is in (0 = no room yet); cur: the test it is repeating; fills: filler races so far.
+  // -> {index} | {index, filler: true} | {none: "done"} | {none: why}. A test that needs rain only runs when the forecast shows rain and the room's lap count fits; with every ordinary test finished and only rain tests left, an ordinary one is repeated instead of waiting.
+  function pickItem(items, done, repeats, fc, roomLaps, cur, fills, fillMax) {
+    done = done || {};
+    var left = function (i) { return repeats - (done[i] || 0) > 0; }, gated = function (i) { return !!items[i].wx; };
+    var ok = function (i) { return !gated(i) || (!!fc && RUN.wxMatches(items[i].wx, fc) && (!roomLaps || items[i].laps === roomLaps)); };
+    var idxs = items.map(function (_, i) { return i; }).filter(left), rank = function (i) { return roomLaps && items[i].laps === roomLaps ? 0 : 1; };
+    if (!idxs.length) return { none: "done" };
+    var wet = !!fc && (fc.state === "rain" || fc.state === "heavy");
+    if (wet) { var g = idxs.filter(function (i) { return gated(i) && ok(i); }); if (g.length) return { index: g.indexOf(cur) >= 0 ? cur : g[0] }; }
+    if (cur !== undefined && cur !== null && left(cur) && ok(cur)) return { index: cur };
+    var plain = idxs.filter(function (i) { return !gated(i); }).sort(function (a, b) { return rank(a) - rank(b) || a - b; });
+    if (plain.length) return { index: plain[0] };
+    var all = items.map(function (_, i) { return i; }).filter(function (i) { return !gated(i); }).sort(function (a, b) { return (done[a] || 0) - (done[b] || 0) || rank(a) - rank(b) || a - b; });
+    return all.length ? { index: all[0], filler: true } : { none: "every test left needs rain" };
+  }
+  function raceForecast(rec, idx) {   // the weather a recorded race really had, in the forecast's own words: {on, state: dry|rain|heavy|""}
+    var states = {}, on = !!(rec && rec.hello && rec.hello.v7 && rec.hello.v7.weather);
+    ((rec && rec.snapshots) || []).forEach(function (sn) { var w = RUN.wxClass(wxState((sn || {}).wx)); if (w) states[w] = 1; });
+    return { on: on || Object.keys(states).length > 0, state: states.heavy ? "heavy" : states.rain ? "rain" : states.dry ? "dry" : "", wetStart: false };
+  }
   function expectedLaps(r) {   // the race length a campaign race must have: the item's own for campaigns that vary it; for the engine comparison the length of its first race
     var c = (r && r.compare) || {};
+    if (r && r.item && r.item.request && r.item.laps) return r.item.laps;
     if (c.kind && c.kind !== "engine" && r.item && r.item.laps) return r.item.laps;
     return c.actualLaps || c.createdLaps || 0;
   }
@@ -1153,6 +1351,20 @@ var RK = (function () {
     runnerStatus = "opening Ranked to create a test room";
     location.href = "/live"; return true;
   }
+  function setCampaignItem(r, it, index, filler) {   // the test the next race plays: its key, a name for the Plan ID column, and which of the campaign's tests it counts toward
+    var n = ((r.compare.done || {})[index] || 0) + 1;
+    r.compare.cur = index; r.item = { key: it.key, tag: it.tag, idx: index, wx: it.wx || "", filler: !!filler, planId: it.tag + (filler ? ", filler (waiting for rain)" : ", run " + n + "/" + r.compare.repeats) };
+  }
+  function askRequest(r, fc, inRoom) {   // the sheet's Requests tab: a test somebody asked for goes before the campaign. Never fails the runner: no answer (or an older script that does not know the action) = no request
+    var c = cfg(); if (!appConfigured() || r.noRequests) return Promise.resolve(null);
+    return new Promise(function (res) {
+      var timer = setTimeout(function () { res(null); }, 25000);
+      try {
+        post(c.url, { key: c.key, action: "request", map: RUNNER_MAP, who: runnerWho(), points: RUNNER_POINTS, dry: !!r.dry, roomLaps: Number(inRoom) || 0, weather: fc ? fc.state : "", wxOn: fc ? !!fc.on : null, lobby: !!fc },
+          function (x) { clearTimeout(timer); if (x && x.error === "no id") { var q = rget(); q.noRequests = true; rput(q); } res(x && x.ok && x.item && x.request === true ? x : null); }, function () { clearTimeout(timer); res(null); }, 20000);
+      } catch (_) { clearTimeout(timer); res(null); }
+    });
+  }
   async function comparisonIdle(r, st) {
     var currentRoom = RUN.roomOf(location.search), body = document.body ? document.body.innerText || "" : "";
     if (r.back) {
@@ -1169,12 +1381,12 @@ var RK = (function () {
         r = rget();
       }
       if (r.back) {
-        if (r.closing || r.count >= r.compare.total) { rstop(r.count + " comparison races saved"); return; }
+        if (r.closing || campaignFinished(r)) { rstop(r.count + " comparison races saved"); return; }
         if (st === "live" && !currentRoom) { r.back = false; r.room = ""; r.t = Date.now(); rput(r); }
         else { goToRanked(r); return; }
       }
     }
-    if (r.closing || r.count >= r.compare.total) { rstop(r.count + " comparison races saved"); return; }
+    if (r.closing || campaignFinished(r)) { rstop(r.count + " comparison races saved"); return; }
     if (st === "lobby" && r.room && currentRoom && r.room !== currentRoom) { rstop("a different room is open; the comparison was paused"); return; }
     if (st !== "live" && st !== "dialog" && st !== "lobby") {
       if (r.returnAfter && Date.now() < r.returnAfter) { runnerStatus = "waiting for race results"; return; }
@@ -1200,14 +1412,33 @@ var RK = (function () {
         if (b.car !== standard.car || b.driver !== standard.driver || b.crew !== standard.crew) { rstop("baseline uses " + b.car + "/" + b.driver + "/" + b.crew + " setup points; Settings specifies " + standard.car + "/" + standard.driver + "/" + standard.crew); return; }
         r.compare.items = built.items; r.compare.keys = built.items.map(function (it) { return it.key; });
       }
-      r.compare.total = r.compare.items.length * r.compare.repeats; rput(r);   // the exact number of races, now that duplicate setups are gone
-      if (r.count >= r.compare.total) { rstop(r.count + " campaign races saved"); return; }
+      r.compare.total = r.compare.items.length * r.compare.repeats;   // the exact number of races, now that duplicate setups are gone
+      rput(r);
+      if (campaignFinished(r)) { rstop(r.count + " campaign races saved"); return; }
     }
-    var index = Math.floor(r.count / r.compare.repeats), repeat = r.count % r.compare.repeats + 1;
-    var it = r.compare.items[index], isEngine = (r.compare.kind || "engine") === "engine";
-    if (!it) { rstop("the campaign has no setup number " + (index + 1)); return; }
-    r.item = { key: it.key, tag: it.tag, planId: it.tag + ", run " + repeat + "/" + r.compare.repeats };
+    if (!r.compare.done) { r.compare.done = {}; r.compare.items.forEach(function (_, i) { r.compare.done[i] = Math.max(0, Math.min(r.compare.repeats, (r.count || 0) - i * r.compare.repeats)); }); rput(r); }   // a campaign saved by an older version: its race count becomes the per-test counts
+    if (campaignFinished(r)) { rstop(r.count + " campaign races saved"); return; }
+    var isEngine = (r.compare.kind || "engine") === "engine", fc = st === "lobby" ? RUN.forecastOf(document) : null, inRoom = st === "lobby" ? (r.roomLaps || 0) : 0;
+    r.wxSeen = fc ? fc.state || (fc.on ? "?" : "none") : r.wxSeen;
+    // 1. something typed into the sheet's Requests tab goes first (its weather has to fit this race)
+    var rq = await askRequest(r, fc, inRoom);
+    if (!stillRunning(r)) return; r = rget();
+    var it, index = -1, filler = false, asked = null;
+    if (rq && rq.item && rq.item.key && RUN.parseKey(rq.item.key)) {
+      it = { key: rq.item.key, tag: "request", laps: Number(rq.laps) || inRoom || r.compare.actualLaps || r.compare.roomLaps || RUNNER_ROOM_LAPS };
+      r.item = { key: it.key, tag: "request", planId: String(rq.item.planId || "request"), idx: -1, request: true, laps: it.laps }; isEngine = false;
+    } else {
+      // 2. the campaign: the next test the forecast allows (a rain test only in rain; an ordinary test otherwise; an ordinary one repeated when only rain tests are left)
+      var dn = r.compare.done || {}, avoid = r.compare.avoid;
+      if (avoid !== undefined && avoid !== null) { dn = JSON.parse(JSON.stringify(dn)); dn[avoid] = r.compare.repeats; r.compare.avoid = null; }
+      var pk = pickItem(r.compare.items, dn, r.compare.repeats, fc, inRoom, r.compare.cur, r.compare.fills || 0, RUNNER_FILL_MAX);
+      if (pk.none) { rstop(pk.none === "done" ? r.count + " campaign races saved" : pk.none); return; }
+      index = pk.index; filler = !!pk.filler; it = r.compare.items[index];
+      if (!it) { rstop("the campaign has no setup number " + (index + 1)); return; }
+      setCampaignItem(r, it, index, filler);
+    }
     r.plan = RUN.parseKey(it.key); r.laps = isEngine ? (r.compare.actualLaps || r.compare.roomLaps || RUNNER_ROOM_LAPS) : it.laps; r.item.laps = r.laps;
+    if (r.item.request) runnerStatus = "request from the sheet: " + r.item.planId;
     r.back = false; r.t = Date.now();
     if (st === "lobby") {
       var sameLen = isEngine || (r.roomLaps && r.roomLaps === r.laps);   // a room is made for one race length: a different length (or one that is not known) means a new room
@@ -1231,10 +1462,10 @@ var RK = (function () {
     }
     var state = { on: true, stage: "idle", item: null, count: 0, dry: !!dry, t: Date.now(), runId: Date.now() + "-" + Math.random().toString(36).slice(2) };
     if (COMPARE_ENABLED) {
-      var room = RUN.roomOf(location.search), offsets = parseCompareOffsets(COMPARE_OFFSETS), screen = RUN.state(), wantsOffsets = CAMPAIGN === "engine" || CAMPAIGN === "all", lapList = parseLapList(CAMPAIGN_LAPS);
+      var room = RUN.roomOf(location.search), offsets = parseCompareOffsets(COMPARE_OFFSETS), screen = RUN.state(), wantsOffsets = CAMPAIGN === "engine" || CAMPAIGN === "all" || CAMPAIGN === "full", lapList = parseLapList(CAMPAIGN_LAPS);
       if (rec && !done) { runnerStatus = "cannot start while a race is active"; ctlNote = "Finish the current race before starting a comparison."; return; }
       if ((wantsOffsets && !offsets) || !Number.isInteger(COMPARE_REPEATS) || COMPARE_REPEATS < 1 || COMPARE_REPEATS > 20 || ["sheet", "custom"].indexOf(COMPARE_SOURCE) < 0) { runnerStatus = "cannot start: check comparison settings"; ctlNote = "Check comparison settings: 1–20 repeats, valid offsets, and sheet or custom baseline."; return; }
-      if ((CAMPAIGN === "tyres" || CAMPAIGN === "all") && !lapList) { runnerStatus = "cannot start: check the race lengths"; ctlNote = "Race lengths for the tyre campaign are whole numbers from 1 to 50 separated by commas, like 4,6,8,10."; return; }
+      if ((CAMPAIGN === "tyres" || CAMPAIGN === "all" || CAMPAIGN === "full") && !lapList) { runnerStatus = "cannot start: check the race lengths"; ctlNote = "Race lengths for the tyre campaign are whole numbers from 1 to 50 separated by commas, like 4,6,8,10."; return; }
       if (!offsets) offsets = [0];
       var guess = campaignItems(CAMPAIGN, "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1|" + RUNNER_CHASSIS + "|Balanced|Balanced|Off", RUNNER_ROOM_LAPS, { offsets: offsets, laps: lapList || [RUNNER_ROOM_LAPS] });
       var many = guess.items ? guess.items.length : offsets.length;   // an estimate for the progress line until the exact list is built from the real baseline
@@ -1249,9 +1480,10 @@ var RK = (function () {
     var m = /^\s*(\d+)\s*\/\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(String(RUNNER_POINTS || ""));
     return m ? { car: +m[1], driver: +m[2], crew: +m[3] } : { car: 12, driver: 18, crew: 8 };
   }
-  function nextItem(cb, dry, roomLaps) {
-    var c = cfg();
-    post(c.url, { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY, points: RUNNER_POINTS, who: runnerWho(), dry: !!dry, roomLaps: Number(roomLaps) || 0 }, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
+  function nextItem(cb, dry, roomLaps, fc, extra) {   // fc: the lobby's forecast when the runner is looking at a lobby (the sheet then hands out a test that needs this weather, or one that needs none); extra: more fields for the sheet (recheck, current)
+    var c = cfg(), body = { key: c.key, action: "next", map: RUNNER_MAP, startKey: RUNNER_START_KEY, points: RUNNER_POINTS, who: runnerWho(), dry: !!dry, roomLaps: Number(roomLaps) || 0, weather: fc ? fc.state : "", wxOn: fc ? !!fc.on : null, lobby: !!fc };
+    if (extra) Object.keys(extra).forEach(function (k) { body[k] = extra[k]; });
+    post(c.url, body, function (r) { cb(r && r.ok ? r : null, r && r.error === "no id" ? "the PLLRanked script is out of date: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version" : r && r.error); }, function (why) { cb(null, why); }, 60000);
   }
   (function () { var r0 = rget();
     if (r0.on && r0.compare && r0.stage !== "racing" && r0.autoNavUntil && Date.now() <= r0.autoNavUntil && /\/live/.test(location.pathname)) {
@@ -1259,26 +1491,52 @@ var RK = (function () {
     } else if (r0.on && r0.compare) { r0.on = false; r0.paused = true; r0.lastReason = "Page reloaded. Resume from the room or Ranked screen."; rput(r0); runnerStatus = "paused after reload"; }
     else if (r0.on && Date.now() - (r0.t || 0) > 30 * 60000) { r0.on = false; rput(r0); }
   })();   // a runner left on by an old session does not start moving by itself
-  var tState = { race: "", started: false, done: [], lap: 1, pos: null };
-  function myLap() {   // the lap the driver is on: a snapshot's s[i] is the position on the lap, so a drop of more than half a lap since the last look is a new lap
+  var tState = { race: "", started: false, done: [], lap: 1, lapSt: {}, straights: null, pit: {}, nitro: {} };
+  function myLap() {   // the lap the driver is on. A snapshot's s[i] is metres since the start line (it keeps growing over the laps); a position that wraps back is counted as well
     try {
       var h = rec.hello, len = Number((h.track || {}).length) || 0, last = rec.snapshots[rec.snapshots.length - 1];
       if (!last || !len || !Array.isArray(last.s) || typeof last.s[h.myIdx] !== "number") return tState.lap;
-      var pos = last.s[h.myIdx];
-      if (tState.pos !== null && pos < tState.pos - len / 2) tState.lap++;
-      tState.pos = pos;
+      tState.lap = RUN.lapOf(last.s[h.myIdx], len, tState.lapSt);
     } catch (_) {}
     return tState.lap;
   }
-  function tacticTick() {   // while a test race runs: send the plan's strategy, pace and defend once at the start, then each change at its lap
+  function raceCtx() {   // what the pit and nitro logic read from the live race: my position, speed, wear, tyres, charges and the weather. null until the first snapshots are in
+    try {
+      var h = rec.hello, tr = h.track || {}, idx = h.myIdx, len = Number(tr.length) || 0, last = rec.snapshots[rec.snapshots.length - 1];
+      if (!last || !len || !Array.isArray(last.s) || typeof last.s[idx] !== "number") return null;
+      var g = function (k) { var x = latest[k]; return x && Array.isArray(x.value) ? x.value[idx] : undefined; };
+      return { track: tr, cum: last.s[idx], v: Array.isArray(last.v) && typeof last.v[idx] === "number" ? last.v[idx] : 60, len: len, laps: Number(h.laps) || 0, wear: g("wear"), stops: g("stops") || 0, armed: g("armed") === 1,
+               compound: g("tyre"), nextCompound: g("tyreNext"), charges: g("nitro"), pit: g("pit") || 0, wx: wxState(latest.wx && latest.wx.value), pitEntry: RUN.pitEntryPos(tr), now: Date.now() };
+    } catch (_) { return null; }
+  }
+  function raceReset(id) {
+    if (tState.race !== id) tState = { race: id, started: false, done: [], lap: 1, lapSt: {}, straights: null, pit: {}, nitro: {} };
+  }
+  function tacticTick() {   // while a test race runs: send the plan's strategy, pace and defend once at the start, then each change at its lap; then the pit plan (a stop when the tyres will not last, or in the rain)
     var r = rget();
     if (!r.on || r.stage !== "racing" || !rec || done || !rec.n) return;
-    var id = raceId(rec);
-    if (tState.race !== id) tState = { race: id, started: false, done: [], lap: 1, pos: null };
+    raceReset(raceId(rec));
     var changes = RUN.parseChanges(RUNNER_CHANGES), plan = r.plan || {}, msgs = RUN.tacticMessages(plan.tactics, changes, myLap(), tState);
     msgs.forEach(function (m) { if (!sendInput(m)) { tState.started = false; tState.done = []; } });   // socket not ready: try again next second
+    if (plan.pit && plan.pit.mode !== "off") {
+      var c = raceCtx();
+      if (c) {
+        plan.pit.dryCompound = { SOFT: "soft", MED: "medium", HARD: "hard" }[plan.comp] || "medium";
+        RUN.pitStep(plan.pit, tState.pit, c).forEach(function (m) { if (sendInput(m)) rec.notes = (rec.notes || []).concat([{ at: Date.now(), tick: (rec.snapshots[rec.snapshots.length - 1] || {}).tick, pit: m, wear: c.wear, wx: c.wx }]).slice(-40); });
+      }
+    }
+  }
+  function nitroTick() {   // every 0.1 s: a charge is fired just before the straight the plan names (the position comes from the newest snapshot)
+    var r = rget();
+    if (!r.on || r.stage !== "racing" || !rec || done || !rec.n || !r.plan || !r.plan.nitro || r.plan.nitro.mode === "off") return;
+    raceReset(raceId(rec));
+    var c = raceCtx(); if (!c || !(c.charges > 0)) return;
+    if (!tState.straights) tState.straights = RUN.straights(c.track);
+    c.straights = tState.straights;
+    RUN.nitroStep(r.plan.nitro, tState.nitro, c).forEach(function (m) { sendInput(m); });
   }
   setInterval(tacticTick, 1000);
+  setInterval(nitroTick, 100);
   async function runnerTick() {
     var r = rget();
     if (!r.on || runnerBusy) return;
@@ -1300,9 +1558,15 @@ var RK = (function () {
           r.verified = true; rput(r);
         }
         if (cur && done && lastSentId === raceId(rec) && /Run upload: \d+ run/.test(appStatus)) {
-          r.count = (r.count || 0) + 1; r.pendingConfirmed = null; r.stage = "idle"; r.item = null; r.t = Date.now();
+          r.count = (r.count || 0) + 1; r.pendingConfirmed = null; r.stage = "idle"; r.t = Date.now();
+          if (r.compare && r.item) {   // which test this race counts toward: a rain test counts only when the race really had rain; a filler or a request does not count toward the campaign
+            var it0 = r.item, d0 = r.compare.done = r.compare.done || {};
+            if (it0.filler) r.compare.fills = (r.compare.fills || 0) + 1;
+            else if (!it0.request && it0.idx >= 0) { if (!it0.wx || RUN.wxMatches(it0.wx, raceForecast(rec))) d0[it0.idx] = (d0[it0.idx] || 0) + 1; else r.compare.missed = (r.compare.missed || 0) + 1; }
+          }
+          r.item = null;
           // The results screen's "< Back" and Leave close the room, and opening the room's link after its race is over is refused. Its green "Back to lobby" button is the way back to the lobby the race started from (the loadout is kept), pressed from here without leaving the page
-          r.back = !!r.room; r.backStarted = Date.now(); r.tc = 0; r.returnAfter = Date.now() + 4000; r.closing = r.count >= (r.compare ? r.compare.total : RUNNER_MAX_RACES); rput(r);
+          r.back = !!r.room; r.backStarted = Date.now(); r.tc = 0; r.returnAfter = Date.now() + 4000; r.closing = r.compare ? campaignFinished(r) : r.count >= RUNNER_MAX_RACES; rput(r);
           if (!r.room && r.closing) { rstop(r.count + " races done"); return; }
           runnerStatus = "race " + r.count + " saved; " + (r.room ? "back to the lobby" : "next one") + " in a few seconds";
           if (!r.room && !r.compare) setTimeout(function () { location.href = "/live"; }, 5000);
@@ -1332,11 +1596,11 @@ var RK = (function () {
         if (st !== "live" && st !== "lobby") { if (Date.now() - (r.t || 0) > 90000) rstop("the game page is not on the Ranked screen (is a race or another page open?)"); return; }
         if (r.nextAsk && Date.now() < r.nextAsk) { runnerStatus = "waiting for a free test, asking again in " + Math.ceil((r.nextAsk - Date.now()) / 1000) + " s"; return; }
         runnerStatus = "asking the sheet for the next test";
-        var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }, r.dry, r.roomLaps); });
+        var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }, r.dry, r.roomLaps, st === "lobby" ? RUN.forecastOf(document) : null); });
         if (!stillRunning(r)) return;
         if (got.err) { rstop("could not get the next test (" + got.err + ")"); return; }
         if (got.none) {
-          if (got.retry && (r.waits || 0) < RUNNER_RETRIES) { r.waits = (r.waits || 0) + 1; r.nextAsk = Date.now() + RUNNER_RETRY_MS; rput(r); runnerStatus = "waiting for a free test: " + got.reason; return; }   // the sheet says another runner holds the last open test: ask again soon instead of stopping
+          if (got.retry && (got.weather || (r.waits || 0) < RUNNER_RETRIES)) { if (!got.weather) r.waits = (r.waits || 0) + 1; r.nextAsk = Date.now() + RUNNER_RETRY_MS; rput(r); runnerStatus = "waiting for a free test: " + got.reason; return; }   // the sheet says another runner holds the last open test: ask again soon instead of stopping
           rstop(got.reason); return;
         }
         r.waits = 0; r.nextAsk = 0;
@@ -1378,9 +1642,26 @@ var RK = (function () {
       }
       if (r.stage === "lobby") {
         if (st !== "lobby") { if (Date.now() - r.t > 30000) rstop("the room lobby did not open"); return; }
+        var wxKey = r.count + ":" + (r.item && r.item.planId);
+        if (r.wxFor !== wxKey && !r.dry && !(r.item && r.item.request)) {   // the weather is looked at before every race: a test that needs it takes this one, and a test that needs weather this room does not have gives way
+          r.wxFor = wxKey; rput(r);
+          var fc2 = RUN.forecastOf(document);
+          if (r.compare && r.compare.items) {
+            var again = pickItem(r.compare.items, r.compare.done || {}, r.compare.repeats, fc2, r.laps, r.compare.cur, r.compare.fills || 0, RUNNER_FILL_MAX);
+            if (again.index !== undefined && again.index !== r.item.idx && r.compare.items[again.index].laps === r.laps) { setCampaignItem(r, r.compare.items[again.index], again.index, !!again.filler); r.item.laps = r.laps; r.plan = RUN.parseKey(r.item.key); rput(r); runnerStatus = "weather " + (fc2.state || (fc2.on ? "unknown" : "none")) + ": switching to " + r.item.planId; }
+          } else if (!r.compare) {
+            var chk = await new Promise(function (res) { nextItem(function (x) { res(x || null); }, false, r.laps, fc2, { recheck: true, current: r.item && r.item.planId }); });
+            if (!stillRunning(r)) return; r = rget();
+            if (chk && chk.item && chk.item.key && !chk.same && Number(chk.laps) === Number(r.laps) && RUN.parseKey(chk.item.key)) { r.item = chk.item; r.plan = RUN.parseKey(chk.item.key); rput(r); runnerStatus = "weather " + (fc2.state || "none") + ": switching to " + r.item.planId; }
+          }
+        }
         runnerStatus = "setting up " + r.item.planId + " (" + r.item.key.split("|").slice(0, 16).join("|") + ")";
         var err = await RUN.applyLobby(r.plan, document, undefined, function () { return stillRunning(r); });
         if (!stillRunning(r)) return;
+        if (/^wx:/.test(err || "")) {   // the room has no weather, so no INTER / WET buttons: choose another test instead of stopping
+          if (r.compare) { if (r.item && r.item.idx >= 0) r.compare.avoid = r.item.idx; } else releaseClaim(r);
+          r.stage = "idle"; r.item = null; r.nextAsk = Date.now() + 2000; rput(r); runnerStatus = "this room has no rain tyres: choosing another test"; return;
+        }
         if (err) { rstop("lobby setup did not match the plan: " + err); return; }
         var cerr = await RUN.chooseChassis(r.plan.chassis || RUN.parseKey("1|1|1|1|1|1|1|1|1|1|hard||1|1|1|1|" + RUNNER_CHASSIS).chassis);
         if (!stillRunning(r)) return;
@@ -1496,7 +1777,7 @@ var RK = (function () {
       ["seats", "Player seats in the test room (1 = only this account)", String(RUNNER_SEATS)], ["bots", "AI cars in the room (blank = game default)", RUNNER_BOTS], ["max", "Maximum races in normal sheet-plan mode (not comparison mode)", String(RUNNER_MAX_RACES)],
       ["points", "Standard setup points: car/driver/crew (must match the room)", RUNNER_POINTS],
       ["room_laps", "New comparison room laps (used for custom baseline or when the sheet has no lap count)", String(RUNNER_ROOM_LAPS)],
-      ["campaign", "Test campaign: sheet (the sheet's own plan), engine, modes, tactics, tyres, chassis or all", CAMPAIGN],
+      ["campaign", "Test campaign: sheet (the sheet's own plan), engine, modes, tactics, tyres, chassis, driver, crew, pit, nitro, wet, all (the first four kinds) or full (everything)", CAMPAIGN],
       ["compare_source", "Comparison baseline: sheet or custom (custom uses the setup key above)", COMPARE_SOURCE],
       ["compare_repeats", "Races per setup, from 1 to 20", String(COMPARE_REPEATS)],
       ["compare_offsets", "Engine changes in order; handling changes by the opposite amount", COMPARE_OFFSETS],
@@ -1525,7 +1806,7 @@ var RK = (function () {
       var n = Number(v.compare_repeats);
       if (CAMPAIGNS.indexOf(v.campaign) < 0 || ["sheet", "custom"].indexOf(v.compare_source) < 0 || !Number.isInteger(n) || n < 1 || n > 20 || !parseCompareOffsets(v.compare_offsets)) { msg.textContent = "Campaign is one of " + CAMPAIGNS.join(", ") + "; baseline is sheet or custom; 1–20 repeats; engine changes are distinct whole numbers from -9 to +9."; return; }
       if (!parseLapList(v.campaign_laps)) { msg.textContent = "Race lengths are whole numbers from 1 to 50 separated by commas, like 4,6,8,10 (at most 8)."; return; }
-      if ((v.campaign === "engine" || v.campaign === "all") && v.compare_source === "custom") { var check = comparisonKeys(v.startkey, parseCompareOffsets(v.compare_offsets)); if (check.error) { msg.textContent = check.error; return; } }
+      if ((v.campaign === "engine" || v.campaign === "all" || v.campaign === "full") && v.compare_source === "custom") { var check = comparisonKeys(v.startkey, parseCompareOffsets(v.compare_offsets)); if (check.error) { msg.textContent = check.error; return; } }
       GM_setValue("pll_run_room_laps", roomLaps); RUNNER_ROOM_LAPS = roomLaps;
       GM_setValue("pll_run_campaign", v.campaign); GM_setValue("pll_run_campaign_laps", v.campaign_laps); GM_setValue("pll_run_compare", v.campaign !== "sheet"); GM_setValue("pll_run_compare_source", v.compare_source); GM_setValue("pll_run_compare_repeats", n); GM_setValue("pll_run_compare_offsets", v.compare_offsets);
       CAMPAIGN = v.campaign; CAMPAIGN_LAPS = v.campaign_laps; COMPARE_ENABLED = v.campaign !== "sheet"; COMPARE_SOURCE = v.compare_source; COMPARE_REPEATS = n; COMPARE_OFFSETS = v.compare_offsets;
