@@ -22,6 +22,7 @@ async function finishRace(p) {
     w.L.forEach(f => f({ data: JSON.stringify(Object.assign({ type: "finish" }, fxr.finish)) }));
   }, fx);
   await p.waitForTimeout(2500);
+  await p.evaluate(() => document.querySelectorAll("[data-pll-ui] details").forEach(d => { d.open = true; })); await p.waitForTimeout(1500);   // 5.8: the status lines sit under "Show details"
   return p.evaluate(() => ({ posts: window.__posts.map(b => b.action || (b.data ? "upload" : b.check ? "check" : "?")), runs: window.__posts.find(b => b.action === "runs") || null,
     ui: [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join("\n") }));
 }

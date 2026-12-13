@@ -28,6 +28,11 @@ function draw(){var h='';
  document.querySelectorAll('button[aria-label]').forEach(b=>b.onclick=()=>{var m=/^(add|remove) point (?:to|from) (.+)$/.exec(b.getAttribute('aria-label'));var n=m[2],g=Object.keys(G).find(k=>G[k].includes(n));
   if(m[1]=='add'&&S[n]<10&&left(g)>0)S[n]++;if(m[1]=='remove'&&S[n]>1)S[n]--;var y=scrollY;draw()})}
 if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(location.search))mode='results';window.__noWayBack=/[?&]noway=1/.test(location.search);window.__left=0;window.__mode=()=>mode;window.__started=()=>started;draw();</script></body>`;
+async function startViaMenu(p) {   // 5.8: the menu's "start" opens the campaign preview; "Start campaign" confirms it
+  await p.evaluate(() => window.__menu["Test runner: start"]());
+  await p.waitForFunction(() => [...document.querySelectorAll("button")].some(b => b.textContent === "Start campaign"), null, { timeout: 5000 });
+  await p.evaluate(() => [...document.querySelectorAll("button")].find(b => b.textContent === "Start campaign").click());
+}
 (async () => {
   const b = await chromium.launch();
   for (const dry of [true, false]) {
@@ -41,7 +46,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     });
     await p.goto("https://racing.mdesigns.dk/live");
     await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
-    await p.evaluate(`(window.__menu["Test runner: ${dry ? "dry run (set up the lobby, do not start)" : "start"}"])()`);
+    if (dry) await p.evaluate(`(window.__menu["Test runner: dry run (set up the lobby, do not start)"])()`); else await startViaMenu(p);
     for (let i = 0; i < 40 && (await p.evaluate(() => window.__mode())) !== (dry ? "lobby" : "race"); i++) await p.waitForTimeout(500);
     await p.waitForTimeout(dry ? 14000 : 500);
     const S = await p.evaluate(() => window.__S), form = await p.evaluate(() => window.__form), asked = await p.evaluate(() => window.__asked), started = await p.evaluate(() => window.__started());
@@ -165,7 +170,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     }, [sc.reply]);
     await p.goto("https://racing.mdesigns.dk/live");
     await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript=="  , "//"));
-    await p.evaluate(() => window.__menu["Test runner: start"]());
+    await startViaMenu(p);
     for (let i = 0; i < 40 && (await p.evaluate(() => JSON.parse(window.__store.pll_runner || "{}").on)) !== false; i++) await p.waitForTimeout(500);
     await p.waitForTimeout(1000);
     const text = await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join(" ")), posts = await p.evaluate(() => window.__posts);
@@ -191,7 +196,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     }, [sc.reply]);
     await p.goto("https://racing.mdesigns.dk/live");
     await p.evaluate(fast.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
-    await p.evaluate(() => window.__menu["Test runner: start"]());
+    await startViaMenu(p);
     const text = () => p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join(" "));
     const on = () => p.evaluate(() => JSON.parse(window.__store.pll_runner || "{}").on);
     if (sc.wantOn) {
@@ -222,7 +227,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     }, [compare]);
     await p.goto("https://racing.mdesigns.dk/live?room=ABC123");
     await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
-    await p.waitForTimeout(800); await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui] button")].find(b => b.textContent === "Resume").click());   // a campaign is paused when the page loads: Resume carries on from the room
+    await p.waitForTimeout(800); await p.waitForFunction(() => [...document.querySelectorAll("[data-pll-ui] button")].some(b => /^Resume/.test(b.textContent)), null, { timeout: 5000 }); await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui] button")].find(b => /^Resume/.test(b.textContent)).click());   // a campaign is paused when the page loads: Resume carries on from the room
     for (let i = 0; i < 80 && (await p.evaluate(() => JSON.parse(window.__store.pll_runner).stage)) !== "racing"; i++) await p.waitForTimeout(500);
     const rs = await p.evaluate(() => JSON.parse(window.__store.pll_runner)), left = await p.evaluate(() => window.__left), form = await p.evaluate(() => window.__form);
     assert.strictEqual(left, 1, "left the 6-lap room: " + rs.lastReason); assert.strictEqual(form.laps, "4", "and made a 4-lap room: " + JSON.stringify(form));
@@ -244,7 +249,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     }, [compare]);
     await p.goto("https://racing.mdesigns.dk/live?room=ABC123");
     await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript==", "//"));
-    await p.waitForTimeout(800); await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui] button")].find(b => b.textContent === "Resume").click());
+    await p.waitForTimeout(800); await p.waitForFunction(() => [...document.querySelectorAll("[data-pll-ui] button")].some(b => /^Resume/.test(b.textContent)), null, { timeout: 5000 }); await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui] button")].find(b => /^Resume/.test(b.textContent)).click());
     for (let i = 0; i < 80 && (await p.evaluate(() => JSON.parse(window.__store.pll_runner).stage)) !== "racing"; i++) await p.waitForTimeout(500);
     const rs = await p.evaluate(() => JSON.parse(window.__store.pll_runner));
     assert.strictEqual(await p.evaluate(() => window.__left), 0, rs.lastReason); assert.strictEqual(await p.evaluate(() => window.__form), undefined); assert.strictEqual(rs.item.planId, "tyre soft @6, run 2/3"); assert.strictEqual(rs.stage, "racing"); assert.strictEqual(await p.evaluate(() => window.__started()), 1);
@@ -299,7 +304,7 @@ if(/[?&]room=/.test(location.search))mode='lobby';if(/[?&]results=1/.test(locati
     }, [compare, sc.request || null, !!sc.once]);
     await p.goto("https://racing.mdesigns.dk/live" + sc.url);
     await p.evaluate(src.replace("// ==UserScript==", "//").replace("// ==/UserScript=="  , "//"));
-    await p.waitForTimeout(800); await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui] button")].find(b => b.textContent === "Resume").click());
+    await p.waitForTimeout(800); await p.waitForFunction(() => [...document.querySelectorAll("[data-pll-ui] button")].some(b => /^Resume/.test(b.textContent)), null, { timeout: 5000 }); await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui] button")].find(b => /^Resume/.test(b.textContent)).click());
     for (let i = 0; i < 80 && (await p.evaluate(() => JSON.parse(window.__store.pll_runner).stage)) !== "racing"; i++) await p.waitForTimeout(500);
     const rs = await p.evaluate(() => JSON.parse(window.__store.pll_runner)), posts = await p.evaluate(() => window.__posts || []);
     assert.strictEqual(rs.stage, "racing", "it started a race: " + (rs.lastReason || "")); assert.strictEqual(rs.on, true);

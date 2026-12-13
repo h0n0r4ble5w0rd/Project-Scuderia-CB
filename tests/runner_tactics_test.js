@@ -17,7 +17,8 @@ let src = fs.readFileSync("tools/pll_recorder.user.js", "utf8").replace('var RUN
     const ws = new WebSocket("wss://racing.mdesigns.dk/rt?room=X"); window.__ws = ws;
     const push = o => ws.L.forEach(f => f({ data: JSON.stringify(o) }));
     window.__push = push;
-    push({ type: "hello", room: "X", myIdx: 0, laps: 4, track: { name: "T", length: 1000 }, racers: [{ name: "a" }, { name: "b" }] });
+    push({ type: "hello", room: "X", kind: "match", visibility: "open", myIdx: 0, laps: 4, track: { name: "T", length: 1000 }, racers: [{ name: "a" }, { name: "b" }] });
+    push({ type: "phase", phase: "racing" });   // 5.8: the plan's tactics go out only while the race is live
     push({ type: "snapshot", tick: 1, s: [100, 80] });
   });
   await p.waitForTimeout(2500);

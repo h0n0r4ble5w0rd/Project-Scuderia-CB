@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      5.4
+// @version      5.8
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -65,12 +65,14 @@ var RUN = (function () {
   // "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||" -> targets per stat, tyre, fuel and the point budgets the room needs (stats start at 1; budget = sum - count)
   function parseKey(key) {
     var p = String(key || "").split("|");
-    if (p.length < 16) return null;
+ if (p.length < 10) return null;
+ while (p.length < 16) p.push("");
     var car = p.slice(0, 4).map(n_), drv = p.slice(4, 10).map(n_), crew = p.slice(12, 16).map(n_);
-    if (car.concat(drv, crew).some(function (v) { return v === null || v < 1 || v > 10; })) return null;
+ var missingCrew = p.slice(12, 16).every(function (v) { return String(v).trim() === ""; });
+ if (car.concat(drv, missingCrew ? [] : crew).some(function (v) { return v === null || v < 1 || v > 10; })) return null;
     var sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
-    return { stats: { car: car, driver: drv, crew: crew }, comp: COMP[String(p[10]).trim().toLowerCase()] || "", fuel: n_(p[11]),
-             budgets: { car: sum(car) - 4, driver: sum(drv) - 6, crew: sum(crew) - 4 },
+ return { stats: { car: car, driver: drv, crew: missingCrew ? [] : crew }, crewSpecified: !missingCrew, comp: COMP[String(p[10]).trim().toLowerCase()] || "", fuel: n_(p[11]),
+ budgets: { car: sum(car) - 4, driver: sum(drv) - 6, crew: missingCrew ? null : sum(crew) - 4 },
              chassis: chassisOf(p[16]), tactics: { aggression: normAggr(p[17]), pace: normPace(p[18]), defend: normDefend(p[19]) },
              pit: parsePit(p[20]), nitro: parseNitro(p[21]) };
   }
@@ -198,6 +200,12 @@ var RUN = (function () {
   var PIT_LOSS = 21, MIN_GAIN = 2;   // a stop must save at least this many seconds to be taken
   var FACTOR = { soft: 1.3, medium: 1, hard: 0.75, inter: 1, wet: 1 };   // wear a lap against the medium set (estimates; the real rate is measured after the stop)
   var FUEL_X = { lean: 0.86, standard: 1, rich: 1.24 };   // fuel a lap against the standard engine map (measured: about 0.9, 1.05 and 1.3 units a lap)
+ function fuelMapName(v) {
+ if (v === 0 || v === "lean") return "lean";
+ if (v === 1 || v === "standard") return "standard";
+ if (v === 2 || v === "rich") return "rich";
+ return "";
+ }
   var CONSERVE_SAVE = 2, CONSERVE_COST = 0.3;   // conserve pace: about 2 wear points a lap less, about 0.3 s a lap slower than push (measured)
   function tyrePen(w) {   // seconds a lap lost to tyre wear w (%, may be over 100)
     if (!(w > 0)) return 0;
@@ -225,13 +233,14 @@ var RUN = (function () {
   // Fuel left at the flag against what the lean engine map could still save. fuelRate = units a lap at the current map; -> laps of fuel missing even on lean (0 = it lasts)
   function fuelShort(c, fuelRate, R) {
     if (!isFinite(c.fuel) || fuelRate === null || !(fuelRate > 0)) return 0;
-    var cur = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", lean = fuelRate / FUEL_X[cur] * FUEL_X.lean;
+ var cur = fuelMapName(c.fmode); if (!cur) return 0;
+ var lean = fuelRate / FUEL_X[cur] * FUEL_X.lean;
     var miss = lean * R - (c.fuel - 0.05);
     return miss > 0 ? miss / lean : 0;
   }
   function fuelLaps(c, fuelRate) {   // laps the fuel lasts on the lean map; Infinity when unknown
     if (!isFinite(c.fuel) || fuelRate === null || !(fuelRate > 0)) return Infinity;
-    var cur = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard";
+ var cur = fuelMapName(c.fmode); if (!cur) return Infinity;
     return Math.max(0, (c.fuel - 0.05) / (fuelRate / FUEL_X[cur] * FUEL_X.lean));
   }
   // The stop that costs least. R laps to the flag, e laps to the next pit entry, rate = wear a lap on this set, maxX = laps the fuel still lasts on the lean map. -> {now, j, comp, gain, stay, at}: j = which pass (0 = this one), gain = seconds saved against staying out.
@@ -265,12 +274,12 @@ var RUN = (function () {
     if (cls !== st.wxClass) { st.wxClass = cls; st.wxAt = c.now; }
     var want = "", stop = false, curName = COMPOUNDS[c.compound] || "", out0 = [];
     if (plan.mode === "auto" && !plan.explicit && rate !== null && (c.stops || 0) < 2 && after >= 0.8) {   // 5.1: weigh the stop against the lap time the worn tyres (and a dry tank) would cost
-      var fr = isFinite(c.fuel) ? perLap(st, "fs", c.cum, -c.fuel, c.len, 1) : null, pl = planStop(c, rate, remLaps, dEntry / c.len, fuelShort(c, fr, remLaps), fuelLaps(c, fr));
+ var fr = isFinite(c.fuel) && fuelMapName(c.fmode) ? perLap(st, "fs", c.cum, -c.fuel, c.len, 1) : null, pl = planStop(c, rate, remLaps, dEntry / c.len, fuelShort(c, fr, remLaps), fuelLaps(c, fr));
       st.plan = pl;
       if (pl.now) {
         stop = true; want = plan.compound === "same" ? curName : plan.compound === "auto" ? (cls === "heavy" ? "wet" : cls === "rain" ? "inter" : pl.comp) : plan.compound;
         if (fr !== null && fr > 0 && isFinite(c.fuel) && c.tank > 0 && st.fuelSent !== c.stops) {   // fuel for the laps after the stop, a little over, never more than the tank takes
-          var curMap = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", atStop = c.fuel - fr * dEntry / c.len, add = Math.max(0, Math.min(c.tank - Math.max(0, atStop), fr / FUEL_X[curMap] * after + 0.6 - Math.max(0, atStop)));
+ var curMap = fuelMapName(c.fmode), atStop = c.fuel - fr * dEntry / c.len, add = Math.max(0, Math.min(c.tank - Math.max(0, atStop), fr / FUEL_X[curMap] * after + 0.6 - Math.max(0, atStop)));
           st.fuelSent = c.stops; if (add > 0.05) out0.push({ type: "input", pitFuel: Math.round(add * 10) / 10 });
         }
       }
@@ -311,7 +320,7 @@ var RUN = (function () {
     var soon = !!(c.stopSoon || c.armed || c.pit > 0) || R < 0.15;   // R is the laps to the flag, or to the planned stop
     if (tac.pace === "auto" && wr !== null && c.now - st.paceAt >= 8000) {
       var base = wr + (st.pace === "conserve" ? CONSERVE_SAVE : 0), next = "neutral";   // base = wear a lap at neutral (push wears the same)
-      var curMap = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", fuelOk = fr === null || !isFinite(c.fuel) || c.fuel - fr / FUEL_X[curMap] * R > 0.8;
+ var curMap = fuelMapName(c.fmode), fuelOk = !!curMap && fr !== null && isFinite(c.fuel) && c.fuel - fr / FUEL_X[curMap] * R > 0.8;
       if (soon) next = fuelOk ? "push" : "neutral";
       else {
         var keep = wearCost(c.wear, base, R), save = wearCost(c.wear, Math.max(0, base - CONSERVE_SAVE), R) + R * CONSERVE_COST;
@@ -335,7 +344,8 @@ var RUN = (function () {
     var R = Math.max(0, (c.laps * c.len - c.cum) / c.len), fr = perLap(st, "f", c.cum, -c.fuel, c.len, 1);
     if (c.stopIn !== undefined && c.stopIn !== null) R = Math.min(R, c.stopIn + 0.3);   // a stop that refuels is planned: the fuel only has to reach it
     if (fr === null || !(fr > 0) || R < 0.1 || c.now - (st.mapAt || 0) < 5000) return out;
-    var cur = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", std = fr / FUEL_X[cur], want = cur;
+ var cur = fuelMapName(c.fmode); if (!cur) return out;
+ var std = fr / FUEL_X[cur], want = cur;
     if (c.fuel - std * R < 0.3) want = "lean";                                  // would run dry or nearly: lean
     else if (cur === "lean" && st.relax && c.fuel - std * R > 0.8) want = "standard";   // refuelled: back to standard
     if (want !== cur) { st.mapAt = c.now; st.relax = false; out.push({ type: "input", fuelMode: want }); }
@@ -416,10 +426,10 @@ var RUN = (function () {
     if (findBtn(/create room/i, doc)) return "live";
     return "other";
   }
-  function pointsLeft(doc) {   // [car, driver, crew] "N points left" in page order, or null
+ function pointsLeft(doc, minimum) { // [car, driver, crew] "N points left" in page order, or null
     var out = [], els = Array.prototype.slice.call((doc || document).querySelectorAll("*")).filter(function (e) { return !e.children.length && /^\d+ points? left$/i.test(e.textContent.trim()); });
     els.forEach(function (e) { out.push(parseInt(e.textContent, 10)); });
-    return out.length >= 3 ? out.slice(0, 3) : null;
+ return out.length >= (minimum || 3) ? out.slice(0, 3) : null;
   }
   function modeBtn(re, doc) { var l = buttons(doc).filter(function (b) { return re.test(txt(b)); }); return l.length ? l[0] : null; }
   async function fillDialog(plan, track, laps, doc, pause, seats, bots, requireExact) {   // the Create room form: PRIVATE + SETUP POINTS tiles, seats, bots, laps, track, pit racing (the point budgets are set in the lobby; older builds had sliders for them here)
@@ -431,7 +441,7 @@ var RUN = (function () {
     await sleep(pause);
     set(/player seats/i, seats || 1);
     if (bots !== "" && bots !== undefined && bots !== null) set(/bots/i, Number(bots));
-    set(/car setup points/i, plan.budgets.car); set(/driver setup points/i, plan.budgets.driver); set(/pit crew points/i, plan.budgets.crew);
+ set(/car setup points/i, plan.budgets.car); set(/driver setup points/i, plan.budgets.driver); if (plan.crewSpecified !== false) set(/pit crew points/i, plan.budgets.crew);
     if (laps) {
       var haveLaps = set(/laps/i, laps), lr = rangeBy(/laps/i, doc);
       if (requireExact && (!haveLaps || !lr || Number(lr.value) !== Number(laps))) return "the room form could not set exactly " + laps + " laps";
@@ -449,8 +459,9 @@ var RUN = (function () {
     await sleep(pause);
     return "";
   }
-  async function applyLobby(plan, doc, pause, keepGoing) {   // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
+ async function applyLobby(plan, doc, pause, keepGoing, laps) { // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
     doc = doc || document; pause = pause === undefined ? 40 : pause;
+ if (plan.crewSpecified === false && Number(laps) !== 4) return "a pit crew setup is required for races other than four laps";
     if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.comp) {
       var wantC = plan.comp, wetC = wantC === "INTER" || wantC === "WET";
@@ -461,18 +472,18 @@ var RUN = (function () {
     if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.fuel) { var fr = rangeBy(/fuel load/i, doc); if (fr) setNative(fr, Math.max(Number(fr.min || 0), Math.min(Number(fr.max || plan.fuel), plan.fuel))); }
     var errs = [], todo = [];
-    for (var g in GROUPS) for (var i = 0; i < GROUPS[g].length; i++) {
+ for (var g in GROUPS) { if (g === "crew" && plan.crewSpecified === false) continue; for (var i = 0; i < GROUPS[g].length; i++) {
       var name = GROUPS[g][i];
       if (!findBtnAny("remove point from " + name, doc) || !findBtnAny("add point to " + name, doc)) { errs.push("no buttons for " + name); continue; }
       todo.push({ g: g, i: i, name: name });
-    }
+ } }
     // Every stat back to 1 first, then the adds: a lobby that is reused still holds the last test's points, so adding to one stat before the others are reset can run out of points
     for (var t = 0; t < todo.length; t++) { var rem = findBtnAny("remove point from " + todo[t].name, doc); for (var k = 0; k < 9; k++) { if (keepGoing && !keepGoing()) return "cancelled"; if (rem) rem.click(); await sleep(pause); } }
     for (t = 0; t < todo.length; t++) { var add = findBtnAny("add point to " + todo[t].name, doc); for (k = 1; k < plan.stats[todo[t].g][todo[t].i]; k++) { if (keepGoing && !keepGoing()) return "cancelled"; if (add) add.click(); await sleep(pause); } }
     await sleep(200);
-    var left = pointsLeft(doc);
+ var left = pointsLeft(doc, plan.crewSpecified === false ? 2 : 3);
     if (!left) errs.push("could not read 'points left'");
-    else if (left.some(function (v) { return v !== 0; })) errs.push("points left " + left.join("/") + " (expected 0/0/0)");
+ else if (left.slice(0, plan.crewSpecified === false ? 2 : 3).some(function (v) { return v !== 0; })) errs.push("points left " + left.join("/") + " (car and driver" + (plan.crewSpecified === false ? "" : " and crew") + " must be 0)");
     return errs.join("; ");
   }
   // ---- after a race: the game's results screen is drawn on a canvas whose only button ("< Back") closes the room and lands on the Ranked menu; opening the room's own link instead returns to the same lobby
@@ -502,7 +513,7 @@ var RUN = (function () {
   }
   function sameRoom(r, laps) { return !!(r && r.room && r.roomLaps && laps && Number(laps) === Number(r.roomLaps)); }   // the lap count is fixed when a room is created
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { COMPOUNDS: COMPOUNDS, parsePit: parsePit, parseNitro: parseNitro, wxClass: wxClass, forecastOf: forecastOf, wxMatches: wxMatches, straights: straights, pitEntryPos: pitEntryPos, lapOf: lapOf, nitroStep: nitroStep, nitroLaps: nitroLaps, pitStep: pitStep, planStop: planStop, fuelLaps: fuelLaps, fuelShort: fuelShort, tyrePen: tyrePen, wearCost: wearCost, autoStep: autoStep, fuelStep: fuelStep, parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, lobbyPoint: lobbyPoint, clickToLobby: clickToLobby, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+ return { COMPOUNDS: COMPOUNDS, parsePit: parsePit, parseNitro: parseNitro, wxClass: wxClass, forecastOf: forecastOf, wxMatches: wxMatches, straights: straights, pitEntryPos: pitEntryPos, lapOf: lapOf, nitroStep: nitroStep, nitroLaps: nitroLaps, pitStep: pitStep, planStop: planStop, fuelLaps: fuelLaps, fuelShort: fuelShort, fuelMapName: fuelMapName, tyrePen: tyrePen, wearCost: wearCost, autoStep: autoStep, fuelStep: fuelStep, parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, lobbyPoint: lobbyPoint, clickToLobby: clickToLobby, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==
 
@@ -797,6 +808,19 @@ var RK = (function () {
     }
     return out;
   }
+ // Keep observations separate from the game's stated reason: they do not establish a cause.
+ function dnfReview(rec, idx, finish) {
+ var snaps = sortedSnaps(rec), rate = Number((rec.hello || {}).tickRate) || 30;
+ var event = (rec.events || []).filter(function (e) { return e && String(e.type).toLowerCase() === "dnf" && e.racerIdx === idx && isNum(e.t); })[0];
+ var tick = event ? event.t * rate : null, first = snaps.length ? snaps[0].tick : 0, last = snaps.length ? snaps[snaps.length - 1].tick : 0;
+ var timed = tick !== null && tick >= first && tick <= last + rate;
+ var end = timed ? tick : last;
+ function readings(key) {
+ var values = snaps.filter(function (s) { return s.tick <= end && s.tick >= end - 30 * rate && Array.isArray(s[key]) && isNum(s[key][idx]); }).map(function (s) { return s[key][idx]; });
+ return values.length ? { first: values[0], last: values[values.length - 1], min: Math.min.apply(null, values), max: Math.max.apply(null, values), samples: values.length } : null;
+ }
+ return { reason: finish.dnfReason || "Unknown", window: timed ? "30 seconds before reported DNF" : "Last recorded 30 seconds; failure time unavailable", health: readings("hp"), damage: readings("dmg") };
+ }
   function extrasOf(rec, idx, you, length, total) {   // 22 more facts about one racer's race (mirror of pll_testloop.extras_of)
     var h = rec.hello || {}; you = you || {};
     var rs = h.racers || [], me = idx >= 0 && idx < rs.length && isObj(rs[idx]) ? rs[idx] : {}, snaps = sortedSnaps(rec);
@@ -851,6 +875,10 @@ var RK = (function () {
       SETUP_COLS.concat(EXTRA_COLS).forEach(function (k, n) { setupObj[k] = full[n]; });
       var raw = { race: raceId, track: track, laps: L.laps, driver: names[i], weather: weather, weatherChanged: changed, weatherByLap: wxl, setup: setupObj, nitro: { uses: nit[0], where: nit[1] }, fuel: fuel, times: times, dropped: c.dropped, others: {}, result: res[names[i]] || {} };
       raw.recordedAt = rec.recordedAt || "";
+ raw.performance = { cleanMedian: c.median, cleanLaps: c.n, completedLaps: valid.length, fastest: valid.length ? r3(Math.min.apply(null, valid)) : null };
+ var finishRecord = ((rec.finish || {}).results || []).filter(function (x) { return x && x.racerIdx === i; })[0];
+ if (finishRecord && finishRecord.dnf) raw.dnfReview = dnfReview(rec, i, finishRecord);
+
       raw.recordIdentity = 1; // race ID + driver identifies this result for a compatible receiver
       raw.recordQuality = { lapTimes: valid.length ? "observed" : "unavailable", setup: setup.slice(0, 10).concat(setup.slice(12, 16)).every(function (v) { return typeof v === "number" && isFinite(v); }) ? "observed" : "incomplete" };
       raw.opponents = names.filter(function (_, j) { return j !== i; });
@@ -858,8 +886,9 @@ var RK = (function () {
       names.forEach(function (nm, j) { if (j !== i) raw.others[nm] = L.times.map(function (row) { return row[j]; }); });
       var ilog = h.myIdx === i ? inputLog(rec) : [];
       if (ilog.length) raw.inputs = ilog;
+ if (h.myIdx === i && Array.isArray(rec.notes) && rec.notes.length) raw.decisions = rec.notes.slice(-40);
       var text = JSON.stringify(raw);
-      if (text.length > 45000) { delete raw.others; text = JSON.stringify(raw); }
+      ["others", "decisions", "dnfReview", "inputs"].forEach(function (k) { if (text.length > 45000 && raw[k] !== undefined) { delete raw[k]; text = JSON.stringify(raw); } });   // the cell holds 50000 characters: the least useful parts go first, so a long race is never refused for its size
       var sum = valid.reduce(function (a, b) { return a + b; }, 0);
       out.push({ driver: names[i], track: track, setup: setup, key: keyOf(full) + planTail(rec, i === h.myIdx), car: tac.car, strategy: tac.strategy, mode: tac.mode, defend: tac.defend, nitro_n: nit[0], nitro_where: nit[1], fuel: fuel, extra: extra,
         fastest: valid.length ? r3(Math.min.apply(null, valid)) : null, slowest: valid.length ? r3(Math.max.apply(null, valid)) : null, average: valid.length ? r3(sum / valid.length) : null, total: valid.length ? r3(sum) : null, laps: valid.length, pitted: pitted, raw: text,
@@ -894,7 +923,7 @@ var RK = (function () {
   var warnCache = [], warnAt = 0, retries = 0;
   var wearHistory = [], wearPrediction = null, panelInteractionAt = 0;
   var appStatus = "App upload: not configured", runStatus = "", rigKnown = null, appSending = false, guide = null, guideStatus = "";
-  var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit", "armed", "tyreNext"];
+ var KEEP = ["nitro", "hp", "tyre", "wear", "fuel", "heat", "press", "dmg", "stops", "pit", "armed", "tyreNext", "fmode"];
   var tyreNames = { 0: "Soft", 1: "Medium", 2: "Hard", 3: "Intermediate", 4: "Wet" };
 
   function cfg() {
@@ -909,6 +938,8 @@ var RK = (function () {
     rec = { v: 1, app: "pll-recorder", recordingId: Math.random().toString(36).slice(2, 12), recordedAt: new Date().toISOString(), url: location.href, hello: hello, snapshots: [], events: [], phases: [], inputs: [], finish: null, n: 0 };
     page.__pllRec = rec;
     latest = {};
+ simplePositions = [];
+ resetNitroRace();
     wearHistory = []; wearPrediction = null;
     done = false; doneAt = 0; retries = 0; warnCache = []; warnAt = 0;
     lastMessage = Date.now();
@@ -940,8 +971,10 @@ var RK = (function () {
       if (rec.n % 6 === 1 && latest.wx && o.wx === undefined) o.wx = latest.wx.value;
       if (rec.n % 6 === 1) { sampleWear(m); trackWearAccuracy(); }
       rec.snapshots.push(o);
+ simpleTrack(m);
+ nitroOnSnapshot(m);
     } else if (m.type === "event") {
-      for (var j = 0; j < (m.events || []).length; j++) rec.events.push(m.events[j]);
+ for (var j = 0; j < (m.events || []).length; j++) { rec.events.push(m.events[j]); nitroOnEvent(m.events[j]); }
     } else if (m.type === "phase" || m.type === "lobby") {
       rec.phases.push({ type: m.type, phase: m.phase, goInMs: m.goInMs, at: Date.now() });
     } else if (m.type === "finish") {
@@ -958,7 +991,7 @@ var RK = (function () {
     if (rs.compare && rs.stage === "racing" && rs.item && !rs.skipCount && raceId(rec) !== rs.prev) {
       var it1 = rs.item, si = it1.idx !== undefined && it1.idx >= 0 ? it1.idx : Math.floor((rs.count || 0) / rs.compare.repeats), many = rs.compare.items && rs.compare.items.length || rs.compare.offsets.length, cur = !it1.request && rs.compare.items && rs.compare.items[si] || {};   // the test this race really is (a request or a filler is not the one the count points at)
       var pk1 = RUN.parseKey(it1.key || cur.key || "") || {}, pl1 = String(it1.key || "").split("|");
-      rec.testContext = { version: 2, comparison: true, campaign: it1.request ? "request" : rs.compare.kind || "engine", tag: it1.request ? String(it1.planId || "request") : (cur.tag || it1.tag || ""), setupIndex: si + 1,
+ rec.testContext = { version: 2, comparison: true, sessionId: rs.compare.sessionId || "", campaign: it1.request ? "request" : rs.compare.kind || "engine", tag: it1.request ? String(it1.planId || "request") : (cur.tag || it1.tag || ""), setupIndex: si + 1,
         setupCount: many, repeat: it1.request ? 1 : ((rs.compare.done || {})[si] || 0) + 1, repeats: rs.compare.repeats, laps: it1.laps || cur.laps || 0,
         engineOffset: cur.offset !== undefined ? cur.offset : (rs.compare.offsets || [])[si], baselineSource: rs.compare.source,
         pit: pk1.pit ? String(pl1[20] || "") : "", nitro: pk1.nitro ? String(pl1[21] || "") : "", wx: it1.wx || "", weather: raceForecast(rec).state };
@@ -1070,7 +1103,7 @@ var RK = (function () {
     } else {
       try {
         job.rows = runs.map(function (r) { return { track: r.track, key: r.key, weather: r.weather, raw: r.raw, cells: RK.sheetCells(r), tail: RK.tailCells(r) }; });
-        job.summaries = runs.map(function (r) { return { driver: r.driver, track: r.track, weather: r.weather, raw: r.raw }; });
+ job.summaries = runs.map(function (r) { return { driver: r.driver, track: r.track, weather: r.weather, raw: r.raw, key: r.key, insight: localRaceDetails(race, r) }; });
         job.intel = RK.mapIntel(race);
         job = JSON.parse(JSON.stringify(job));
       } catch (_) { queueMessage(job, "Run upload: could not prepare the race; use Save current race as a file"); return; }
@@ -1107,14 +1140,17 @@ var RK = (function () {
       runQueueBusy = false;
       var added = r && Number(r.added || 0), duplicate = r && Number(r.duplicates || 0);
       // The result is on the sheet when it says it added it or that it already holds it. Whatever else it mentions (a plan row it could not tick, a view it could not refresh) is a note, not a refusal
-      if (r && r.ok && (added >= 1 || duplicate >= 1)) {
+ var exactDuplicate = r && Number(r.raceReceiptVersion) >= 1 && r.raceId === job.id && duplicate === 1;
+ var exactReceipt = r && Number(r.raceReceiptVersion) >= 1 && r.raceId === job.id;
+ var confirmedAdd = added === 1 && (!(r.errors && r.errors.length) || exactReceipt);
+ if (r && r.ok && (confirmedAdd || exactDuplicate)) {
         if (!queueUpdate(job.id, function (x) { x.next++; x.state = "queued"; x.reason = ""; x.notes = mergeNotes(x.notes, r); if (!added && duplicate) x.notes.already = (x.notes.already || 0) + 1; })) { queueMessage(job, "Run upload: saved remotely but local confirmation failed; check the sheet"); return; }
         drainRunQueue(); return;
       }
       if (r && r.error === "not a test workbook" && job.side) {   // the runs were only a side copy of an upload that already saved the race: there is nowhere to write them, so they are dropped quietly instead of blocking the queue
         rigKnown = false; writeRunQueue(readRunQueue().filter(function (x) { return x.id !== job.id; })); queueMessage(job, ""); drainRunQueue(); return;
       }
-      var why = r && r.errors && r.errors.length ? "sheet reported: " + String(r.errors[0]) : r && r.error ? "sheet rejected the result: " + String(r.error) : "sheet did not confirm the result";
+ var why = r && r.ok && duplicate ? "sheet reports a matching result; check the race ID before retrying" : r && r.errors && r.errors.length ? "sheet reported: " + String(r.errors[0]) : r && r.error ? "sheet rejected the result: " + String(r.error) : "sheet did not confirm the result";
       markRunReview(job.id, why);
     }, function () {
       runQueueBusy = false;
@@ -1158,6 +1194,20 @@ var RK = (function () {
       if (q.length) drainRunQueue();
     } catch (_) { queueMessage(job, "Run upload: sheet accepted the race, but local confirmation failed"); }
   }
+ function deletePendingRuns() {
+ if (rget().on) { ctlNote = "Stop the runner before deleting pending races."; return; }
+ if (runQueueBusy) { ctlNote = "An upload or connection check is in progress. Wait for it to finish before deleting."; return; }
+ var q = readRunQueue();
+ if (!q.length) { ctlNote = "There are no pending races to delete."; return; }
+ var ids = q.map(function (j) { return String(j.id || "Unknown race") + " (" + String(j.state || "unknown") + ")"; });
+ var message = "Delete " + q.length + " pending race result(s) from this browser?\n\n" + ids.join("\n") +
+ "\n\nThis cannot be undone. Some may already be partly uploaded or awaiting confirmation. Rows already in the spreadsheet will not be deleted. A paused test may need Retry unfinished.";
+ if (!confirm(message)) { ctlNote = "Pending races were kept."; return; }
+ if (rget().on || runQueueBusy || JSON.stringify(readRunQueue()) !== JSON.stringify(q)) { ctlNote = "The queue or runner changed; no pending races were deleted. Try again."; return; }
+ if (!writeRunQueue([])) { ctlNote = "Could not delete the pending races from local storage."; return; }
+ appStatus = "Pending uploads deleted locally"; runStatus = "";
+ ctlNote = "Deleted " + q.length + " pending race result(s) from this browser. Spreadsheet rows were not changed.";
+ }
   function retryQueuedRun() {
     var q = readRunQueue(); if (!q.length) { ctlNote = "No pending race results."; return; }
     var parked = q.filter(function (j) { return j.state === "uncertain" || j.state === "review" || j.state === "waiting"; });
@@ -1270,7 +1320,7 @@ var RK = (function () {
   }
 
   // ===== Test runner: builds each planned test in a private room and starts it, one race at a time. It only clicks the game's own room form and lobby buttons by their labels. =====
-  var runnerStatus = "off", runnerBusy = false;
+ var runnerStatus = "off", runnerBusy = false, automationStatus = "";
   function rget() { try { return JSON.parse(GM_getValue("pll_runner", "{}")) || {}; } catch (_) { return {}; } }
   function rput(o) { GM_setValue("pll_runner", JSON.stringify(o)); }
   // This compact local index is written only after the spreadsheet accepts the run.
@@ -1283,13 +1333,18 @@ var RK = (function () {
       if (!run || !raw) return;
       var entry = { id: id, at: Date.now(), track: run.track || "Unknown", laps: raw.laps == null ? null : raw.laps,
         weather: run.weather || "Unknown", weatherChanged: !!raw.weatherChanged, opponents: Array.isArray(raw.opponents) ? raw.opponents.slice(0, 40) : Object.keys(raw.others || {}),
-        position: raw.result && raw.result.Pos != null ? raw.result.Pos : null, setup: raw.setup || {}, comparison: raw.testContext || null };
+ position: raw.result && raw.result.Pos != null ? raw.result.Pos : null, setup: raw.setup || {}, comparison: raw.testContext || null,
+ dnf: raw.result && Object.prototype.hasOwnProperty.call(raw.result, "DNF") ? /^yes/i.test(String(raw.result.DNF)) : null,
+ dnfReview: raw.dnfReview || null, performance: raw.performance || null, setupKey: run.key || "", insight: run.insight || null };
+ if (entry.insight && entry.insight.geometry) {
+ try { var mapKey = "pll_track_shape_v1_" + encodeURIComponent(entry.track); GM_setValue(mapKey, entry.insight.geometry); entry.insight.geometry = null; entry.insight.mapKey = mapKey; } catch (_) { entry.insight.geometry = null; }
+ }
       var recent = GM_getValue("pll_recent_test_runs_v1", []);
       if (!Array.isArray(recent)) recent = [];
-      if (!recent.some(function (x) { return x.id === id; })) { recent.unshift(entry); GM_setValue("pll_recent_test_runs_v1", recent.slice(0, 20)); }
+ if (!recent.some(function (x) { return x.id === id; })) { recent.unshift(entry); GM_setValue("pll_recent_test_runs_v1", recent.slice(0, 300)); }
       var state = rget();
       if (!state.compare || state.stage !== "racing" || !state.item || state.prev === id || state.pendingConfirmed === id || (state.lastSaved && state.lastSaved.id === id)) return;
-      if (compareActual(state.plan, race.hello && race.hello.youStats)) return;
+ if (compareActual(state.plan, race.hello && race.hello.youStats, race.hello && race.hello.laps)) return;
       var actualTrack = race.hello && (race.hello.track && (race.hello.track.name || race.hello.track.slug) || race.hello.trackSlug);
       if (!sameTrack(actualTrack, state.compare.map || RUNNER_MAP)) return;
       var actualLaps = Number(race.hello && race.hello.laps);
@@ -1303,22 +1358,92 @@ var RK = (function () {
     } catch (_) { /* A local display failure must not affect the sheet upload. */ }
   }
   function recentTests() { try { var a = GM_getValue("pll_recent_test_runs_v1", []); return Array.isArray(a) ? a : []; } catch (_) { return []; } }
+ function comparisonGroups(entries) {
+ var groups = {};
+ entries.forEach(function (x) {
+ var setup = x.setup || {}, fields = ["Engine","Handling","Aero","Reliability","Pace","Focus","Control","Craft","Intel","Nerve","Tire Compound","Fuel Laps","Tire","Fuel","Mechanic","Composure","Car type","Strategy","Pace mode","Defend"];
+ var key = JSON.stringify([x.track, x.laps, x.weather, !!x.weatherChanged, fields.map(function (k) { return setup[k] == null ? null : setup[k]; })]);
+ var g = groups[key] || (groups[key] = { track:x.track, laps:x.laps, weather:x.weather, changed:!!x.weatherChanged, setup:setup, races:0, dnfs:0, known:0, medians:[] });
+ g.races++; if (x.dnf === true || x.dnf === false) { g.known++; if (x.dnf) g.dnfs++; }
+ if (x.performance && Number.isFinite(x.performance.cleanMedian)) g.medians.push(x.performance.cleanMedian);
+ });
+ return Object.keys(groups).map(function (k) { return groups[k]; });
+ }
+// Local evidence for confirmed results; unavailable inputs remain unknown.
+function localRaceDetails(race, run) {
+ var h = race.hello || {}, idx = h.myIdx, snaps = race.snapshots || [], tr = h.track || {}, len = Number(tr.length), rate = Number(h.tickRate) || 30;
+ var raw; try { raw = JSON.parse(run.raw || '{}'); } catch (_) { raw = {}; }
+ function values(k) { return snaps.map(function(s) { var v = s && s[k]; return Array.isArray(v) && Number.isInteger(idx) && Number.isFinite(v[idx]) ? v[idx] : null; }).filter(function(v) { return v !== null; }); }
+ var wear = values('wear'), fuel = values('fuel'), flags = [], incidents = {}, points = [];
+ if (raw.weatherChanged) flags.push('Weather changed');
+ if (raw.result && /^yes/i.test(String(raw.result.DNF || ''))) flags.push('DNF');
+ if (!(raw.performance && Number.isFinite(raw.performance.cleanMedian))) flags.push('Clean lap times unavailable');
+ if (!wear.length) flags.push('Tyre wear unavailable');
+ if (!fuel.length) flags.push('Fuel telemetry unavailable');
+ if (raw.recordQuality && raw.recordQuality.setup === 'incomplete') flags.push('Setup incomplete');
+ var ticks=snaps.map(function(s){return s&&s.tick;}).filter(Number.isFinite).sort(function(a,b){return a-b;});
+ if (!ticks.length) flags.push('Race position telemetry unavailable');
+ else if (ticks.some(function(t,i){return i>0 && t-ticks[i-1]>rate*2;})) flags.push('Telemetry gap over 2 seconds');
+ var mine = (race.events || []).filter(function(e) { return e && (e.racerIdx === idx || e.racerIdx2 === idx); });
+ mine.forEach(function(e) { var type = String(e.type || '').toLowerCase(); if (['contact','mistake','tyresdead'].indexOf(type) >= 0) incidents[type] = (incidents[type] || 0) + 1; });
+ Object.keys(incidents).forEach(function(k) { flags.push(incidents[k] + ' ' + (k === 'tyresdead' ? 'tyres-dead event(s)' : k + ' event(s)')); });
+ mine.filter(function(e) { return e.racerIdx === idx && String(e.type || '').toLowerCase() === 'nitro' && Number.isFinite(e.t); }).forEach(function(e) {
+ var target=e.t*rate, best=null, diff=Infinity;
+ snaps.forEach(function(s) { if (!s || !Number.isFinite(s.tick) || !Array.isArray(s.s) || !Number.isFinite(s.s[idx])) return; var d=Math.abs(s.tick-target); if(d<diff){diff=d;best=s;} });
+ if(best && diff<=rate*2 && len>0) { var dist=best.s[idx]; points.push({lap:Math.floor(Math.max(0,dist)/len)+1, pct:((dist%len)+len)%len/len*100}); }
+ });
+ var geometry=null, pp=tr.points, ss=tr.s;
+ if (len>0 && Array.isArray(pp) && Array.isArray(ss) && pp.length===ss.length && pp.length>=20) {
+ var stride=Math.max(1,Math.ceil(pp.length/160)), start=Number.isFinite(h.startS) ? h.startS : ss[Number.isInteger(tr.startIdx)?tr.startIdx:0], p=[];
+ for(var j=0;j<pp.length;j+=stride){ if(pp[j] && Number.isFinite(pp[j].x) && Number.isFinite(pp[j].y) && Number.isFinite(ss[j])) p.push([+pp[j].x.toFixed(2),+pp[j].y.toFixed(2),+ss[j].toFixed(2)]); }
+ if(p.length>=20 && Number.isFinite(start)) geometry={points:p, length:len, start:start};
+ }
+ return {flags:flags, incidents:incidents, wearEnd:wear.length?wear[wear.length-1]:null, fuelUsed:raw.fuel && Number.isFinite(raw.fuel.used) && fuel.length?raw.fuel.used:null,
+ durationSeconds:ticks.length>1 && ticks[ticks.length-1]>ticks[0] ? (ticks[ticks.length-1]-ticks[0])/rate : null, nitroPoints:points, nitroEvents:mine.filter(function(e){return e.racerIdx===idx && String(e.type||'').toLowerCase()==='nitro';}).length, nitroPlan:raw.testContext && raw.testContext.nitro || '', geometry:geometry};
+}
+function insightMedian(xs) { var a=xs.filter(Number.isFinite).slice().sort(function(a,b){return a-b;}), n=a.length; return n ? n%2 ? a[(n-1)/2] : (a[n/2-1]+a[n/2])/2 : null; }
+var INSIGHT_FIELDS = ['Engine','Handling','Aero','Reliability','Pace','Focus','Control','Craft','Intel','Nerve','Tire Compound','Fuel Laps','Tire','Fuel','Mechanic','Composure','Car type','Strategy','Pace mode','Defend'];
+function insightKey(x) { var s=x.setup||{}, c=x.comparison||{}; return JSON.stringify([x.track||'',x.laps==null?null:x.laps,x.weather||'Unknown',!!x.weatherChanged,INSIGHT_FIELDS.map(function(k){return s[k]==null?'':s[k];}),c.pit||'',c.nitro||'']); }
+function insightGroups(entries) {
+ var map={}; entries.forEach(function(x) { var key=insightKey(x), g=map[key] || (map[key]={key:key,track:x.track,laps:x.laps,weather:x.weather||'Unknown',changed:!!x.weatherChanged,setup:x.setup||{},pit:(x.comparison||{}).pit||'',nitro:(x.comparison||{}).nitro||'',entries:[],times:[],positions:[],wear:[],fuel:[],dnfs:0,known:0});
+ g.entries.push(x); if(x.dnf===true || x.dnf===false){g.known++;if(x.dnf)g.dnfs++;} if(x.dnf===false && x.performance && Number.isFinite(x.performance.cleanMedian))g.times.push(x.performance.cleanMedian);
+ if(Number.isFinite(x.position))g.positions.push(x.position); var d=x.insight||{}; if(Number.isFinite(d.wearEnd))g.wear.push(d.wearEnd); if(Number.isFinite(d.fuelUsed))g.fuel.push(d.fuelUsed);
+ }); return Object.keys(map).map(function(k){var g=map[k];g.median=insightMedian(g.times);return g;}).sort(function(a,b){return (a.median===null?Infinity:a.median)-(b.median===null?Infinity:b.median);});
+}
+function insightLabel(g) { var s=g.setup||{}, v=function(k){return s[k]==null || s[k]===''?'?':s[k];};return 'Car '+['Engine','Handling','Aero','Reliability'].map(v).join('/')+' · Driver '+['Pace','Focus','Control','Craft','Intel','Nerve'].map(v).join('/')+' · Crew '+['Tire','Fuel','Mechanic','Composure'].map(v).join('/')+' · '+v('Tire Compound')+' · '+v('Car type')+' · '+v('Strategy')+'/'+v('Pace mode')+'/'+v('Defend')+(g.nitro?' · Nitro '+g.nitro:'')+(g.pit?' · Pit '+g.pit:''); }
+function insightSuggestions(groups) {
+ var out=[], fields=['Engine','Handling','Aero','Reliability','Pace','Focus','Control','Craft','Intel','Nerve','Tire','Fuel','Mechanic','Composure'];
+ groups.forEach(function(a,i){ groups.slice(i+1).forEach(function(b){
+ if(!a.track||!Number.isFinite(Number(a.laps))||!a.weather||String(a.weather).toLowerCase()==='unknown'||a.times.length<3||b.times.length<3||a.median===null||b.median===null||a.track!==b.track||a.laps!==b.laps||a.weather!==b.weather||a.changed!==b.changed||a.pit!==b.pit||a.nitro!==b.nitro)return;
+ var diff=INSIGHT_FIELDS.filter(function(k){return String((a.setup||{})[k]??'')!==String((b.setup||{})[k]??'');});
+ if(diff.length!==2||diff.some(function(k){return fields.indexOf(k)<0 || !Number.isFinite(Number(a.setup[k])) || !Number.isFinite(Number(b.setup[k]));}))return;
+ var d0=Number(a.setup[diff[0]])-Number(b.setup[diff[0]]), d1=Number(a.setup[diff[1]])-Number(b.setup[diff[1]]); if(!d0 || d0!==-d1)return;
+ var w=a.median<=b.median?a:b, l=w===a?b:a, inc=Number(w.setup[diff[0]])>Number(l.setup[diff[0]])?diff[0]:diff[1], dec=inc===diff[0]?diff[1]:diff[0];
+ var sample=w.entries.filter(function(e){return typeof e.setupKey==='string' && e.setupKey.split('|').length>=16;})[0]; if(!sample)return;
+ var keys=sample.setupKey.split('|'), wi=INSIGHT_FIELDS.indexOf(inc), di=INSIGHT_FIELDS.indexOf(dec), nv=Number(keys[wi])+1, dv=Number(keys[di])-1;
+ if(!Number.isInteger(nv)||!Number.isInteger(dv)||nv>10||dv<1)return; keys[wi]=String(nv);keys[di]=String(dv);
+ out.push({winner:w,loser:l,inc:inc,dec:dec,key:keys.join('|'),delta:Math.abs(a.median-b.median)});
+ }); }); return out.sort(function(a,b){return b.delta-a.delta;});
+}
+
   function comparisonProgress(r) {
     if (!r || !r.compare) return "";
-    var total = r.compare.total, doneCount = r.count || 0;
-    if (doneCount >= total) return total + "/" + total + " races saved · complete";
-    var setup = Math.floor(doneCount / r.compare.repeats) + 1, repeat = doneCount % r.compare.repeats + 1, many = r.compare.items ? r.compare.items.length : r.compare.offsets.length, cur = r.compare.items && r.compare.items[setup - 1];
-    var text = (r.compare.kind && r.compare.kind !== "engine" ? r.compare.kind + ": " : "") + "Setup " + setup + "/" + many + (cur && cur.tag ? " (" + cur.tag + ")" : "") + " · race " + repeat + "/" + r.compare.repeats + " · " + doneCount + "/" + total + " saved";
+ var total = r.compare.total, completed = doneCount(r);
+ if (campaignFinished(r)) return completed + "/" + total + " qualifying races saved · complete";
+ var idx = Number.isInteger(r.compare.cur) && r.compare.cur >= 0 ? r.compare.cur : Math.floor(completed / r.compare.repeats);
+ var many = r.compare.items ? r.compare.items.length : r.compare.offsets.length, cur = r.compare.items && r.compare.items[idx];
+ var repeat = r.compare.done ? Math.min(r.compare.repeats, (r.compare.done[idx] || 0) + 1) : completed % r.compare.repeats + 1;
+ var text = (r.compare.kind && r.compare.kind !== "engine" ? r.compare.kind + ": " : "") + "Setup " + (idx + 1) + "/" + many + (cur && cur.tag ? " (" + cur.tag + ")" : "") + " · race " + repeat + "/" + r.compare.repeats + " · " + completed + "/" + total + " qualifying results saved";
     if (r.durations && r.durations.length) {
       var mean = r.durations.reduce(function (a, n) { return a + n; }, 0) / r.durations.length;
-      text += " · ~" + Math.max(1, Math.round(mean * (total - doneCount) / 60)) + " min remaining";
+ text += " · ~" + Math.max(1, Math.round(mean * (total - completed) / 60)) + " min remaining (weather may take longer)";
     }
     return text;
   }
   function runnerResume(retryUnfinished) {
     var r = rget();
     if (r.on) { ctlNote = "The runner is already active."; return; }
-    if (!r.compare || !r.paused || r.dry || r.count >= r.compare.total) { ctlNote = "No paused comparison to resume."; return; }
+ if (!r.compare || !r.paused || r.dry || campaignFinished(r)) { ctlNote = "No paused comparison to resume."; return; }
     if (!runnerAvailable()) { ctlNote = "Configure the sheet and map before resuming."; return; }
     var screen = RUN.state(), room = RUN.roomOf(location.search);
     if (rec && !done) { ctlNote = "Finish the current race before resuming."; return; }
@@ -1330,11 +1455,17 @@ var RK = (function () {
       ctlNote = "Settings changed since the comparison started. Restore its map, points, chassis, seats, bots and race changes, or start a new comparison."; return;
     }
     if ((r.compare.kind || "engine") !== CAMPAIGN) { ctlNote = "The campaign setting changed since this one started (" + (r.compare.kind || "engine") + "). Restore it or start a new campaign."; return; }
+ ensureComparisonDone(r);
     if (r.stage === "racing") {
-      if (r.pendingConfirmed) { r.count = (r.count || 0) + 1; r.pendingConfirmed = null; }
+ if (r.pendingConfirmed) {
+ if (!r.lastSaved || r.lastSaved.id !== r.pendingConfirmed) { ctlNote = "The confirmed race details are unavailable. Check the sheet before retrying."; return; }
+ var recordedWeather = r.lastSaved.comparison && r.lastSaved.comparison.weather || "";
+ markCampaignResult(r, r.lastSaved, r.pendingConfirmed, { on: !!recordedWeather, state: recordedWeather, wetStart: false });
+ r.count = (r.count || 0) + 1; r.pendingConfirmed = null;
+ }
       else if (!retryUnfinished) { ctlNote = "The last race was not confirmed. Check the sheet; use Retry unfinished to repeat that race."; return; }
     }
-    if (r.count >= r.compare.total) { r.on = false; r.paused = false; r.stage = "idle"; rput(r); runnerStatus = "comparison complete: " + r.count + " races saved"; ctlNote = ""; return; }
+ if (campaignFinished(r)) { r.on = false; r.paused = false; r.stage = "idle"; rput(r); runnerStatus = "comparison complete: " + doneCount(r) + " qualifying races saved"; ctlNote = ""; return; }
     r.on = true; r.paused = false; r.stage = "idle"; r.back = screen === "other" && !!r.room; r.backStarted = Date.now(); r.closing = false; r.item = null; r.plan = null;
     if (screen === "live") r.room = "";
     r.t = Date.now(); r.runId = Date.now() + "-" + Math.random().toString(36).slice(2); rput(r);
@@ -1350,8 +1481,38 @@ var RK = (function () {
     var c = cfg();
     try { post(c.url, { key: c.key, action: "release", map: RUNNER_MAP, who: runnerWho() }, function () {}, function () {}, 20000); } catch (_) {}
   }
-  function doneCount(r) { var d = (r && r.compare && r.compare.done) || {}, n = 0; Object.keys(d).forEach(function (k) { n += d[k]; }); return n; }   // races that counted toward the campaign (a rain test run on a dry track, a filler or a request does not)
+ function ensureComparisonDone(r) {
+ if (!r || !r.compare || r.compare.done || !r.compare.items) return;
+ r.compare.done = {}; r.compare.items.forEach(function (_, i) { r.compare.done[i] = Math.max(0, Math.min(r.compare.repeats, (r.count || 0) - i * r.compare.repeats)); });
+ }
+ function doneCount(r) {
+ var c = r && r.compare, d = c && c.done, n = 0;
+ if (!d) return c ? Math.min(Number(c.total) || 0, Number(r.count) || 0) : 0;
+ Object.keys(d).forEach(function (k) { n += Number(d[k]) || 0; }); return n;
+ }
   function campaignFinished(r) { return !!(r && r.compare && r.compare.items && doneCount(r) >= r.compare.total); }
+ function markCampaignResult(r, entry, id, weather) {
+ if (!r || !r.compare || !r.item || r.skipCount || !id) return false;
+ ensureComparisonDone(r);
+ var c = r.compare, it = r.item;
+ c.countedIds = c.countedIds || [];
+ if (c.countedIds.indexOf(id) >= 0) return false;
+ c.countedIds.push(id);
+ if (it.filler) { c.fills = (c.fills || 0) + 1; return false; }
+ if (it.request || !Number.isInteger(it.idx) || it.idx < 0 || !c.items || !c.items[it.idx]) return false;
+ if (it.wx && !RUN.wxMatches(it.wx, weather)) { c.missed = (c.missed || 0) + 1; return false; }
+ if ((c.done[it.idx] || 0) >= c.repeats) return false;
+ c.done[it.idx] = Math.min(c.repeats, (c.done[it.idx] || 0) + 1);
+ if (entry && entry.id === id && entry.comparison && entry.comparison.sessionId === c.sessionId && c.sessionId) {
+ try {
+ var key = "pll_comparison_records_" + c.sessionId, saved = GM_getValue(key, []);
+ if (!Array.isArray(saved)) saved = [];
+ if (!saved.some(function (x) { return x.id === id; })) { saved.push(entry); GM_setValue(key, saved); }
+ if (campaignFinished(r)) GM_setValue("pll_last_comparison_report_v1", { sessionId: c.sessionId, total: c.total, at: Date.now(), kind: c.kind || "engine", setups: (c.items || []).map(function (x) { return { tag: x.tag, laps: x.laps }; }) });
+ } catch (_) { /* Local report storage must not block the runner. */ }
+ }
+ return true;
+ }
   function rstop(why) {   // stop the runner; a room it is in stays open (Start new or Resume carries on from it)
     var r = rget(); releaseClaim(r); r.on = false; r.lastReason = String(why || "stopped");
     if (r.compare && !r.dry && !campaignFinished(r)) r.paused = true;
@@ -1430,7 +1591,7 @@ var RK = (function () {
     if (!pk) return key + "@" + laps;
     var t = pk.tactics || {};
     return [pk.stats.car.join(","), pk.stats.driver.join(","), pk.stats.crew.join(","), pk.comp, pk.fuel === null ? "" : pk.fuel, pk.chassis || (def && def.chassis) || "formula", t.aggression || "balanced", t.pace || "neutral", t.defend === true ? "on" : "off", laps,
-      pk.pit ? [pk.pit.mode, pk.pit.limit, pk.pit.compound, pk.pit.lap, pk.pit.wx ? "w" : ""].join(",") : "", pk.nitro ? pk.nitro.mode : ""].join("|");
+ pk.pit ? [pk.pit.mode, pk.pit.limit, pk.pit.compound, pk.pit.lap, pk.pit.wx ? "w" : "", pk.pit.explicit ? "explicit" : "estimated"].join(",") : "", pk.nitro ? [pk.nitro.mode, pk.nitro.pct == null ? "" : pk.nitro.pct].join(",") : ""].join("|");
   }
   var DRIVER_STATS = ["pace", "focus", "control", "racecraft", "intellect", "nerve"], CREW_STATS = ["tyre gun", "fuel rig", "mechanics", "calm"];
   var PIT_PLANS = ["off", "auto:70:auto", "auto:80:auto", "auto:90:auto", "auto:85:soft", "auto:85:medium", "auto:85:hard", "lap:2:hard", "lap:3:medium"], NITRO_PLANS = ["off", "longest", "second", "third", "all", "late"];
@@ -1465,6 +1626,7 @@ var RK = (function () {
     var baseFuel = Number(String(baseKey).split("|")[11]);
     if (kind === "tyres" || kind === "all" || kind === "full") lens.forEach(function (L) { COMPOUND_LIST.forEach(function (c) { var ed = { 10: c }; if (L !== baseLaps && Number.isFinite(baseFuel) && baseFuel > 0 && baseFuel < L) ed[11] = ""; add("tyre " + c + " @" + L, ed, L); }); });   // a longer race than the baseline's fuel setting: leave the fuel at the game's own default so the tyre test is not also a fuel stop test
     var bk = RUN.parseKey(baseKey);
+ if (bk.crewSpecified === false && (kind === "crew" || kind === "full")) return { error: "Crew and full campaigns need an explicit pit crew setup." };
     if (kind === "driver" || kind === "full") shifts(bk.stats.driver, DRIVER_STATS, 4, "driver").forEach(function (x) { add(x[0], x[1]); });
     if (kind === "crew" || kind === "full") shifts(bk.stats.crew, CREW_STATS, 12, "crew").forEach(function (x) { add(x[0], x[1]); });
     if (kind === "pit" || kind === "full") {   // stops at the base length and at the longest length asked for (a stop pays on a longer race)
@@ -1511,12 +1673,14 @@ var RK = (function () {
     function norm(x) { return String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s*[·].*$/, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(); }
     return !!norm(actual) && !!norm(expected) && norm(actual) === norm(expected);
   }
-  function compareActual(plan, you) {
-    if (!plan || !you || !you.stats || !you.driver || !you.crew) return "the game's starting setup was unavailable";
+ function compareActual(plan, you, laps) {
+ var skipCrew = plan && plan.crewSpecified === false && Number(laps) === 4;
+ if (plan && plan.crewSpecified === false && !skipCrew) return "a pit crew setup is required for races other than four laps";
+ if (!plan || !you || !you.stats || !you.driver || (!skipCrew && !you.crew)) return "the game's starting setup was unavailable";
     var actual = [you.stats.engine,you.stats.handling,you.stats.aero,you.stats.reliability,
-      you.driver.pace,you.driver.focus,you.driver.control,you.driver.racecraft,you.driver.intellect,you.driver.nerve,
-      you.crew.tyreGun,you.crew.fuelRig,you.crew.mechanics,you.crew.calm];
-    var want = plan.stats.car.concat(plan.stats.driver,plan.stats.crew);
+ you.driver.pace,you.driver.focus,you.driver.control,you.driver.racecraft,you.driver.intellect,you.driver.nerve];
+ if (!skipCrew) actual = actual.concat([you.crew.tyreGun,you.crew.fuelRig,you.crew.mechanics,you.crew.calm]);
+ var want = plan.stats.car.concat(plan.stats.driver, skipCrew ? [] : plan.stats.crew);
     for (var i = 0; i < want.length; i++) {
       if (!Number.isFinite(actual[i]) || actual[i] !== want[i]) return "the game's starting stats did not match the planned setup";
     }
@@ -1588,7 +1752,8 @@ var RK = (function () {
         var built = campaignItems(r.compare.kind || "engine", baseline, baseLaps, { offsets: r.compare.offsets, laps: r.compare.lapList });
         if (built.error) { rstop(built.error); return; }
         var b = RUN.parseKey(baseline).budgets, standard = stdPoints();
-        if (b.car !== standard.car || b.driver !== standard.driver || b.crew !== standard.crew) { rstop("baseline uses " + b.car + "/" + b.driver + "/" + b.crew + " setup points; Settings specifies " + standard.car + "/" + standard.driver + "/" + standard.crew); return; }
+ if (b.crew === null && built.items.some(function (item) { return Number(item.laps) !== 4; })) { rstop("the pit crew can be omitted only when every race in the campaign is four laps"); return; }
+ if (b.car !== standard.car || b.driver !== standard.driver || (b.crew !== null && b.crew !== standard.crew)) { rstop("baseline uses " + b.car + "/" + b.driver + "/" + b.crew + " setup points; Settings specifies " + standard.car + "/" + standard.driver + "/" + standard.crew); return; }
         r.compare.items = built.items; r.compare.keys = built.items.map(function (it) { return it.key; });
       }
       r.compare.total = r.compare.items.length * r.compare.repeats;   // the exact number of races, now that duplicate setups are gone
@@ -1617,6 +1782,7 @@ var RK = (function () {
       setCampaignItem(r, it, index, filler);
     }
     r.plan = RUN.parseKey(it.key); r.laps = isEngine ? (r.compare.actualLaps || r.compare.roomLaps || RUNNER_ROOM_LAPS) : it.laps; r.item.laps = r.laps;
+ if (r.plan.crewSpecified === false && Number(r.laps) !== 4) { rstop("a pit crew setup is required for races other than four laps"); return; }
     if (r.item.request) runnerStatus = "request from the sheet: " + r.item.planId;
     r.back = false; r.t = Date.now();
     if (st === "lobby") {
@@ -1630,7 +1796,37 @@ var RK = (function () {
     r.stage = "dialog"; rput(r); runnerStatus = "opening the room form"; create.click();
   }
   function stillRunning(r) { var active = rget(); return !!active.on && active.runId === r.runId; }
-  function runnerStart(dry) {
+function campaignFingerprint() { return JSON.stringify([CAMPAIGN,RUNNER_MAP,RUNNER_START_KEY,RUNNER_POINTS,RUNNER_ROOM_LAPS,RUNNER_CHASSIS,RUNNER_CHANGES,RUNNER_SEATS,RUNNER_BOTS,COMPARE_REPEATS,COMPARE_OFFSETS,COMPARE_SOURCE,CAMPAIGN_LAPS]); }
+function openCampaignPreview() {
+ if(rec && !done) { ctlNote='Finish the current race before starting a new test.'; return; }
+ if(rget().on) { ctlNote='Stop the active runner before starting a new campaign.'; return; }
+ if(!runnerAvailable()) { ctlNote='Set the map and sheet connection in Settings first.'; return; }
+ var overlay=mk(document.body,'div',null,'position:fixed;inset:0;z-index:2147483647;background:#000b;display:flex;align-items:center;justify-content:center;font:13px system-ui'); overlay.setAttribute('data-pll-ui','1');
+ var box=mk(overlay,'div',null,'background:#12151b;color:#f4f5f8;border:1px solid #39434e;border-radius:14px;padding:16px;width:580px;max-width:calc(100vw - 30px);max-height:85vh;overflow:auto;box-sizing:border-box');
+ mk(box,'strong','Campaign preview','font-size:19px'); var body=mk(box,'div','Preparing preview…','margin:12px 0;line-height:1.5'); var foot=mk(box,'div',null,'margin-top:12px'); cbtn(foot,'Close',function(){overlay.remove();});
+ var fp=campaignFingerprint();
+ function offer(preview) { cbtn(foot,'Start campaign',function(){ if(fp!==campaignFingerprint()){body.textContent='Settings changed. Close and reopen the preview.';return;} if(rget().on){body.textContent='The runner is already active.';return;} runnerStart(false,preview);overlay.remove(); }); }
+ if(CAMPAIGN==='sheet') { body.textContent='The spreadsheet supplies each next test as the session runs, so the complete list cannot be known in advance. Maximum: '+RUNNER_MAX_RACES+' races. Map: '+RUNNER_MAP+'.';offer(null);return; }
+ var offsets=parseCompareOffsets(COMPARE_OFFSETS), lens=parseLapList(CAMPAIGN_LAPS);
+ if(!offsets||!lens||!Number.isInteger(COMPARE_REPEATS)||COMPARE_REPEATS<1||COMPARE_REPEATS>20){body.textContent='Check the offsets, race lengths and repeats in Settings.';return;}
+ function render(baseline,laps) {
+ if(!overlay.isConnected)return;
+ var built=campaignItems(CAMPAIGN,baseline,laps,{offsets:offsets,laps:lens}), parsed=RUN.parseKey(baseline), standard=stdPoints();
+ if(built.error||!parsed){body.textContent='Cannot preview: '+(built.error||'baseline setup is invalid');return;}
+ var b=parsed.budgets;
+ if((b.crew===null && built.items.some(function(x){return Number(x.laps)!==4;}))||b.car!==standard.car||b.driver!==standard.driver||(b.crew!==null&&b.crew!==standard.crew)) {body.textContent='Cannot start: check the baseline point totals and the four-lap-only rule for an omitted crew.';return;}
+ var total=built.items.length*COMPARE_REPEATS, durations=rget().durations||[]; if(!durations.length)durations=recentTests().filter(function(x){return x.track===RUNNER_MAP && Number(x.laps)===Number(laps) && x.insight && Number.isFinite(x.insight.durationSeconds) && x.insight.durationSeconds>0 && x.insight.durationSeconds<1800;}).slice(0,10).map(function(x){return x.insight.durationSeconds;}); var mean=durations.length?durations.reduce(function(a,v){return a+v;},0)/durations.length:null;
+ body.replaceChildren();mk(body,'div',RUNNER_MAP+' · '+CAMPAIGN+' · '+built.items.length+' setups × '+COMPARE_REPEATS+' = '+total+' qualifying races','font-weight:700');
+ mk(body,'div',mean?'Estimated race time: ~'+Math.max(1,Math.round(mean*total/60))+' minutes, based on recent races; room setup and weather may add time.':'Duration estimate unavailable until this browser has timed completed tests.','color:#aeb7c2;margin-top:5px');
+ mk(body,'div','Sheet requests and weather-dependent filler races can add races. Each setup below is frozen for this campaign.','color:#aeb7c2;margin:7px 0');
+ built.items.forEach(function(it,i){var plan=RUN.parseKey(it.key), stats=plan.stats;var line=mk(body,'div',null,'border-top:1px solid #30343d;padding:8px 0');mk(line,'strong',(i+1)+'. '+it.tag+' · '+it.laps+' laps'+(it.wx?' · needs '+it.wx:''));mk(line,'div','Car '+stats.car.join('/')+' · Driver '+stats.driver.join('/')+' · Crew '+(plan.crewSpecified===false?'not specified':stats.crew.join('/'))+' · '+(plan.comp||'tyres unknown')+' · '+(plan.chassis||RUNNER_CHASSIS),'color:#aeb7c2;overflow-wrap:anywhere');mk(line,'div','Setup key: '+it.key,'font-size:11px;color:#83919e;overflow-wrap:anywhere');});
+ offer({fingerprint:fp,items:built.items,laps:laps,total:total});
+ }
+ if(COMPARE_SOURCE==='custom')render(RUNNER_START_KEY,RUNNER_ROOM_LAPS);
+ else nextItem(function(got,err){if(fp!==campaignFingerprint()){body.textContent='Settings changed. Close and reopen preview.';return;}if(!got||got.none||!got.item||!got.item.key){body.textContent='Could not read a baseline from the sheet: '+(err||(got&&got.reason)||'no setup available');return;}var l=Number(got.laps);render(got.item.key,Number.isInteger(l)&&l>=1&&l<=50?l:RUNNER_ROOM_LAPS);},true);
+}
+
+ function runnerStart(dry, preview) {
     if (!runnerAvailable()) {
       var miss = [];
       if (!appConfigured()) miss.push("the sheet URL and key (Settings)");
@@ -1649,8 +1845,9 @@ var RK = (function () {
       var guess = campaignItems(CAMPAIGN, "7|7|1|1|10|1|1|1|1|10|hard||6|4|1|1|" + RUNNER_CHASSIS + "|Balanced|Balanced|Off", RUNNER_ROOM_LAPS, { offsets: offsets, laps: lapList || [RUNNER_ROOM_LAPS] });
       var many = guess.items ? guess.items.length : offsets.length;   // an estimate for the progress line until the exact list is built from the real baseline
       state.room = room; state.back = !!(room && screen === "other" && rec && done); state.backStarted = Date.now();
-      state.compare = { kind: CAMPAIGN, map: RUNNER_MAP, points: RUNNER_POINTS, changes: RUNNER_CHANGES, chassis: RUNNER_CHASSIS, seats: RUNNER_SEATS, bots: RUNNER_BOTS, roomLaps: RUNNER_ROOM_LAPS, repeats: COMPARE_REPEATS, offsets: offsets, lapList: lapList || [], source: COMPARE_SOURCE, customKey: RUNNER_START_KEY, keys: null, items: null, total: many * COMPARE_REPEATS };
+ state.compare = { sessionId: state.runId, kind: CAMPAIGN, map: RUNNER_MAP, points: RUNNER_POINTS, changes: RUNNER_CHANGES, chassis: RUNNER_CHASSIS, seats: RUNNER_SEATS, bots: RUNNER_BOTS, roomLaps: RUNNER_ROOM_LAPS, repeats: COMPARE_REPEATS, offsets: offsets, lapList: lapList || [], source: COMPARE_SOURCE, customKey: RUNNER_START_KEY, keys: null, items: null, total: many * COMPARE_REPEATS };
     }
+ if (preview && state.compare && preview.fingerprint === campaignFingerprint()) { state.compare.items = preview.items; state.compare.keys = preview.items.map(function (it) { return it.key; }); state.compare.roomLaps = preview.laps; state.compare.total = preview.total; }
     rput(state);
     runnerStatus = dry ? "dry run starting" : "starting";
     if (!/\/live/.test(location.pathname)) goToRanked(state);
@@ -1694,11 +1891,18 @@ var RK = (function () {
     }
     return { ahead: ahead, behind: behind };
   }
+ function raceLivePhase() {
+ if (!rec || done) return false;
+ var phases = Array.isArray(rec.phases) ? rec.phases : [];
+ for (var i = phases.length - 1; i >= 0; i--) if (phases[i].phase) return phases[i].phase === "racing";
+ return rec.hello && rec.hello.phase === "racing";
+ }
   function raceCtx() {   // what the pit, tactics and nitro logic read from the live race: my position, speed, wear, tyres, charges and the weather. null until the first snapshots are in
     try {
       var h = rec.hello, tr = h.track || {}, idx = h.myIdx, len = Number(tr.length) || 0, last = rec.snapshots[rec.snapshots.length - 1];
-      if (!last || !len || !Array.isArray(last.s) || typeof last.s[idx] !== "number") return null;
-      var g = function (k) { var x = latest[k]; return x && Array.isArray(x.value) ? x.value[idx] : undefined; };
+ if (!raceLivePhase() || !last || !len || !lastMessage || Date.now() - lastMessage > 2500 || !Array.isArray(last.s) || typeof last.s[idx] !== "number") return null;
+ var g = function (k) { var x = latest[k]; return x && Date.now() - x.at <= 5000 && Array.isArray(x.value) ? x.value[idx] : undefined; };
+ if (!Number.isFinite(g("pit"))) return null;
       var near = gaps(last, idx);
       return { tank: Number((h.pit || {}).tank) || 0, fuel: g("fuel"), fmode: g("fmode"), dmg: g("dmg"), gapAhead: near.ahead, gapBehind: near.behind, track: tr, cum: last.s[idx], v: Array.isArray(last.v) && typeof last.v[idx] === "number" ? last.v[idx] : 60, len: len, laps: Number(h.laps) || 0, wear: g("wear"), stops: g("stops") || 0, armed: g("armed") === 1,
                compound: g("tyre"), nextCompound: g("tyreNext"), charges: g("nitro"), pit: g("pit") || 0, wx: RK.wxState(latest.wx && latest.wx.value), pitEntry: RUN.pitEntryPos(tr), now: Date.now() };
@@ -1710,10 +1914,15 @@ var RK = (function () {
   function tacticTick() {   // while a test race runs: send the plan's strategy, pace and defend once at the start, then each change at its lap; then the pit plan (a stop when the tyres will not last, or in the rain)
     var r = rget();
     if (!r.on || r.stage !== "racing" || !rec || done || !rec.n) return;
+ if (!eligibleNitroRace(rec.hello, "runner")) { automationStatus = "Test controls paused: this is a ranked race"; return; }
+ if (r.compare && (!r.verified || r.skipCount)) { automationStatus = "Test controls paused until the race setup is verified"; return; }
+ if (!raceLivePhase() || !lastMessage || Date.now() - lastMessage > 2500) { automationStatus = "Live test telemetry unavailable or stale"; return; }
+ if (!gameWs || gameWs.readyState !== 1) { automationStatus = "Test controls unavailable; waiting for the race connection"; return; }
     raceReset(raceId(rec));
     var changes = RUN.parseChanges(RUNNER_CHANGES), plan = r.plan || {}, msgs = RUN.tacticMessages(plan.tactics, changes, myLap(), tState);
     msgs.forEach(function (m) { if (!sendInput(m)) { tState.started = false; tState.done = []; } });   // socket not ready: try again next second
     var c = raceCtx(), tac = plan.tactics || {}, autoOn = tac.aggression === "auto" || tac.pace === "auto", pitAuto = !!(plan.pit && plan.pit.mode === "auto");
+ automationStatus = !c ? "Live test telemetry unavailable or stale" : (autoOn || pitAuto) && !RUN.fuelMapName(c.fmode) ? "Fuel mode unavailable; automatic fuel guard paused" : "";
     if (c && plan.pit && plan.pit.mode !== "off") {
       plan.pit.dryCompound = { SOFT: "soft", MED: "medium", HARD: "hard" }[plan.comp] || "medium";
       RUN.pitStep(plan.pit, tState.pit, c).forEach(function (m) { if (sendInput(m)) rec.notes = (rec.notes || []).concat([{ at: Date.now(), tick: (rec.snapshots[rec.snapshots.length - 1] || {}).tick, pit: m, wear: c.wear, wx: c.wx, why: tState.pit.plan ? { gain: Math.round(tState.pit.plan.gain * 10) / 10, comp: tState.pit.plan.comp } : undefined }]).slice(-40); });
@@ -1730,11 +1939,14 @@ var RK = (function () {
   function nitroTick() {   // every 0.1 s: a charge is fired just before the straight the plan names (the position comes from the newest snapshot)
     var r = rget();
     if (!r.on || r.stage !== "racing" || !rec || done || !rec.n || !r.plan || !r.plan.nitro || r.plan.nitro.mode === "off") return;
+ if (!eligibleNitroRace(rec.hello, "runner")) return;
+ if (r.compare && (!r.verified || r.skipCount)) return;
     raceReset(raceId(rec));
     var c = raceCtx(); if (!c || !(c.charges > 0)) return;
     if (!tState.straights) tState.straights = RUN.straights(c.track);
     c.straights = tState.straights;
-    RUN.nitroStep(r.plan.nitro, tState.nitro, c).forEach(function (m) { sendInput(m); });
+ var proposed = JSON.parse(JSON.stringify(tState.nitro || {})), messages = RUN.nitroStep(r.plan.nitro, proposed, c);
+ if (messages.length && messages.every(function (m) { return sendInput(m); })) { tState.nitro = proposed; campaignNitroPending = Date.now(); campaignNitroConfirmed = false; }
   }
   setInterval(tacticTick, 1000);
   setInterval(nitroTick, 100);
@@ -1754,11 +1966,11 @@ var RK = (function () {
           if (!sameTrack(actualTrack, r.compare.map || RUNNER_MAP)) bad = "the race track differs from the selected map";
           else if (!Number.isInteger(actualLaps) || actualLaps < 1 || actualLaps > 50) bad = "could not verify the race lap count";
           else if (wantLaps && wantLaps !== actualLaps) bad = "the race lap count (" + actualLaps + ") differs from the test (" + wantLaps + ")";
-          else { r.compare.actualLaps = actualLaps; var mismatch = compareActual(r.plan, rec.hello && rec.hello.youStats); if (mismatch) bad = "setup verification failed: " + mismatch; }
+ else { r.compare.actualLaps = actualLaps; var mismatch = compareActual(r.plan, rec.hello && rec.hello.youStats, actualLaps); if (mismatch) bad = "setup verification failed: " + mismatch; }
           if (bad) { if (!rsoft(r, "verify", bad + ". Finish this race manually; no further tests will start", 2)) return; r.skipCount = bad; r.holdUntil = 0; }   // the race runs on and is saved as what it really was; it just does not count as the test
           r.verified = true; rput(r);
         }
-        var startBtn = (!cur || !rec.n) && st === "lobby" ? (RUN.findBtn(/^ready up$/i) || RUN.findBtn(/^start$/i)) : null;
+        var startBtn = (!cur || !rec.n) && st === "lobby" ? (RUN.findBtn(/^ready up/i) || RUN.findBtn(/\bstart\b/i)) : null;
         if (cur && done && lastSentId !== raceId(rec) && doneAt && Date.now() - doneAt > 20000 && (r.resends || 0) < 2 && !/Run upload: \d+ run/.test(appStatus) && !readRunQueue().some(function (x) { return x.id === raceId(rec); })) {
           // the race is over, nothing is queued and nothing was confirmed: the hand-over to the uploader did not happen. Send it again from the recording
           r.resends = (r.resends || 0) + 1; rput(r); runnerStatus = "the result was never handed to the uploader: sending it again (" + r.resends + "/2)";
@@ -1768,12 +1980,9 @@ var RK = (function () {
         var lostWhy = !cur ? "" : done ? (/no lap times|could not read|could not save|could not prepare|unconfirmed|check the race ID|local confirmation failed|rejected/.test(appStatus) ? "the race result was not saved: " + appStatus
           : lastMessage && Date.now() - lastMessage > 180000 && !/Run upload: \d+ run/.test(appStatus) ? "the upload had not finished 3 minutes after the flag: " + appStatus : "") : /rejected/.test(appStatus) ? "the race result was refused: " + appStatus : "";
         if (cur && done && lastSentId === raceId(rec) && /Run upload: \d+ run/.test(appStatus)) {
+ ensureComparisonDone(r);
+ markCampaignResult(r, r.lastSaved, raceId(rec), raceForecast(rec));
           r.count = (r.count || 0) + 1; r.pendingConfirmed = null; r.stage = "idle"; r.t = Date.now();
-          if (r.compare && r.item && !r.skipCount) {   // which test this race counts toward: a rain test counts only when the race really had rain; a filler or a request does not count toward the campaign
-            var it0 = r.item, d0 = r.compare.done = r.compare.done || {};
-            if (it0.filler) r.compare.fills = (r.compare.fills || 0) + 1;
-            else if (!it0.request && it0.idx >= 0) { if (!it0.wx || RUN.wxMatches(it0.wx, raceForecast(rec))) d0[it0.idx] = (d0[it0.idx] || 0) + 1; else r.compare.missed = (r.compare.missed || 0) + 1; }
-          }
           r.item = null; r.resends = 0; if (!r.skipCount) { r.fails = {}; r.holdUntil = 0; } r.skipCount = null; r.startTries = 0;   // a saved race starts every count of workarounds again
           // The results screen's "< Back" and Leave close the room, and opening the room's link after its race is over is refused. Its green "Back to lobby" button is the way back to the lobby the race started from (the loadout is kept), pressed from here without leaving the page
           r.back = !!r.room; r.backStarted = Date.now(); r.tc = 0; r.returnAfter = Date.now() + 4000; r.closing = r.compare ? campaignFinished(r) : r.count >= RUNNER_MAX_RACES; rput(r);
@@ -1830,10 +2039,11 @@ var RK = (function () {
         r.waits = 0; r.nextAsk = 0;
         r.item = got.item; r.laps = Number(got.laps) || 0; r.plan = RUN.parseKey(got.item.key); rput(r);   // saved at once: if anything stops the runner now, rstop gives the claimed test back
         if (!r.plan) { stageFail(r, "badrow", "the plan row has no usable setup: " + got.item.key, 3, false); return; }
+ if (r.plan.crewSpecified === false && Number(r.laps) !== 4) { rstop("a pit crew setup is required for races other than four laps"); return; }
         var std = stdPoints(), bud = r.plan.budgets, over = [];   // the room is built with the standard points; the sheet has already fitted the row to them
         if (std.car > 20) over.push("car " + std.car + " (the form allows 20)"); if (std.driver > 40) over.push("driver " + std.driver + " (the form allows 40)"); if (std.crew > 36) over.push("crew " + std.crew + " (the form allows 36)");
         if (over.length) { rstop("the standard setup points in Settings are more than the room form allows: " + over.join(", ")); return; }
-        if (bud.car !== std.car || bud.driver !== std.driver || bud.crew !== std.crew) {
+ if (bud.car !== std.car || bud.driver !== std.driver || (bud.crew !== null && bud.crew !== std.crew)) {
           rstop("the plan row (" + got.item.planId + ") uses " + bud.car + "/" + bud.driver + "/" + bud.crew + " setup points but the standard is " + std.car + "/" + std.driver + "/" + std.crew +
             ("released" in got ? ", and the sheet could not fit it" : ". The sheet script is older than this runner: paste the latest pll_upload.gs, then Deploy > Manage deployments > edit > New version, and it fits every row to the standard points"));
           return;
@@ -1880,7 +2090,7 @@ var RK = (function () {
           }
         }
         runnerStatus = "setting up " + r.item.planId + " (" + r.item.key.split("|").slice(0, 16).join("|") + ")";
-        var err = await RUN.applyLobby(r.plan, document, undefined, function () { return stillRunning(r); });
+ var err = await RUN.applyLobby(r.plan, document, undefined, function () { return stillRunning(r); }, r.laps);
         if (!stillRunning(r)) return;
         if (/^wx:/.test(err || "")) {   // the room has no weather, so no INTER / WET buttons: choose another test instead of stopping
           if (r.compare) { if (r.item && r.item.idx >= 0) r.compare.avoid = r.item.idx; } else releaseClaim(r);
@@ -1891,7 +2101,7 @@ var RK = (function () {
         if (!stillRunning(r)) return;
         if (cerr) { var lvy = RUN.findBtn(/leave the room/i); if (stageFail(r, "lobby", cerr, 3, false) && lvy) lvy.click(); return; }
         if (r.dry) { rstop("dry run done: the lobby is set up, nothing was started"); return; }
-        var ready = RUN.findBtn(/^ready up$/i); if (ready) { ready.click(); await RUN.sleep(1500); }
+        var ready = RUN.findBtn(/^ready up/i); if (ready) { ready.click(); await RUN.sleep(1500); }
         if (!stillRunning(r)) return;
         var go = RUN.findBtn(/^start$/i);
         if (!go) { r.startWait = r.startWait || Date.now(); rput(r); if (Date.now() - r.startWait < 20000) { runnerStatus = "waiting for the Start button"; return; } r.startWait = 0; var lvz = RUN.findBtn(/leave the room/i); if (stageFail(r, "start", "no Start button (is this room hosted by you?)", 3, false) && lvz) lvz.click(); return; }
@@ -1950,54 +2160,180 @@ var RK = (function () {
     b.addEventListener("click", function (ev) { ev.stopPropagation(); ev.preventDefault(); try { fn(); } catch (e) { ctlNote = "Error: " + e; } refreshCtl(); });
     return b;
   }
+function openInsights(initialView) {
+ var overlay=mk(document.body,'div',null,'position:fixed;inset:0;z-index:2147483647;background:#000b;display:flex;align-items:center;justify-content:center;font:13px system-ui');overlay.setAttribute('data-pll-ui','1');
+ var box=mk(overlay,'div',null,'background:#12151b;color:#f4f5f8;border:1px solid #39434e;border-radius:14px;padding:16px;width:780px;max-width:calc(100vw - 24px);max-height:90vh;overflow:auto;box-sizing:border-box;line-height:1.45');
+ var head=mk(box,'div',null,'display:flex;justify-content:space-between;align-items:center;gap:10px');mk(head,'strong','Test insights','font-size:20px');cbtn(head,'Close',function(){overlay.remove();});
+ mk(box,'div','Confirmed results saved on this browser · earlier results may have missing details','color:#9baab1;margin:5px 0 12px');
+ var bar=mk(box,'div',null,'display:flex;flex-wrap:wrap;gap:8px;align-items:center'), all=recentTests(), selection={track:'',laps:'',weather:'',view:initialView==='complete'?'complete':'leaderboard',a:'',b:'',mapKey:''}, selects={};
+ function setOptions(el,values,current){el.replaceChildren();var o=mk(el,'option','All');o.value='';values.forEach(function(v){var x=mk(el,'option',v);x.value=v;});el.value=values.indexOf(current)>=0?current:'';return el.value;}
+ function selector(label,key,values){var wrap=mk(bar,'label',label+' ','color:#aeb7c2');var sel=mk(wrap,'select',null,'background:#1d2128;color:#f4f5f8;border:1px solid #4a4f5a;border-radius:6px;padding:5px;max-width:180px');selects[key]=sel;setOptions(sel,values,'');sel.addEventListener('change',function(){selection[key]=sel.value;selection.a='';selection.b='';draw();});}
+ function vals(key){return all.map(function(x){return String(x[key]==null?'Unknown':x[key]);}).filter(function(v,i,a){return a.indexOf(v)===i;}).sort();}
+ selector('Track','track',vals('track'));selector('Laps','laps',vals('laps'));selector('Weather','weather',vals('weather'));
+ var tabbar=mk(box,'div',null,'display:flex;flex-wrap:wrap;margin:12px 0 8px;border-bottom:1px solid #303a42;padding-bottom:7px'),content=mk(box,'div',null,'min-height:100px');
+ [['leaderboard','Leaderboard'],['compare','Compare'],['quality','Race quality'],['nitro','Nitro'],['suggest','Suggestions'],['complete','Completion']].forEach(function(t){cbtn(tabbar,t[1],function(){selection.view=t[0];draw();});});
+ function excluded(){var x=GM_getValue('pll_insight_excluded_v1',[]);return Array.isArray(x)?x:[];}
+ function scope(){return all.filter(function(x){return ['track','laps','weather'].every(function(k){return !selection[k]||String(x[k]==null?'Unknown':x[k])===selection[k];});});}
+ function active(){var ex=excluded();return scope().filter(function(x){return ex.indexOf(x.id)<0;});}
+ function note(parent,text){mk(parent,'div',text,'color:#aeb7c2;margin:7px 0');}
+ function metric(v,unit){return Number.isFinite(v)?v.toFixed(2)+(unit||''):'unavailable';}
+ function card(parent){return mk(parent,'div',null,'border:1px solid #303a42;border-radius:9px;padding:10px;margin:8px 0;background:#151d21');}
+ function textGroup(parent,g,rank) {var c=card(parent);mk(c,'strong',(rank?rank+'. ':'')+insightLabel(g));note(c,(g.track||'Unknown')+' · '+(g.laps==null?'?':g.laps)+' laps · '+g.weather+(g.changed?' · weather changed':'')+' · '+g.entries.length+' race(s) · '+g.dnfs+'/'+g.known+' known DNF');note(c,'Typical clean lap: '+metric(g.median,'s')+' · '+g.times.length+' timed non-DNF race(s)'+(g.times.length<3?' · few samples':''));var full=mk(c,'details',null,'color:#aeb7c2;font-size:11px');mk(full,'summary','Full recorded setup','cursor:pointer');mk(full,'div',INSIGHT_FIELDS.map(function(k){return k+': '+(g.setup[k]==null||g.setup[k]===''?'unknown':g.setup[k]);}).join(' · '),'overflow-wrap:anywhere');return c;}
+ function chooseGroup(parent,label,groups,key){var wrap=mk(parent,'label',label+' ','display:block;margin:8px 0');var s=mk(wrap,'select',null,'background:#1d2128;color:#fff;max-width:100%;padding:5px');var o=mk(s,'option','Choose a setup');o.value='';groups.forEach(function(g,i){var x=mk(s,'option',(i+1)+'. '+insightLabel(g)+' · '+g.track+' / '+g.laps+' / '+g.weather);x.value=g.key;});s.value=selection[key];s.addEventListener('change',function(){selection[key]=s.value;draw();});}
+ function mapSVG(parent,geom,entries){
+ if(!geom||!Array.isArray(geom.points)||geom.points.length<20){note(parent,'Track shape is unavailable for these recordings. New confirmed recordings may provide it.');return;}
+ var pts=geom.points,xs=pts.map(function(p){return p[0]}),ys=pts.map(function(p){return p[1]}), xmin=Math.min.apply(null,xs),xmax=Math.max.apply(null,xs),ymin=Math.min.apply(null,ys),ymax=Math.max.apply(null,ys),w=xmax-xmin||1,h=ymax-ymin||1;
+ var scale=Math.min(320/w,190/h),px=function(x){return 20+(x-xmin)*scale},py=function(y){return 20+(y-ymin)*scale};
+ var svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 '+(w*scale+40)+' '+(h*scale+40));svg.setAttribute('role','img');svg.setAttribute('aria-label','Track outline with recorded nitro activation points');svg.style.cssText='display:block;max-width:100%;max-height:240px;margin:8px auto;background:#0c1117;border-radius:8px';parent.appendChild(svg);
+ var path=document.createElementNS('http://www.w3.org/2000/svg','polyline');path.setAttribute('points',pts.concat([pts[0]]).map(function(p){return px(p[0])+','+py(p[1]);}).join(' '));path.setAttribute('fill','none');path.setAttribute('stroke','#aeb7c2');path.setAttribute('stroke-width','4');path.setAttribute('stroke-linejoin','round');svg.appendChild(path);
+ var n=0;entries.forEach(function(e){((e.insight||{}).nitroPoints||[]).forEach(function(p){if(!Number.isFinite(p.pct))return;var target=(geom.start+p.pct/100*geom.length)%geom.length,best=null,dist=Infinity;pts.forEach(function(q){var d=Math.abs(q[2]-target);d=Math.min(d,geom.length-d);if(d<dist){dist=d;best=q;}});if(!best)return;var dot=document.createElementNS('http://www.w3.org/2000/svg','circle');dot.setAttribute('cx',px(best[0]));dot.setAttribute('cy',py(best[1]));dot.setAttribute('r','4');dot.setAttribute('fill','#ffcc4d');var title=document.createElementNS('http://www.w3.org/2000/svg','title');title.textContent='Lap '+p.lap+' · '+p.pct.toFixed(1)+'% of lap';dot.appendChild(title);svg.appendChild(dot);n++;});});
+ note(parent,n+' recorded activation point(s); locations are approximate. Overlapping points may appear as one.');
+ }
+ function draw(){
+ content.replaceChildren();var entries=active(), groups=insightGroups(entries), ex=excluded();
+ if(selection.view==='leaderboard'){
+ note(content,'Groups stay separate by track, laps, weather, setup, pit and nitro plan. Typical lap is the median of each non-DNF race’s clean-lap median; excluded races are omitted.');
+ if(!groups.length)note(content,'No matching confirmed results.');
+ var contexts={};groups.forEach(function(g){var k=JSON.stringify([g.track,g.laps,g.weather,g.changed]);(contexts[k]||(contexts[k]=[])).push(g);});
+ Object.keys(contexts).sort().forEach(function(k){var bucket=contexts[k];mk(content,'strong',(bucket[0].track||'Unknown')+' · '+(bucket[0].laps==null?'?':bucket[0].laps)+' laps · '+bucket[0].weather+(bucket[0].changed?' · weather changed':''),'display:block;margin-top:14px');bucket.forEach(function(g,i){textGroup(content,g,i+1);});});
+ } else if(selection.view==='compare'){
+ note(content,'Choose two groups with the same track, race length and weather for a fairer comparison.');chooseGroup(content,'Setup A',groups,'a');chooseGroup(content,'Setup B',groups,'b');
+ var a=groups.filter(function(g){return g.key===selection.a})[0],b=groups.filter(function(g){return g.key===selection.b})[0];
+ if(a&&b){if(a.track!==b.track||a.laps!==b.laps||a.weather!==b.weather||a.changed!==b.changed)note(content,'These groups differ in track, laps or weather; differences may not be due to the setup.');
+ var grid=mk(content,'div',null,'display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px');[a,b].forEach(function(g,i){var c=textGroup(grid,g,0);note(c,'Setup '+(i?'B':'A')+' · median finish '+metric(insightMedian(g.positions),'')+' ('+g.positions.length+' known)');note(c,'End tyre wear '+metric(insightMedian(g.wear),'')+' ('+g.wear.length+' known) · fuel used '+metric(insightMedian(g.fuel),'')+' ('+g.fuel.length+' known)');});
+ }
+ } else if(selection.view==='quality'){
+ note(content,'Flags are observations, not proof of a cause. Excluding a race affects these local comparisons only; its spreadsheet row stays intact.');
+ if(!scope().length)note(content,'No matching confirmed results.');
+ scope().forEach(function(x){var c=card(content),d=x.insight, flags=d&&Array.isArray(d.flags)?d.flags:['Detailed quality data unavailable for this older result'];mk(c,'strong',(x.track||'Unknown')+' · '+(x.laps||'?')+' laps · '+(x.weather||'Unknown')+' · '+new Date(x.at).toLocaleString());note(c,flags.length?flags.join(' · '):'No selected issues were observed; absence of a flag is not proof of a clean race.');var off=ex.indexOf(x.id)>=0;cbtn(c,off?'Include in comparisons':'Exclude from comparisons',function(){var list=excluded().filter(function(id){return id!==x.id});if(!off)list.push(x.id);GM_setValue('pll_insight_excluded_v1',list);draw();});});
+ } else if(selection.view==='nitro'){
+ note(content,'Compare plans within the same track, laps, weather and setup. A plan label describes the intended strategy; yellow dots come from observed nitro events, not a guarantee of the best timing.');
+ if(!selection.track)note(content,'Choose a track above to show its map.');
+ var planGroups={};entries.forEach(function(e){var g=insightGroups([e])[0],key=g.key,pg=planGroups[key]||(planGroups[key]={group:g,entries:[]});pg.entries.push(e);});
+ Object.keys(planGroups).forEach(function(k){var p=planGroups[k],g=insightGroups(p.entries)[0],c=textGroup(content,g,0),uses=0, locations=[];p.entries.forEach(function(e){var d=e.insight||{};uses+=Number(d.nitroEvents)||0;(d.nitroPoints||[]).forEach(function(x){locations.push('L'+x.lap+' '+x.pct.toFixed(1)+'%');});});note(c,'Plan: '+(g.nitro||'not recorded')+' · '+uses+' observed events · '+(locations.slice(0,12).join(', ')||'positions unavailable')+(locations.length>12?' …':''));});
+ if(selection.track){var ml=mk(content,'label','Map results ','display:block;margin-top:12px'), ms=mk(ml,'select',null,'background:#1d2128;color:#fff;max-width:100%;padding:5px'), mo=mk(ms,'option','All shown plans');mo.value='';groups.forEach(function(g){var op=mk(ms,'option',insightLabel(g));op.value=g.key;});ms.value=selection.mapKey;ms.addEventListener('change',function(){selection.mapKey=ms.value;draw();});var selectedEntries=selection.mapKey?entries.filter(function(e){return insightKey(e)===selection.mapKey;}):entries;var shape=GM_getValue('pll_track_shape_v1_'+encodeURIComponent(selection.track),null);mapSVG(content,shape,selectedEntries);}
+ } else if(selection.view==='suggest'){
+ note(content,'Suggestions compare groups with the same track, laps, weather and other known recorded setup fields. At least three timed non-DNF races per group are required; missing settings, traffic and chance can affect results.');
+ var suggestions=insightSuggestions(groups);if(!suggestions.length)note(content,'Not enough comparable measured races yet, or a usable setup key was not recorded.');
+ suggestions.slice(0,10).forEach(function(s){var c=card(content);mk(c,'strong','Try +1 '+s.inc+' / −1 '+s.dec);note(c,s.winner.track+' · '+s.winner.laps+' laps · '+s.winner.weather+' · '+s.delta.toFixed(3)+'s difference in typical clean lap');note(c,'Faster group: '+s.winner.median.toFixed(3)+'s from '+s.winner.times.length+' timed races; other: '+s.loser.median.toFixed(3)+'s from '+s.loser.times.length+'. DNFs: '+s.winner.dnfs+'/'+s.winner.known+' vs '+s.loser.dnfs+'/'+s.loser.known+'.');
+ cbtn(c,'Prepare this test',function(){if(rget().on){ctlNote='Stop the runner before preparing a suggestion.';note(c,ctlNote);return;}if(!RUN.parseKey(s.key)||!Number.isInteger(Number(s.winner.laps))){note(c,'The saved setup or lap count is incomplete.');return;} RUNNER_START_KEY=s.key;COMPARE_SOURCE='custom';CAMPAIGN='engine';COMPARE_ENABLED=true;COMPARE_OFFSETS='0';COMPARE_REPEATS=3;RUNNER_MAP=s.winner.track;RUNNER_ROOM_LAPS=Number(s.winner.laps);DIRECT_RUNS=true;[['startkey',RUNNER_START_KEY],['compare_source','custom'],['campaign','engine'],['compare',true],['compare_offsets','0'],['compare_repeats',3],['map',RUNNER_MAP],['room_laps',RUNNER_ROOM_LAPS],['direct',true]].forEach(function(p){GM_setValue('pll_run_'+p[0],p[1]);});ctlNote='Suggested single-setup test prepared. Review Settings, then Start new to preview.';note(c,ctlNote);});
+ });
+ } else {
+ var report=GM_getValue('pll_last_comparison_report_v1',null);if(!report||!report.sessionId){note(content,'No completed campaign report on this browser yet.');return;}
+ var session=GM_getValue('pll_comparison_records_'+report.sessionId,[]);if(!Array.isArray(session))session=[];var pending=readRunQueue().filter(function(j){return (j.summaries||[]).some(function(s){try{return JSON.parse(s.raw||'{}').testContext.sessionId===report.sessionId;}catch(_){return false;}});});
+ note(content,'Last completed '+(report.kind||'')+' campaign · '+session.length+'/'+report.total+' qualifying races confirmed · '+session.filter(function(x){return x.dnf===false;}).length+' known finishes · '+pending.length+' pending upload(s) for this campaign · '+session.filter(function(x){return x.dnf===true;}).length+' known DNFs.');
+ if(Array.isArray(report.setups))note(content,report.setups.length+' planned setups: '+report.setups.map(function(x){return x.tag+' ('+x.laps+' laps)';}).join(' · '));
+ if(session.length<report.total)note(content,'Some confirmed local details are unavailable.');
+ var cg=insightGroups(session.filter(function(x){return ex.indexOf(x.id)<0;}));if(!cg.length)note(content,'No locally available qualifying setup details.');var buckets={};cg.forEach(function(g){var k=JSON.stringify([g.track,g.laps,g.weather,g.changed]);(buckets[k]||(buckets[k]=[])).push(g);});Object.keys(buckets).sort().forEach(function(k){var gg=buckets[k];mk(content,'strong',(gg[0].track||'Unknown')+' · '+gg[0].laps+' laps · '+gg[0].weather+(gg[0].changed?' · weather changed':''),'display:block;margin-top:12px');gg.forEach(function(g,i){textGroup(content,g,i+1);});});
+ note(content,'Comparisons exclude races you marked as excluded. Pending results have not been counted as confirmed.');
+ }
+ }
+ draw();
+}
+
+ var fullMain=null, fullProgressBar=null, fullNitroButton=null, fullQuick=null, fullQuickText=null, fullQuickButton=null, fullQuickSig='';
+ function uploadStatus() {
+ var q=readRunQueue(),problem=q.filter(function(j){return ['waiting','review','uncertain','needs-data'].indexOf(j.state)>=0;})[0];
+ if(problem)return {label:'Needs attention',detail:(problem.reason||'A race upload needs attention')};
+ if(q.length)return {label:q.some(function(j){return j.state==='inflight';})?'Sending':'Queued',detail:'',pending:q.length};
+ var text=[appStatus,runStatus].filter(Boolean).join(' · ');
+ if(/rejected|failed|offline|unavailable|not configured|unconfirmed|could not/i.test(text))return {label:'Needs attention',detail:text};
+ if(/sending|checking/i.test(text))return {label:'Sending',detail:''};
+ if(/saved|written|already/i.test(appStatus))return {label:'Saved',detail:''};
+ return {label:appConfigured()?'Ready to send':'Not configured',detail:appConfigured()?'':'Set the sheet connection in Settings'};
+ }
+ function nitroDisplay() {
+ var r=rget(),p=r.on&&r.stage==='racing'&&rec&&!done&&r.plan&&r.plan.nitro;
+ if(p){
+ if(p.mode==='off')return 'Campaign plan: off';
+ if(campaignNitroPending && Date.now()-campaignNitroPending>5000)return 'Campaign activation unconfirmed';
+ if(campaignNitroPending)return 'Campaign activation sent; awaiting confirmation';
+ if(campaignNitroConfirmed)return 'Campaign: last activation confirmed';
+ if(!eligibleNitroRace(rec.hello,'runner'))return 'Campaign paused: ranked race';
+ if(r.compare&&(!r.verified||r.skipCount))return 'Campaign waiting for setup verification';
+ var ctx=raceCtx();if(!ctx)return 'Campaign waiting for live race data';if(!Number.isFinite(ctx.charges))return 'Campaign waiting for charge data';if(!(ctx.charges>0))return 'Campaign: no nitro charges available';
+ return 'Campaign '+p.mode+': waiting for its trigger';
+ }
+ if(done&&campaignNitroPending)return Date.now()-campaignNitroPending>5000?'Last campaign activation unconfirmed':'Campaign activation sent; awaiting confirmation';
+ if(done&&campaignNitroConfirmed)return 'Campaign: last activation confirmed';
+ if(nitroLearning)return nitroStatus.replace(/^Nitro\s*:?\s*/i,'');
+ if(nitroMode==='off')return nitroStatus==='Nitro off'?'Off':nitroStatus.replace(/^Nitro\s*:?\s*/i,'');
+ if(nitroPending&&Date.now()-nitroPending.at>5000)return 'Activation unconfirmed';
+ if(nitroPending)return 'Sent; awaiting confirmation';
+ if(nitroRaceBlocked)return nitroStatus.replace(/^Nitro\s*:?\s*/i,'');
+ if(!rec||done||!eligibleNitroRace(rec.hello,'test'))return 'Waiting for a private race';
+ if(!lastMessage||Date.now()-lastMessage>5000)return 'Waiting for live race data';
+ if(!nitroTarget)return 'Final straight unavailable';
+ if(!validNitroCommand(GM_getValue('pll_nitro_command_v1',null)))return 'Learn nitro before using Test mode';
+ if(/^Nitro confirmed/i.test(nitroStatus))return nitroStatus.replace(/^Nitro\s*:?\s*/i,'');
+ if(/skipped|unavailable|unconfirmed|could not/i.test(nitroStatus))return nitroStatus.replace(/^Nitro\s*:?\s*/i,'');
+ if(!raceLivePhase())return 'Waiting for the race to start';
+ var charge=value('nitro',true),pit=value('pit',true);if(!Number.isFinite(charge))return 'Waiting for charge data';if(charge<1)return 'No nitro charges available';if(pit===null)return 'Waiting for pit status';if(pit!==0)return 'Waiting to leave the pit';
+ return 'Waiting for the final straight';
+ }
+ function refreshQuickResults(state) {
+ var report=GM_getValue('pll_last_comparison_report_v1',null), ex=GM_getValue('pll_insight_excluded_v1',[]);if(!Array.isArray(ex))ex=[];
+ if(!report||!report.sessionId||state.on||state.paused){fullQuick.style.display='none';fullQuickSig='';return;}
+ var entries=GM_getValue('pll_comparison_records_'+report.sessionId,[]);if(!Array.isArray(entries))entries=[];
+ var sig=report.sessionId+'|'+entries.length+'|'+JSON.stringify(ex);if(sig===fullQuickSig)return;fullQuickSig=sig;
+ var included=entries.filter(function(x){return ex.indexOf(x.id)<0;}),groups=insightGroups(included),buckets={};
+ groups.forEach(function(g){var k=JSON.stringify([g.track,g.laps,g.weather,g.changed]);(buckets[k]||(buckets[k]=[])).push(g);});
+ var first=Object.keys(buckets).sort(function(a,b){return buckets[b].reduce(function(n,g){return n+g.entries.length;},0)-buckets[a].reduce(function(n,g){return n+g.entries.length;},0);})[0],lines=[];
+ lines.push(entries.length+'/'+report.total+' confirmed · '+entries.filter(function(e){return e.dnf===true;}).length+' known DNF(s)');
+ if(first){var bucket=buckets[first].filter(function(g){return g.median!==null;});if(bucket.length){lines.push((bucket[0].track||'Unknown')+' · '+bucket[0].laps+' laps · '+bucket[0].weather+(bucket[0].changed?' (changed)':''));bucket.slice(0,2).forEach(function(g,i){lines.push((i+1)+'. '+insightLabel(g)+' · '+g.median.toFixed(3)+'s ('+g.times.length+' timed race'+(g.times.length===1?'':'s')+(g.times.length<3?', few samples':'')+')');});} }
+ if(entries.length<report.total)lines.push('Some local race details are unavailable.');
+ fullQuickText.textContent=lines.join('\n');fullQuick.style.display='';
+ }
+ function openRunnerLog() {
+ var overlay=mk(document.body,'div',null,'position:fixed;inset:0;z-index:2147483647;background:#000b;display:flex;align-items:center;justify-content:center;font:13px system-ui');overlay.setAttribute('data-pll-ui','1');
+ var box=mk(overlay,'div',null,'background:#12151b;color:#f4f5f8;border:1px solid #39434e;border-radius:14px;padding:16px;width:500px;max-width:calc(100vw - 30px);max-height:80vh;overflow:auto;box-sizing:border-box');
+ mk(box,'strong','Runner log','font-size:17px');var lg=(rget().log||[]).slice(-30);
+ if(!lg.length)mk(box,'div','No recent runner issues.','margin:12px 0;color:#aeb7c2');
+ lg.forEach(function(e){mk(box,'div',new Date(e.at).toLocaleString()+' · '+e.kind+': '+e.why,'margin-top:8px;color:#c4ccd3;overflow-wrap:anywhere');});
+ cbtn(box,'Close',function(){overlay.remove();});
+ }
   function buildCtl() {
-    ctl = mk(null, "div", null, "position:fixed;left:12px;bottom:12px;z-index:2147483647;font:12px system-ui;color:#f4f5f8;background:#12151b;border:1px solid #30343d;border-radius:12px;padding:8px 10px;width:290px;max-width:calc(100vw - 30px)");
-    ctl.setAttribute("data-pll-ui", "1");
-    var head = mk(ctl, "div", null, "display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer");
-    mk(head, "strong", "PLL auto runner", "font-size:13px");
-    ctlChip = mk(head, "span", "off", "border-radius:12px;padding:2px 8px;background:#272b33;color:#c2c5cc;font-size:11px");
-    ctlBody = mk(ctl, "div", null, "margin-top:8px");
-    head.addEventListener("click", function () { var open = ctlBody.style.display === "none"; ctlBody.style.display = open ? "" : "none"; GM_setValue("pll_ctl_open", open); });
-    if (GM_getValue("pll_ctl_open", true) === false) ctlBody.style.display = "none";
-    ctlStatus = mk(ctlBody, "div", "", "padding:2px 0;word-break:break-word");
-    ctlProgress = mk(ctlBody, "div", "", "padding:3px 0;color:#84e7a9;word-break:break-word");
-    ctlLast = mk(ctlBody, "div", "", "padding:2px 0;color:#a4a7b0;word-break:break-word");
-    ctlSheet = mk(ctlBody, "div", "", "padding:2px 0;color:#a4a7b0;word-break:break-word");
-    ctlQueue = mk(ctlBody, "div", "", "padding:2px 0;color:#a4a7b0;word-break:break-word");
-    ctlNoteEl = mk(ctlBody, "div", "", "padding:2px 0;color:#edb512;word-break:break-word");
-    var row = mk(ctlBody, "div", null, "margin-top:6px");
-    cbtn(row, "Start new", function () { ctlNote = ""; runnerStart(false); });
-    cbtn(row, "Resume", function () { runnerResume(false); });
-    cbtn(row, "Dry run", function () { ctlNote = ""; runnerStart(true); });
-    cbtn(row, "Stop", function () { rstop("stopped by you"); });
-    var row2 = mk(ctlBody, "div", null, "");
-    cbtn(row2, "Retry unfinished", function () { runnerResume(true); });
-    cbtn(row2, "Retry upload", retryQueuedRun);
-    cbtn(row2, "Save pending backup", savePendingBackup);
-    cbtn(row2, "Settings", openSettings);
-    cbtn(row2, "Test sheet", function () { ctlNote = "Testing the sheet connection..."; testConnection(function (m) { ctlNote = m; refreshCtl(); }); });
-    var row3 = mk(ctlBody, "div", null, "");
-    cbtn(row3, "Map guide", function () { GM_setValue("pll_guide_open", true); var d = panel && panel.querySelector("details[data-section=mapguide]"); if (d) d.open = true; panelSig = ""; loadMapGuide(true); ctlNote = "Reading the map guide (see Map guide on the right)."; });
-    cbtn(row3, "Rebuild history", function () { rebuildHistory(false); });
-    cbtn(row3, "Runner log", function () { var lg = (rget().log || []).slice(-8); ctlNote = lg.length ? "Worked around (newest last): " + lg.map(function (e) { return new Date(e.at).toLocaleTimeString() + " " + e.kind + " x" + e.n + ": " + e.why; }).join("  |  ") : "Nothing has needed working around."; });
+ ctl=mk(null,'div',null,'position:fixed;left:12px;bottom:12px;z-index:2147483647;font:13px/1.45 system-ui;color:#f4f5f8;background:#12151b;border:1px solid #30343d;border-radius:14px;padding:14px;width:350px;max-width:calc(100vw - 30px);box-sizing:border-box;box-shadow:0 12px 40px #0009');ctl.setAttribute('data-pll-ui','1');
+ var head=mk(ctl,'div',null,'display:flex;justify-content:space-between;align-items:center;gap:8px');mk(head,'strong','PLL Assistant','font-size:16px');ctlChip=mk(head,'span','OFF','border-radius:12px;padding:3px 9px;background:#272b33;color:#c2c5cc;font-size:10px;font-weight:700');
+ ctlBody=mk(ctl,'div',null,'margin-top:10px');ctlStatus=mk(ctlBody,'div','','font-weight:650;word-break:break-word');ctlProgress=mk(ctlBody,'div','','color:#c4ccd3;font-size:12px;margin-top:5px;word-break:break-word');ctlLast=mk(ctlBody,'div','','color:#8f9ba9;font-size:11px;margin-top:4px;word-break:break-word');
+ var bar=mk(ctlBody,'div',null,'height:6px;border-radius:4px;background:#303740;margin-top:9px;overflow:hidden');fullProgressBar=mk(bar,'div',null,'height:100%;width:0;background:#48dc8a;border-radius:4px');
+ ctlSheet=mk(ctlBody,'div','','color:#aeb7c2;font-size:12px;margin-top:9px;word-break:break-word');ctlNoteEl=mk(ctlBody,'div','','color:#edc36b;font-size:12px;margin-top:5px;word-break:break-word;white-space:pre-line');ctlNoteEl.setAttribute('role','status');
+ fullQuick=mk(ctlBody,'div',null,'display:none;border-top:1px solid #30343d;margin-top:10px;padding-top:8px');mk(fullQuick,'strong','Last completed test','font-size:12px');fullQuickText=mk(fullQuick,'div','','white-space:pre-line;font-size:11px;color:#c4ccd3;margin-top:4px;overflow-wrap:anywhere');fullQuickButton=cbtn(fullQuick,'View full results',function(){openInsights('complete');});
+ var actions=mk(ctlBody,'div',null,'display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:10px');
+ fullMain=cbtn(actions,'Start test',function(){var r=rget();if(r.on){var resumable=!!r.compare&&!r.dry&&!campaignFinished(r);rstop(resumable?'paused by you; the current race continues':'stopped by you; the current race continues');ctlNote=resumable?'Runner paused. Finish any active race before resuming.':'Runner stopped. The current race continues.';}else if(r.paused){runnerResume(false);}else{ctlNote='';openCampaignPreview();}});
+ cbtn(actions,'Settings',openSettings);cbtn(actions,'Results',function(){openInsights();});
+ fullNitroButton=cbtn(actions,'Nitro: Off',function(){cycleNitroMode();if(/^Learning:|^Nitro learned|^Could not save/.test(ctlNote))ctlNote='';});fullNitroButton.title='The separate private-race control. A test campaign uses its own nitro plan.';
+ var menu=mk(actions,'details',null,'position:relative');mk(menu,'summary','Menu ▾','cursor:pointer;list-style:none;border:1px solid #4a4f5a;border-radius:8px;padding:5px 10px;background:#1d2128');
+ var items=mk(menu,'div',null,'position:absolute;left:0;bottom:34px;text-align:left;background:#171b21;border:1px solid #39434e;border-radius:10px;padding:7px;min-width:170px;max-height:60vh;overflow:auto;box-shadow:0 8px 26px #000b');
+ function action(label,fn){var b=cbtn(items,label,function(){menu.open=false;fn();});b.style.display='block';b.style.width='100%';b.style.textAlign='left';}
+ action('Learn nitro',function(){beginNitroLearning();ctlNote=nitroStatus;});
+ action('Start a new test',function(){var r=rget();if(r.on){ctlNote='Pause the active test first.';return;}if(r.paused&&!confirm('Start a new test instead of resuming the paused one?'))return;openCampaignPreview();});
+ var extra=mk(items,'details',null,'margin:5px 0 2px;color:#aeb7c2');mk(extra,'summary','More tools','cursor:pointer;padding:5px');
+ function tool(label,fn){var b=cbtn(extra,label,function(){menu.open=false;fn();});b.style.display='block';b.style.width='100%';b.style.textAlign='left';}
+ tool('Dry run',function(){if(rget().on){ctlNote='Pause the runner first.';return;}ctlNote='';runnerStart(true);});tool('Test sheet',function(){ctlNote='Testing the sheet connection…';testConnection(function(m){ctlNote=m;refreshCtl();});});tool('Retry unfinished',function(){runnerResume(true);});tool('Retry upload',retryQueuedRun);tool('Save pending backup',savePendingBackup);tool('Delete pending',deletePendingRuns);
+ tool('Send current race',function(){if(rec)deliver(rec,true);else ctlNote='No race is recorded yet.';});tool('Save race file',function(){if(rec)save();else ctlNote='No race is recorded yet.';});
+ tool('Map guide',function(){GM_setValue('pll_guide_open',true);try{var mg=document.querySelector('details[data-section=mapguide]');if(mg)mg.open=true;}catch(_){}openFullRaceDetails();loadMapGuide(true);ctlNote='Reading the map guide in race details.';});tool('Rebuild history',function(){rebuildHistory(false);});tool('Runner log',openRunnerLog);
   }
   function refreshCtl() {
-    if (!ctl) return;
-    var state = rget(), on = !!state.on;
-    ctlChip.textContent = on ? "RUNNING" : state.paused ? "PAUSED" : "off"; ctlChip.style.background = on ? "#3a2f08" : "#272b33"; ctlChip.style.color = on ? "#edb512" : "#c2c5cc";
-    ctlStatus.textContent = "Runner: " + runnerStatus + (RUNNER_MAP ? "  |  map: " + RUNNER_MAP : "  |  no map set") + (state.recovered ? "  |  worked around " + state.recovered + " problem" + (state.recovered > 1 ? "s" : "") + " (last: " + ((state.log || [])[(state.log || []).length - 1] || {}).kind + ")" : "");
-    ctlProgress.textContent = comparisonProgress(state);
-    ctlLast.textContent = state.lastSaved ? "Last saved: " + state.lastSaved.track + " · " + state.lastSaved.weather + " · " + new Date(state.lastSaved.at).toLocaleTimeString() : "";
-    ctlSheet.textContent = "Sheet: " + appStatus + (runStatus ? " | " + runStatus : "");
-    ctlQueue.textContent = queueSummary();
-    ctlNoteEl.textContent = ctlNote || (!on && state.paused ? state.lastReason || "Comparison paused." : "");
+ if(!ctl)return;var state=rget(),on=!!state.on,paused=!!state.paused;
+ ctlChip.textContent=on?'RUNNING':paused?'PAUSED':'OFF';ctlChip.style.background=on?'#163d2a':'#272b33';ctlChip.style.color=on?'#63f6a0':'#c2c5cc';
+ fullMain.textContent=on?(state.compare&&!state.dry?'Pause test':'Stop test'):paused?'Resume test':'Start test';fullNitroButton.textContent=nitroModeLabel();
+ ctlStatus.textContent=(RUNNER_MAP||'Choose a map in Settings')+(state.compare&&state.compare.kind?' · '+state.compare.kind+' test':'');ctlProgress.textContent=comparisonProgress(state)||(on?runnerStatus:paused?'Test paused':'Ready when you are');ctlLast.textContent=on?runnerStatus:'';
+ var total=state.compare&&Number(state.compare.total),completed=state.compare?doneCount(state):0;fullProgressBar.style.width=total>0?Math.max(0,Math.min(100,completed/total*100))+'%':'0%';
+ var upload=uploadStatus();ctlSheet.textContent='Spreadsheet: '+upload.label+(upload.pending?' · '+upload.pending+' pending':'');
+ var alerts=[];function alertOnce(v){if(v&&alerts.indexOf(v)<0)alerts.push(v);}
+ if(upload.detail)alertOnce(upload.detail);if(!on&&paused)alertOnce(state.lastReason||'Test paused');else if(!on&&/^stopped: /.test(runnerStatus)&&!/^stopped: (stopped|paused) by you/.test(runnerStatus))alertOnce('Runner '+runnerStatus);   // why the runner stopped stays on screen (5.7 hid it unless a campaign was paused)
+ var ns=nitroDisplay();if(/unconfirmed|could not|unavailable|blocked|paused|skipped/i.test(ns))alertOnce('Nitro: '+ns);
+ if(rec&&!done&&lastMessage&&Date.now()-lastMessage<=5000){var estimate=tyreEstimate();if(estimate&&estimate.reached)alertOnce('Tyre wear 100 reached; check tyres.');else if(estimate&&estimate.laps<=1)alertOnce('Tyres may reach wear 100 within a lap.');if(warnCache.length)alertOnce(warnCache[0]);var wx=value('wx',false),forecast=wx&&wx.out||{};if(typeof forecast.next==='string'&&forecast.next&&forecast.next!==forecast.now)alertOnce('Weather change forecast: '+forecast.next+'.');}
+ if(on&&automationStatus)alertOnce(automationStatus);if(ctlNote)alertOnce(ctlNote);
+ ctlNoteEl.textContent=alerts.join('\n');ctlNoteEl.style.display=alerts.length?'':'none';refreshQuickResults(state);
   }
   function openSettings() {
     if (modal) { modal.remove(); modal = null; return; }
     var c = cfg();
     var fields = [
       ["url", "Sheet web app URL (Apps Script, ends in /exec)", c.url], ["key", "Upload key (same as the UPLOAD_KEY script property)", c.key], ["label", "Your name (optional)", c.label],
-      ["map", "Map to test, exactly as its tab is named in PLLRanked (blank = runner off)", RUNNER_MAP], ["startkey", "Custom baseline setup key (also used when the sheet has no runs)", RUNNER_START_KEY],
+ ["map", "Map to test, exactly as its tab is named in PLLRanked (blank = runner off)", RUNNER_MAP], ["startkey", "Custom baseline setup key (four-lap races may leave all four pit crew fields blank)", RUNNER_START_KEY],
       ["chassis", "Chassis when the plan row has none: formula or v1 capsule", RUNNER_CHASSIS], ["changes", "Changes during the race (optional), e.g. 3:pace=push;4:defend=on", RUNNER_CHANGES],
       ["seats", "Player seats in the test room (1 = only this account)", String(RUNNER_SEATS)], ["bots", "AI cars in the room (blank = game default)", RUNNER_BOTS], ["max", "Maximum races in normal sheet-plan mode (not comparison mode)", String(RUNNER_MAX_RACES)],
       ["points", "Standard setup points: car/driver/crew (must match the room)", RUNNER_POINTS],
@@ -2052,9 +2388,10 @@ var RK = (function () {
   }
   GM_registerMenuCommand("Settings (sheet connection and test runner)", openSettings);
   GM_registerMenuCommand("Test sheet connection", function () { testConnection(function (m) { ctlNote = m; try { alert(m); } catch (_) {} }); });
+  try { refreshCtl(); } catch (_) {}   // draw the real state at once (a paused campaign says Resume, not Start)
   setInterval(refreshCtl, 1000);
   GM_registerMenuCommand("Test runner: dry run (set up the lobby, do not start)", function () { runnerStart(true); });
-  GM_registerMenuCommand("Test runner: start", function () { runnerStart(false); });
+ GM_registerMenuCommand("Test runner: start", function () { openCampaignPreview(); });
   GM_registerMenuCommand("Test runner: stop", function () { rstop("stopped by you"); });
   GM_registerMenuCommand("Retry pending race upload", retryQueuedRun);
   GM_registerMenuCommand("Save pending race backup", savePendingBackup);
@@ -2095,7 +2432,6 @@ var RK = (function () {
       button.addEventListener("click", onClick);
       button.textContent = "PLL telemetry: Waiting for race";
     }
-    if (!button.isConnected) document.body.appendChild(button);
     if (!panel) {
       panel = document.createElement("div");
       panel.setAttribute("data-pll-ui", "1");
@@ -2129,7 +2465,7 @@ var RK = (function () {
     return keys.map(function (pair) {
       var v = obj && obj[pair[1]];
       return pair[0] + ":" + (v == null ? "?" : v);
-    }).join("  ");
+ }).join(" \x20");
   }
   function gameWarnings() {
     // Exclude our own panel so a previous warning cannot trigger itself.
@@ -2258,8 +2594,56 @@ var RK = (function () {
     element(box, "div", "Seconds are against the other cars in the same races (negative is faster). Weather cannot be forced, so weather results come only from races where it happened.", "color:#8f9ba9;font-size:11px;line-height:1.4;margin-top:8px");
   }
   var panelSig = "", panelBuiltAt = 0, panelEl = null;
+ var simpleReadouts=null, simpleDetails=null, simpleDetailPanel=null, simplePositions=[];
+ function simpleTrack(m) {
+ var h=rec&&rec.hello||{},len=Number((h.track||{}).length),a=m&&m.s;
+ if(!(len>0)||!Array.isArray(a))return;
+ a.forEach(function(pos,i){if(!Number.isFinite(pos))return;var prev=simplePositions[i]||{last:null,offset:0};if(prev.last!==null&&pos<prev.last-len/2)prev.offset+=len;prev.last=pos;prev.distance=pos+prev.offset;simplePositions[i]=prev;});
+ }
+ function openFullRaceDetails() {
+ if(!mount())return;if(!simpleReadouts)updatePanel();
+ if(simpleDetails){simpleDetails.open=true;panelInteractionAt=0;panelSig="";updateDetailedPanel(simpleDetailPanel);}
+ }
   function updatePanel() {
-    if (!mount() || document.hidden || Date.now() - panelInteractionAt < 1500) return;
+ if(!mount()||document.hidden)return;
+ if(!simpleReadouts){
+ panel.style.cssText="position:fixed;right:12px;bottom:12px;z-index:2147483646;padding:14px;background:#10151a;color:#f4f5f8;border:1px solid #39434e;border-radius:14px;width:340px;max-width:calc(100vw - 30px);max-height:75vh;overflow:auto;box-sizing:border-box;font:13px/1.45 system-ui;box-shadow:0 12px 40px #0009";
+ var hd=mk(panel,"div",null,"display:flex;justify-content:space-between;gap:8px;align-items:center");mk(hd,"strong","Race","font-size:15px");var chip=mk(hd,"span","Waiting","color:#aeb7c2;font-size:11px");
+ var track=mk(panel,"div","Waiting for a race","color:#aeb7c2;margin-top:6px");
+ var grid=mk(panel,"div",null,"display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px");
+ function stat(label){var box=mk(grid,"div",null,"");mk(box,"div",label,"font-size:11px;color:#9baab1");return mk(box,"div","—","font-weight:700;font-size:15px;margin-top:2px");}
+ var pos=stat("Position (estimated)"),lap=stat("Lap"),tyre=stat("Tyres to wear 100"),fuel=stat("Fuel");
+ var nitroLine=mk(panel,"div","Nitro: Off","border-top:1px solid #30343d;margin-top:12px;padding-top:10px;color:#c4ccd3;font-size:12px;overflow-wrap:anywhere");
+ mk(panel,"div","Tyre life is estimated to wear 100, a reference point.","color:#8f9ba9;font-size:11px;margin-top:6px");
+ simpleDetails=mk(panel,"details",null,"margin-top:12px;color:#aeb7c2");mk(simpleDetails,"summary","Show details","cursor:pointer;font-weight:650");simpleDetailPanel=mk(simpleDetails,"div",null,"margin-top:10px");
+ simpleDetails.addEventListener("toggle",function(){if(simpleDetails.open){panelInteractionAt=0;panelSig="";updateDetailedPanel(simpleDetailPanel);}});
+ simpleReadouts={chip:chip,track:track,pos:pos,lap:lap,tyre:tyre,fuel:fuel,nitro:nitroLine};
+ }
+ var h=rec&&rec.hello||{},live=!!rec&&!done&&!!lastMessage&&Date.now()-lastMessage<=5000,r=simpleReadouts;
+ r.chip.textContent=!rec?"Waiting":done?"Finished":live?"Live":"Paused";
+ r.chip.style.color=live?"#63f6a0":"#aeb7c2";
+ r.track.textContent=rec?((h.track&&h.track.name)||h.trackSlug||"Unknown track"):"Waiting for a race";
+ r.pos.textContent="—";r.lap.textContent="—";r.tyre.textContent="—";r.fuel.textContent="—";
+ r.nitro.textContent="Nitro: "+nitroDisplay();
+ if(live){
+ var idx=h.myIdx,len=Number((h.track||{}).length),me=simplePositions[idx];
+ if(Number.isInteger(idx)&&me&&Number.isFinite(me.distance)&&len>0){
+ var total=Number(h.laps),lap=Math.floor(me.distance/len)+1;if(Number.isInteger(total)&&total>0)lap=Math.min(total,lap);r.lap.textContent=lap+(Number.isInteger(total)&&total>0?"/"+total:"");
+ var dnf={};(rec.events||[]).forEach(function(e){if(e&&String(e.type||"").toLowerCase()==="dnf"&&Number.isInteger(e.racerIdx))dnf[e.racerIdx]=true;});
+ var others=simplePositions.filter(function(p,i){return p&&Number.isFinite(p.distance)&&!dnf[i];});if(!dnf[idx]&&others.length>0)r.pos.textContent="~P"+(1+others.filter(function(p){return p.distance>me.distance;}).length);
+ }
+ var estimate=tyreEstimate(),f=value("fuel",true),wx=value("wx",false),out=wx&&wx.out||{};
+ r.tyre.textContent=estimate?(estimate.reached?"100 reached":"~"+estimate.laps.toFixed(1)+" laps"):"Learning";
+ r.fuel.textContent=Number.isFinite(f)?String(f)+" laps":"Unknown";
+ if(Date.now()-warnAt>3000){warnCache=gameWarnings();warnAt=Date.now();}
+ }
+ if(simpleDetails.open)updateDetailedPanel(simpleDetailPanel);
+ }
+
+
+ function updateDetailedPanel(panel) {
+ if (!mount() || document.hidden || Date.now() - panelInteractionAt < 1500 || (document.activeElement && panel.contains(document.activeElement) && document.activeElement.tagName === "SELECT")) return;
+ var reportOpen = !!(panel.querySelector("details[data-section=report]") || {}).open, uploadsOpen = !!(panel.querySelector("details[data-section=uploads]") || {}).open;
     var rs0 = rget(), rn = recentTests();   // nothing on the panel changes while none of these do, so an idle panel is not rebuilt every 750 ms
     var sig = [rec ? rec.n : -1, done ? 1 : 0, !!rec && !done && !!lastMessage && Date.now() - lastMessage <= 5000 ? 1 : 0, appStatus, runStatus, runnerStatus, queueSummary(), rs0.on ? 1 : 0, rs0.paused ? 1 : 0, comparisonProgress(rs0), guideStatus, guide ? guide.races : "", mapGuideStatus, mapGuideAt, mapGuideBusy ? 1 : 0, rebuildNote, rn.length ? rn[0].id : "", rn.length, guideMapName(), rec && !done && warnCache.length ? warnCache.join("|") : ""].join("\u0001");
     if (sig === panelSig && panelEl === panel && panel.firstChild && Date.now() - panelBuiltAt < 15000) return;
@@ -2318,7 +2702,7 @@ var RK = (function () {
         if (wx && out.now === "dry" && (Number(wx.line)>0 || Number(wx.off)>0)) warnings.push("Rain has stopped, but the track may still be wet.");
         if (!warnings.length) warnings.push("Monitor tyres, fuel, weather and the game pit wall.");
         var advice=element(panel,"div","","background:#142a20;border:1px solid #365c48;border-left:3px solid #49e890;border-radius:9px;padding:8px 11px;margin-top:8px");
-        warnings.forEach(function(w){ element(advice,"div","•  "+w,"padding:4px 0;color:#e6f4eb;line-height:1.4;overflow-wrap:anywhere"); });
+ warnings.forEach(function(w){ element(advice,"div","• \x20"+w,"padding:4px 0;color:#e6f4eb;line-height:1.4;overflow-wrap:anywhere"); });
       }
       var stats=h.youStats||{}, car=stats.stats||{}, driver=stats.driver||{}, crew=stats.crew||{};
       var setup=element(panel,"details","","margin-top:16px;color:#d7dde3");
@@ -2352,17 +2736,157 @@ var RK = (function () {
         var st=x.setup||{};
         if (st.Engine != null || st.Handling != null) element(box,"div","Engine " + (st.Engine == null ? "?" : st.Engine) + " · Handling " + (st.Handling == null ? "?" : st.Handling),"color:#b6c2c8;margin-top:3px");
         element(box,"div","Opponents: " + (x.opponents && x.opponents.length ? x.opponents.join(", ") : "Unknown"),"color:#9baab1;margin-top:3px;overflow-wrap:anywhere");
+ if (x.dnfReview) {
+ var d = x.dnfReview;
+ element(box,"div","DNF: " + d.reason + " · " + d.window,"color:#f0c46b;margin-top:5px");
+ [ ["Health",d.health], ["Damage",d.damage] ].forEach(function (p) { if (p[1]) element(box,"div",p[0] + " " + p[1].first + " → " + p[1].last + " (range " + p[1].min + "–" + p[1].max + "; " + p[1].samples + " readings)","color:#b6c2c8;margin-top:3px"); });
+ }
+
+
       });
     }
+ var report = element(panel,"details","","margin-top:15px"); report.setAttribute("data-section","report"); report.open = reportOpen;
+ element(report,"summary","Compare saved tests","cursor:pointer;font-weight:700;color:#d7dde3");
+ {
+ var filters = GM_getValue("pll_report_filters_v1", {}); if (!filters || typeof filters !== "object") filters = {};
+ [["track","Track"],["laps","Laps"],["weather","Weather"]].forEach(function (f) {
+ var vals = recent.map(function (x) { return String(x[f[0]] == null ? "Unknown" : x[f[0]]); }).filter(function (v,i,a) { return a.indexOf(v) === i; }).sort();
+ var label = element(report,"label",f[1]+" ","display:block;margin-top:8px;color:#aeb7c2");
+ var select = element(label,"select","","background:#1d2128;color:#f4f5f8;border:1px solid #4a4f5a;border-radius:6px;padding:4px");
+ var all = element(select,"option","All"); all.value = "";
+ vals.forEach(function (v) { var o=element(select,"option",v); o.value=v; });
+ select.value = filters[f[0]] || "";
+ select.addEventListener("change",function () { filters[f[0]]=select.value; GM_setValue("pll_report_filters_v1",filters); select.blur(); panelInteractionAt=0; panelSig=""; updatePanel(); });
+ });
+ var filtered = recent.filter(function (x) { return ["track","laps","weather"].every(function (k) { return !filters[k] || String(x[k] == null ? "Unknown" : x[k]) === filters[k]; }); });
+ element(report,"div",filtered.length + " confirmed result(s) on this browser. Groups keep track, laps, weather and complete setup separate.","color:#9baab1;margin-top:8px;font-size:11px");
+ function showGroup(parent,g) {
+ var s=g.setup, avg=g.medians.length ? g.medians.reduce(function(a,b){return a+b;},0)/g.medians.length : null;
+ var b=element(parent,"div","","margin-top:8px;padding:8px;border:1px solid #303a42;border-radius:8px");
+ element(b,"div",(g.track||"Unknown")+" · "+(g.laps==null?"?":g.laps)+" laps · "+(g.weather||"Unknown")+(g.changed?" (changed)":""),"font-weight:700");
+ element(b,"div","Engine "+(s.Engine==null?"?":s.Engine)+" · Handling "+(s.Handling==null?"?":s.Handling)+" · "+g.races+" race(s)","color:#b6c2c8;margin-top:3px");
+ element(b,"div","Tyre "+(s["Tire Compound"] || "?")+" · Chassis "+(s["Car type"] || "?")+" · Strategy "+(s.Strategy || "?")+" · Pace "+(s["Pace mode"] || "?")+" · Defend "+(s.Defend || "?"),"color:#b6c2c8;margin-top:3px;overflow-wrap:anywhere");
+ var details=element(b,"details","","margin-top:4px;color:#9baab1;font-size:11px");
+ element(details,"summary","Full recorded setup","cursor:pointer");
+ element(details,"div",Object.keys(s).map(function(k){return k+": "+(s[k]===null || s[k]===undefined || s[k]===""?"unknown":String(s[k]));}).join(" · "),"overflow-wrap:anywhere");
+ element(b,"div","DNFs "+g.dnfs+"/"+g.known+" known · clean-lap median average "+(avg===null?"unavailable":avg.toFixed(3)+"s ("+g.medians.length+" races"+(g.medians.length<3?", few samples":"")+")"),"color:#b6c2c8;margin-top:3px");
+ }
+ comparisonGroups(filtered).slice(0,30).forEach(function(g){showGroup(report,g);});
+ var lastReport=GM_getValue("pll_last_comparison_report_v1",null);
+ if(lastReport && lastReport.sessionId) {
+ var session=GM_getValue("pll_comparison_records_"+lastReport.sessionId,[]); if(!Array.isArray(session)) session=[];
+ element(report,"div","LAST COMPLETED TEST · "+session.length+"/"+lastReport.total+" confirmed", "color:#84e7a9;font-weight:700;margin-top:14px");
+ if(session.length<lastReport.total) element(report,"div","Some confirmed details are unavailable on this browser.","color:#edb512;font-size:11px");
+ comparisonGroups(session).forEach(function(g){showGroup(report,g);});
+ }
+ }
     section("Recording & runner");
     row(panel,"Spreadsheet",appStatus);
     row(panel,"Upload queue",queueSummary());
+ var uploads=element(panel,"details","","margin-top:10px"); uploads.setAttribute("data-section","uploads"); uploads.open=uploadsOpen;
+ element(uploads,"summary","Individual upload status","cursor:pointer;font-weight:700;color:#d7dde3");
+ {
+ var pending=readRunQueue(), receipts=GM_getValue(RUN_RECEIPTS_KEY,[]); if(!Array.isArray(receipts)) receipts=[];
+ pending.forEach(function(j) { row(uploads,j.id,({queued:"Queued",waiting:"Waiting to retry",inflight:"Sending",uncertain:"Unconfirmed; check sheet",review:"Needs review", "needs-data":"Needs recovery"}[j.state] || j.state) + (j.reason ? ": "+j.reason : "")); });
+ receipts.filter(function(r){return !pending.some(function(j){return j.id===r.id;});}).slice(0,20).forEach(function(r){row(uploads,r.id,"Saved · "+(r.track||"track unknown"));});
+ if(!pending.length && !receipts.length) element(uploads,"div","No upload history on this browser.","color:#9baab1");
+ }
     if(runStatus) row(panel,"Runs",runStatus);
     if(runnerAvailable() || rget().on || rget().paused) row(panel,"Test runner",runnerStatus);
     if(rget().recovered) row(panel,"Worked around",rget().recovered + " problem" + (rget().recovered > 1 ? "s" : "") + " so far; last: " + (((rget().log || [])[(rget().log || []).length - 1] || {}).why || ""));
     if(rget().compare) row(panel,"Progress",comparisonProgress(rget()));
     element(panel,"div","Use the separate runner controls to start, stop or change settings.","color:#8f9ba9;font-size:11px;margin-top:10px;line-height:1.4");
   }
+ // Nitro is off until selected. Commands are learned from one manually confirmed
+ // private-race activation, then reused; no unverified input is sent to the game.
+ var campaignNitroPending = null, campaignNitroConfirmed = false;
+ var nitroMode = GM_getValue("pll_nitro_mode_v1", "off"), nitroStatus = "Nitro off";
+ if (["off", "test"].indexOf(nitroMode) < 0) nitroMode = "off";
+ var nitroLearning = false, nitroCandidate = null, nitroPending = null, nitroPrev = null, nitroLastLap = null, nitroRaceBlocked = false, nitroTarget = null, nitroSending = false;
+ function nitroModeLabel() { return "Nitro: " + (nitroMode === "test" ? "Test" : "Off"); }
+ function cycleNitroMode() {
+ nitroMode = nitroMode === "off" ? "test" : "off";
+ GM_setValue("pll_nitro_mode_v1", nitroMode); nitroPrev = null; nitroRaceBlocked = false;
+ nitroStatus = nitroMode === "off" ? "Nitro off" : nitroModeLabel() + " · waiting for eligible race";
+ }
+ function resetNitroRace() {
+ campaignNitroPending = null; campaignNitroConfirmed = false;
+ nitroLearning = false; nitroCandidate = null; nitroPending = null; nitroPrev = null; nitroLastLap = null; nitroRaceBlocked = false;
+ nitroTarget = rec ? finalStraight(rec.hello) : null;
+ nitroStatus = nitroMode === "off" ? "Nitro off" : nitroTarget ? nitroModeLabel() + " · waiting for eligible race" : "Nitro: track geometry unavailable";
+ }
+ function finalStraight(h) {
+ var t = h && h.track || {}, len = Number(t.length), ss = t.s, curve = t.curvature, start = h && h.startS != null ? Number(h.startS) : NaN;
+ if (!Number.isFinite(start) && Array.isArray(ss) && Number.isInteger(t.startIdx)) start = Number(ss[t.startIdx]);
+ if (!Number.isFinite(len) || len <= 0 || !Number.isFinite(start) || start < 0 || start >= len || !Array.isArray(ss) || !Array.isArray(curve) || ss.length !== curve.length || ss.length < 50) return null;
+ var last = -1, prior = -1, valid = 0;
+ for (var i = 0; i < ss.length; i++) {
+ var d = ss[i], c = curve[i];
+ if (!Number.isFinite(d) || !Number.isFinite(c) || d < prior || d < 0 || d > len + 1) return null;
+ prior = d; valid++;
+ var rel = ((d - start + len) % len) / len;
+ if (rel >= 0.55 && Math.abs(c) >= 0.006 && rel > last) last = rel;
+ }
+ if (valid < 50 || last < 0 || 1 - last < 0.02) return null;
+ return len * (last + Math.min(0.008, (1 - last) * 0.3));
+ }
+ function eligibleNitroRace(h, mode) {   // "runner": the test runner's own rooms (open or private, never a ranked race); "test": the manual Nitro: Test button, private rooms only
+ if (!h) return false;
+ if (mode === "runner") return String(h.kind || "").toLowerCase() !== "ranked";
+ var priv = String(h.visibility || "").toLowerCase() === "private";
+ return mode === "test" && priv;
+ }
+ function validNitroCommand(m) {
+ if (!m || typeof m !== "object" || Array.isArray(m)) return false;
+ var keys = Object.keys(m);
+ if (m.type === "nitro") return keys.length === 1;
+ return m.type === "input" && keys.length === 2 && keys.indexOf("nitro") >= 0 && (m.nitro === true || m.nitro === 1);
+ }
+ function beginNitroLearning() {
+ if (!rec || done || !eligibleNitroRace(rec.hello, "test") || Date.now() - lastMessage > 5000) { nitroStatus = "Start a private test race, then press Learn nitro"; return; }
+ nitroLearning = true; nitroCandidate = null;
+ nitroStatus = "Learning: press the game's Nitro button once";
+ }
+ function nitroObservePageInput(m) {
+ if (!nitroLearning || nitroSending || !rec || done || !eligibleNitroRace(rec.hello, "test") || !validNitroCommand(m)) return;
+ nitroCandidate = { msg: JSON.parse(JSON.stringify(m)), at: Date.now() };
+ nitroStatus = "Nitro pressed; waiting for game confirmation";
+ }
+ function nitroOnEvent(e) {
+ if (!e || String(e.type || "").toLowerCase() !== "nitro" || !rec || e.racerIdx !== rec.hello.myIdx) return;
+ if (nitroCandidate && nitroLearning && Date.now() - nitroCandidate.at < 5000) {
+ try { GM_setValue("pll_nitro_command_v1", nitroCandidate.msg); nitroStatus = "Nitro learned from a confirmed private-race activation"; }
+ catch (_) { nitroStatus = "Could not save the learned nitro control"; }
+ nitroLearning = false; nitroCandidate = null;
+ if (/^Learning:/.test(ctlNote)) ctlNote = nitroStatus;
+ }
+ if (nitroPending && Date.now() - nitroPending.at < 5000) { nitroStatus = "Nitro confirmed on lap " + (nitroPending.lap + 1); nitroPending = null; }
+ if (campaignNitroPending && Date.now() - campaignNitroPending < 5000) { campaignNitroConfirmed = true; campaignNitroPending = null; }
+ }
+ function nitroOnSnapshot(m) {
+ if (!rec || done || nitroMode === "off" || nitroRaceBlocked) return;
+ if (nitroPending && Date.now() - nitroPending.at > 5000) { nitroStatus = "Nitro unconfirmed; paused for this race"; nitroRaceBlocked = true; nitroPending = null; return; }
+ var h = rec.hello || {}, idx = h.myIdx, len = Number((h.track || {}).length), s = Array.isArray(m.s) && m.s[idx], tick = Number(m.tick);
+ var runner = rget(); if (runner.on && runner.stage === "racing" && runner.plan && runner.plan.nitro) { nitroStatus = "Nitro: test campaign controls nitro"; nitroPrev = null; return; }
+ if (!eligibleNitroRace(h, nitroMode)) { nitroStatus = nitroModeLabel() + " · waiting for matching race"; nitroPrev = null; return; }
+ if (!nitroTarget) { nitroStatus = "Nitro: final straight could not be identified"; return; }
+ if (!Number.isInteger(idx) || !Number.isFinite(s) || !Number.isFinite(tick) || !Number.isFinite(len) || len <= 0) { nitroPrev = null; return; }
+ var old = nitroPrev; nitroPrev = { s:s, tick:tick, at:Date.now() };
+ if (!old || tick <= old.tick || Date.now() - old.at > 2000 || s < old.s || s - old.s > len * 0.1) return;
+ var lap = Math.floor((s - nitroTarget) / len), before = Math.floor((old.s - nitroTarget) / len);
+ if (lap < 0 || lap <= before || lap === nitroLastLap) return;
+ if (Number.isInteger(h.laps) && lap >= h.laps) return;
+ nitroLastLap = lap;
+ var charge = value("nitro", true), pit = value("pit", true);
+ if (!raceLivePhase() || !Number.isFinite(charge) || charge < 1 || pit !== 0 || nitroPending) { nitroStatus = "Nitro skipped: race, charge or pit state unavailable"; return; }
+ var command = GM_getValue("pll_nitro_command_v1", null);
+ if (!validNitroCommand(command)) { nitroStatus = "Nitro skipped: learn the control in a private test first"; return; }
+ nitroPending = { lap:lap, at:Date.now() }; nitroSending = true;
+ try {
+ if (!sendInput(command, "auto-nitro")) { nitroPending = null; nitroRaceBlocked = true; nitroStatus = "Nitro control unavailable; paused for this race"; }
+ else nitroStatus = "Nitro sent at estimated final straight; awaiting confirmation";
+ } finally { nitroSending = false; }
+ }
   var gameWs = null;
   var nativeSend = NativeWS.prototype.send;
   function adopt(ws, url) {   // listen to the game's race socket; works for one made after this script and, through send(), for one the page opened before it
@@ -2376,7 +2900,7 @@ var RK = (function () {
   NativeWS.prototype.send = function (data) {   // every input the game's own page sends (your clicks) or this script sends (the test runner) is kept with the race, so the strategy, pace and defend settings are known
     try {
       if (!this.__pll) adopt(this);
-      if (this.__pll) { var m = typeof data === "string" ? JSON.parse(data) : null; if (m && m.type === "input" && rec && !done) rec.inputs.push({ at: Date.now(), tick: rec.snapshots.length ? rec.snapshots[rec.snapshots.length - 1].tick : null, msg: m, by: runnerSending || "page" }); }
+ if (this.__pll) { var m = typeof data === "string" ? JSON.parse(data) : null; if (m && m.type === "input" && rec && !done) rec.inputs.push({ at: Date.now(), tick: rec.snapshots.length ? rec.snapshots[rec.snapshots.length - 1].tick : null, msg: m, by: runnerSending || "page" }); if (m && !runnerSending && !nitroSending) nitroObservePageInput(m); }
     } catch (_) {}
     return nativeSend.apply(this, arguments);
   };

@@ -16,7 +16,12 @@ def recs():
     a["hello"]["myIdx"] = 0
     a["hello"]["racers"][0]["model"] = "formula"
     a["inputs"] = [{"at": 5000, "msg": {"type": "input", "pace": "push"}}, {"at": 5100, "msg": {"type": "input", "defend": False}}]
-    a["finish"] = {"results": [{"racerIdx": 0, "finishPos": 1, "bestLap": 9.9, "stops": 1}, {"racerIdx": 1, "finishPos": 2, "bestLap": 10.5, "dnf": False}]}
+    a["finish"] = {"results": [{"racerIdx": 0, "finishPos": 2, "bestLap": 9.9, "stops": 1, "dnf": True, "dnfReason": "Engine failure"}, {"racerIdx": 1, "finishPos": 1, "bestLap": 10.5, "dnf": False}]}
+    a["events"] = list(a.get("events") or []) + [{"type": "dnf", "racerIdx": 0, "t": 60.0}]
+    for k, s in enumerate(a["snapshots"]):
+        if k % 5 == 0:
+            s["hp"] = [100 - k * 0.01, 90 - k * 0.02]; s["dmg"] = [k * 0.001, k * 0.003]
+    a["notes"] = ["pit: tyres at 70% wear", "nitro: armed for the straight"]
     b = _fake_race([10, 10, 10], [11, 11, 11])
     b["hello"]["perspectives"] = [{"idx": 1, "youStats": {"stats": {"engine": 5}, "tyres": "Hard", "fuelStart": 9}}]
     return [a, b]

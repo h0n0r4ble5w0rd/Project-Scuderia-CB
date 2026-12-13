@@ -13,7 +13,7 @@ window.GM_getValue=(k,d)=>(k in window.__store?window.__store[k]:d);window.GM_se
 window.GM_registerMenuCommand=()=>{};window.unsafeWindow=window;sessionStorage.setItem("nav",String(Number(sessionStorage.getItem("nav")||0)+1));window.__posts=[];
 window.GM_xmlhttpRequest=o=>{const b=JSON.parse(o.data);window.__posts.push(b);const a=b.action;let r;
   if(a==="ping")r={ok:true,version:"x",raceReceiptVersion:1,sheet:"PLLRanked",rig:true};
-  else if(a==="runs"){const q=window.__replies||[];r=q.length>1?q.shift():(q[0]||{ok:true,added:1,duplicates:0,errors:[]})}
+  else if(a==="runs"){const q=window.__replies||[];r=q.length>1?q.shift():(q[0]||{ok:true,added:1,duplicates:0,errors:[]});if(r&&r.raceId==="whatever")r=Object.assign({},r,{raceId:b.raceId})}   // 5.8 checks the receipt names this very race
   else if(a==="next")r=window.__next||{ok:true,none:true};
   else r={ok:true};
   setTimeout(()=>o.onload({status:200,responseText:JSON.stringify(r)}),5)};
@@ -22,7 +22,7 @@ const runner = (o) => JSON.stringify(Object.assign({ on: true, stage: "racing", 
 // the runner reloads the page on purpose, so a read that lands in the middle of a reload is tried again once the new page is up
 const again = async (p, f) => { for (let i = 0; ; i++) { try { return await f(); } catch (e) { if (i >= 5 || !/context was destroyed|navigation/i.test(String(e && e.message))) throw e; await p.waitForLoadState("domcontentloaded").catch(() => {}); await p.waitForTimeout(150); } } };
 const stored = (p) => again(p, () => p.evaluate(() => { const s = JSON.parse(sessionStorage.getItem("st") || "{}"); return { runner: JSON.parse(s.pll_runner || "{}"), queue: s.pll_run_upload_queue_v1 || [] }; }));
-const ui = (p) => again(p, () => p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join("\n")));
+const ui = (p) => again(p, async () => { await p.evaluate(() => { document.querySelectorAll("[data-pll-ui] details").forEach(d => { d.open = true; }); }); await p.waitForTimeout(1200); return p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join("\n")); });   // 5.8: status lines sit under "Show details"
 (async () => {
   const b = await chromium.launch();
   const open = async (initial, body, url, load) => {
@@ -49,7 +49,7 @@ const ui = (p) => again(p, () => p.evaluate(() => [...document.querySelectorAll(
   await feed(p); let s = await stored(p), t = await ui(p);
   assert.match(t, /Run upload: 1 run\(s\) written \(already on the sheet\)/, t); assert.doesNotMatch(t, /rejected|check the race ID/); assert.deepStrictEqual(s.queue, []); assert.deepStrictEqual(p.errs, []);
   // 2. added, with an error from a step after the row was written: saved, the remark is shown as a note
-  p = await open(base); await p.evaluate(() => { window.__replies = [{ ok: true, added: 1, duplicates: 0, errors: ["plan tick: Exception: boom"] }]; });
+  p = await open(base); await p.evaluate(() => { window.__replies = [{ ok: true, raceReceiptVersion: 1, raceId: "whatever", added: 1, duplicates: 0, errors: ["plan tick: Exception: boom"] }]; });
   await feed(p); s = await stored(p); t = await ui(p);
   assert.match(t, /Run upload: 1 run\(s\) written.*\(note: plan tick/s, t); assert.deepStrictEqual(s.queue, []);
   // 3. a refused result stays queued for a look, and the next race still goes through behind it
@@ -57,7 +57,7 @@ const ui = (p) => again(p, () => p.evaluate(() => [...document.querySelectorAll(
   await feed(p); s = await stored(p); t = await ui(p);
   assert.strictEqual(s.queue.length, 1); assert.strictEqual(s.queue[0].state, "review"); assert.match(t, /Run upload rejected: sheet reported: Albert Park/);
   await feed(p); s = await stored(p); t = await ui(p);
-  assert.match(t, /Sheet: Run upload: 1 run\(s\) written/, "the second race was sent although the first one is waiting for a look: " + t); assert.strictEqual(s.queue.length, 1, "only the refused one is left"); assert.strictEqual(s.queue[0].state, "review");
+  assert.match(t, /Run upload: 1 run\(s\) written/, "the second race was sent although the first one is waiting for a look: " + t); assert.strictEqual(s.queue.length, 1, "only the refused one is left"); assert.strictEqual(s.queue[0].state, "review");
   // 3b. Retry upload sends the parked one again (now the sheet accepts it)
   await p.evaluate(() => { window.__replies = [{ ok: true, added: 1, duplicates: 0, errors: [] }]; });
   await p.evaluate(() => [...document.querySelectorAll("[data-pll-ui] button")].find(b => b.textContent === "Retry upload").click()); await p.waitForTimeout(1500);
@@ -75,7 +75,7 @@ const ui = (p) => again(p, () => p.evaluate(() => [...document.querySelectorAll(
   p = await open(Object.assign({}, base, { pll_runner: runner({ t: Date.now() - 100000 }) }), "<button>Create room</button>", "/live", "auto");
   await p.waitForTimeout(tickWait + 1500); s = await stored(p); t = await ui(p);
   assert.strictEqual(s.runner.on, true, JSON.stringify(s.runner)); assert.strictEqual(s.runner.fails.nosignal, 1); assert.strictEqual(s.runner.log[0].kind, "nosignal"); assert.ok(s.runner.stage !== "racing", "stage: " + s.runner.stage);
-  assert.ok(Number(await p.evaluate(() => sessionStorage.getItem("nav"))) >= 2, "it loaded a fresh page"); assert.match(t, /worked around 1 problem \(last: nosignal\)/, t);
+  assert.ok(Number(await p.evaluate(() => sessionStorage.getItem("nav"))) >= 2, "it loaded a fresh page"); assert.match(t, /Worked around\s+1 problem so far; last: \S/, t);
   // 6. ...and when that keeps happening it still stops, saying what kept happening
   p = await open(Object.assign({}, base, { pll_runner: runner({ t: Date.now() - 100000, fails: { nosignal: 2 } }) }), "<button>Create room</button>", "/live", "auto");
   await p.waitForTimeout(tickWait); s = await stored(p);

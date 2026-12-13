@@ -8,7 +8,7 @@ async function page(b, init) {
   await p.addInitScript(init); await p.goto("https://racing.mdesigns.dk/live"); p.errs = errs; return p;
 }
 const gm = `window.__store={pll_app_url:"${URL}",pll_app_key:"k"};window.GM_getValue=(k,d)=>(k in window.__store?window.__store[k]:d);window.GM_setValue=(k,v)=>{window.__store[k]=v};window.GM_registerMenuCommand=(n,f)=>{(window.__menu=window.__menu||{})[n]=f};window.unsafeWindow=window;`;
-const ctlText = p => p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].filter(e => /PLL auto runner/.test(e.innerText)).map(e => e.innerText).join("\n"));
+const ctlText = p => p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].filter(e => /PLL Assistant/.test(e.innerText)).map(e => e.innerText).join("\n"));
 const clickCtl = (p, label) => p.evaluate(l => [...document.querySelectorAll("[data-pll-ui] button")].find(b => b.textContent === l).click(), label);
 (async () => {
   const b = await chromium.launch();
@@ -45,11 +45,11 @@ const clickCtl = (p, label) => p.evaluate(l => [...document.querySelectorAll("[d
   const st = await p.evaluate(() => window.__store);
   assert.strictEqual(st.pll_app_url, "https://script.google.com/a/macros/team.example.com/s/AKfycbW_1/exec"); assert.strictEqual(st.pll_app_key, "secret");
   assert.strictEqual(st.pll_run_map, "Albert Park Circuit"); assert.strictEqual(st.pll_run_direct, true); assert.strictEqual(st.pll_run_max, 3);
-  assert.match(await ctlText(p), /map: Albert Park Circuit/);
+  assert.match(await ctlText(p), /Albert Park Circuit/);
   // 7. the runner buttons say what is missing instead of doing nothing
   p = await page(b, gm.replace('pll_app_url:"' + URL + '",pll_app_key:"k"', "") + `window.GM_xmlhttpRequest=()=>{};`);
-  await p.evaluate(src); await p.waitForTimeout(900); await clickCtl(p, "Start new");
-  assert.match(await ctlText(p), /needs the sheet URL and key \(Settings\) and the map to test \(Settings\)/);
+  await p.evaluate(src); await p.waitForTimeout(900); await clickCtl(p, "Start a new test");
+  assert.match(await ctlText(p), /Set the map and sheet connection in Settings first/);
   // 8. a socket the page opened BEFORE the script ran is picked up as soon as it sends
   p = await page(b, gm + `window.GM_xmlhttpRequest=()=>{};window.WebSocket=class{constructor(u){this.url=u;this.readyState=1;this.L=[];window.__ws=this}addEventListener(t,f){this.L.push(f)}send(d){window.__sent=(window.__sent||[]).concat(d)}};window.__early=new WebSocket("wss://racing.mdesigns.dk/rt?room=E");`);
   await p.evaluate(src);
@@ -59,7 +59,7 @@ const clickCtl = (p, label) => p.evaluate(l => [...document.querySelectorAll("[d
   // 9. no GM_ functions at all (a reformatted copy, another manager): the script still loads and keeps its settings
   p = await page(b, `window.GM_xmlhttpRequest=undefined;`);
   await p.evaluate(src); await p.waitForTimeout(900);
-  assert.deepStrictEqual(p.errs, []); assert.match(await ctlText(p), /PLL auto runner/);
+  assert.deepStrictEqual(p.errs, []); assert.match(await ctlText(p), /PLL Assistant/);
   await clickCtl(p, "Settings"); await p.evaluate(() => { document.querySelectorAll("[data-pll-ui] input")[3].value = "Monza"; });
   await p.evaluate(() => { document.querySelectorAll("[data-pll-ui] input")[0].value = "https://script.google.com/macros/s/AKfycbX_1/exec"; document.querySelectorAll("[data-pll-ui] input")[1].value = "kk"; });
   await clickCtl(p, "Save"); assert.strictEqual(await p.evaluate(() => localStorage.getItem("pll_gm_pll_run_map")), '"Monza"');
@@ -70,6 +70,6 @@ const clickCtl = (p, label) => p.evaluate(l => [...document.querySelectorAll("[d
   // 11. a runner left on by an old session does not start moving on its own
   p = await page(b, gm + `window.GM_xmlhttpRequest=()=>{};window.__store.pll_runner=JSON.stringify({on:true,stage:"racing",count:0,t:Date.now()-3*3600*1000});`);
   await p.evaluate(src); await p.waitForTimeout(3500);
-  assert.match(await ctlText(p), /Runner: off/);
+  assert.match(await ctlText(p), /OFF/);
   console.log("recorder connection test ok"); await b.close();
 })().catch(e => { console.error(e); process.exit(1); });

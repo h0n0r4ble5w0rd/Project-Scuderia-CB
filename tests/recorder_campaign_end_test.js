@@ -27,7 +27,7 @@ const goodItems = [{ key: K, tag: "Engine +0", offset: 0, laps: 4 }, { key: K, t
 const item = { key: K, tag: "Engine +0", idx: 0, wx: "", filler: false, planId: "Engine +0, run 1/2" };
 const runner = (o) => JSON.stringify(Object.assign({ on: true, stage: "racing", count: 0, t: Date.now(), runId: "x", prev: "", laps: 4, item, compare: comp(goodItems) }, o));
 const stored = (p) => p.evaluate(() => { const s = JSON.parse(sessionStorage.getItem("st") || "{}"); return { runner: JSON.parse(s.pll_runner || "{}"), queue: s.pll_run_upload_queue_v1 || [], receipts: s.pll_run_upload_receipts_v1 || [] }; });
-const ui = (p) => p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join("\n"));
+const ui = async (p) => { await p.evaluate(() => { document.querySelectorAll("[data-pll-ui] details").forEach(d => { d.open = true; }); }); await p.waitForTimeout(1200); return p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join("\n")); };   // 5.8: status lines sit under "Show details"
 (async () => {
   const b = await chromium.launch();
   const open = async (initial, hook) => {
@@ -55,7 +55,7 @@ const ui = (p) => p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]"
   assert.strictEqual(s.queue.length, 0, "nothing is left waiting"); assert.strictEqual(s.receipts.length, 1, "the race has its receipt");
   assert.strictEqual(s.runner.count, 1, "the runner counted the race: " + JSON.stringify(s.runner)); assert.notStrictEqual(s.runner.stage, "racing");
   assert.ok(!s.runner.fails || !s.runner.fails.save, "no 'lost race' was worked around: " + JSON.stringify(s.runner.fails));
-  assert.match(t, /Sheet: Run upload: 1 run\(s\) written/, "the status line says the race was written: " + t);
+  assert.match(t, /Run upload: 1 run\(s\) written/, "the status line says the race was written: " + t);
   assert.doesNotMatch(t, /Earlier race/, "the race's own message is not filed under an earlier race");
   const ctx = await p.evaluate(() => window.__pllRec && window.__pllRec.testContext);
   assert.ok(ctx && ctx.campaign === "all" && ctx.tag === "Engine +0" && ctx.setupIndex === 1, "the race carries its test note: " + JSON.stringify(ctx));

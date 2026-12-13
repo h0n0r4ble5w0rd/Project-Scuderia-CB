@@ -29,7 +29,7 @@ async function open(b, extra, reply) {
   }, [URL, extra || {}, reply]);
   await p.goto("https://racing.mdesigns.dk/live"); await p.evaluate(src); await p.waitForTimeout(900); return p;
 }
-const all = p => p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join("\n"));
+const all = async p => { await p.evaluate(() => { document.querySelectorAll("[data-pll-ui] details").forEach(d => { d.open = true; }); }); await p.waitForTimeout(1200); return p.evaluate(() => [...document.querySelectorAll("[data-pll-ui]")].map(e => e.innerText).join("\n")); };   // 5.8: sections sit under "Show details"
 const click = (p, label) => p.evaluate(l => [...document.querySelectorAll("[data-pll-ui] button")].find(b => b.textContent === l).click(), label);
 (async () => {
   const b = await chromium.launch();

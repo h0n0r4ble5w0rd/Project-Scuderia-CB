@@ -187,3 +187,9 @@ Found on a real two-browser run (one account per map): both runners stopped, for
 - **One look for every sheet:** grey bold header row, frozen top row, set widths, tab colour (orange = data in, green = computed, dark grey = guides, mid grey = system; driver tabs by team colour). Applied by hand to PLLRanked (also reordered), PLLStats, PLLTrack, PLLDrivers. The app now gives a new driver tab the same look (`pll_driver_page.format_requests`).
 - Tests: `tests/test_release.py`, `tests/test_offload.py`.
 
+## The app builds again, a steadier test runner, tidier sheets (alpha.77)
+- **Why the app was down:** the host stopped at "Error installing requirements". The dependency lock still carried an older project name, so the locked install refused it. The name in the lock now matches `pyproject.toml`; no package version moved. If the host ever says the lockfile needs to be updated, run `uv lock` and commit `uv.lock`.
+- Recorder 5.8 (`tools/pll_recorder.user.js`, core in `tools/pll_runner_core.js`): campaign preview, insights, nitro learning, early-finish review. The runner's tactics work in the open rooms it tests in; a stopped runner shows its reason.
+- Sheet script alpha.77 (`tools/pll_upload.gs`): a receiver for ranked-race results (own `Ranked` tab in the test workbook), the finished-row fix on the Plan tab, and house formatting for every tab it creates.
+- The leftover `use_container_width` arguments in the app now use `width="stretch"`.
+

@@ -3393,24 +3393,24 @@ def insights_panel():
         noise = TL.noise_floor(runs)
         st.caption(f"{len(runs)} runs, {sum(1 for r in runs if r['disturbed'])} with contact, damage or a DNF (set aside when a setup has other runs). Noise floor " + (f"{noise:.3f} s." if noise is not None else "not known yet."))
         st.markdown("**Setups, best first**")
-        st.dataframe(INS.per_setup(runs, noise), use_container_width=True, hide_index=True)
+        st.dataframe(INS.per_setup(runs, noise), width="stretch", hide_index=True)
         c1, c2 = st.columns(2)
         with c1:
             st.markdown("**What moves pace** (rank correlation with lap time)")
             d = INS.pace_drivers(runs)
-            st.dataframe(d, use_container_width=True, hide_index=True) if d else st.caption("Needs 8 or more runs with these fields.")
+            st.dataframe(d, width="stretch", hide_index=True) if d else st.caption("Needs 8 or more runs with these fields.")
             st.markdown("**Car models**")
             g = INS.by_group(runs, "Car model")
-            st.dataframe(g, use_container_width=True, hide_index=True) if g else st.caption("No car model recorded yet.")
+            st.dataframe(g, width="stretch", hide_index=True) if g else st.caption("No car model recorded yet.")
         with c2:
             st.markdown("**Best setup per weather**")
             w = INS.weather_leaders(runs, noise)
-            st.dataframe(w, use_container_width=True, hide_index=True) if w else st.caption("Needs two runs of one setup in one weather.")
+            st.dataframe(w, width="stretch", hide_index=True) if w else st.caption("Needs two runs of one setup in one weather.")
             st.markdown("**Risks**")
             r = INS.risks(runs)
-            st.dataframe(r, use_container_width=True, hide_index=True) if r else st.caption("None flagged.")
+            st.dataframe(r, width="stretch", hide_index=True) if r else st.caption("None flagged.")
         st.markdown("**Is every field being filled?**")
-        st.dataframe(INS.coverage(runs), use_container_width=True, hide_index=True)
+        st.dataframe(INS.coverage(runs), width="stretch", hide_index=True)
 
 
 def tab_telemetry(d):
@@ -5506,7 +5506,7 @@ def _main(pov=None):
                 try:
                     pop = st.popover("Account", width="stretch")
                 except TypeError:
-                    pop = st.popover("Account", use_container_width=True)
+                    pop = st.popover("Account", width="stretch")
                 with pop:  # drops down with Profile, Account settings and Log out
                     st.button(lbl("👤", "My profile"), key="pill_profile", width="stretch", on_click=_open_profile, args=("Overview",))
                     if st.session_state.get("user") or (beta_on() and is_admin()):

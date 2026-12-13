@@ -289,6 +289,19 @@ var RK = (function () {
     }
     return out;
   }
+ // Keep observations separate from the game's stated reason: they do not establish a cause.
+ function dnfReview(rec, idx, finish) {
+ var snaps = sortedSnaps(rec), rate = Number((rec.hello || {}).tickRate) || 30;
+ var event = (rec.events || []).filter(function (e) { return e && String(e.type).toLowerCase() === "dnf" && e.racerIdx === idx && isNum(e.t); })[0];
+ var tick = event ? event.t * rate : null, first = snaps.length ? snaps[0].tick : 0, last = snaps.length ? snaps[snaps.length - 1].tick : 0;
+ var timed = tick !== null && tick >= first && tick <= last + rate;
+ var end = timed ? tick : last;
+ function readings(key) {
+ var values = snaps.filter(function (s) { return s.tick <= end && s.tick >= end - 30 * rate && Array.isArray(s[key]) && isNum(s[key][idx]); }).map(function (s) { return s[key][idx]; });
+ return values.length ? { first: values[0], last: values[values.length - 1], min: Math.min.apply(null, values), max: Math.max.apply(null, values), samples: values.length } : null;
+ }
+ return { reason: finish.dnfReason || "Unknown", window: timed ? "30 seconds before reported DNF" : "Last recorded 30 seconds; failure time unavailable", health: readings("hp"), damage: readings("dmg") };
+ }
   function extrasOf(rec, idx, you, length, total) {   // 22 more facts about one racer's race (mirror of pll_testloop.extras_of)
     var h = rec.hello || {}; you = you || {};
     var rs = h.racers || [], me = idx >= 0 && idx < rs.length && isObj(rs[idx]) ? rs[idx] : {}, snaps = sortedSnaps(rec);
@@ -343,6 +356,10 @@ var RK = (function () {
       SETUP_COLS.concat(EXTRA_COLS).forEach(function (k, n) { setupObj[k] = full[n]; });
       var raw = { race: raceId, track: track, laps: L.laps, driver: names[i], weather: weather, weatherChanged: changed, weatherByLap: wxl, setup: setupObj, nitro: { uses: nit[0], where: nit[1] }, fuel: fuel, times: times, dropped: c.dropped, others: {}, result: res[names[i]] || {} };
       raw.recordedAt = rec.recordedAt || "";
+ raw.performance = { cleanMedian: c.median, cleanLaps: c.n, completedLaps: valid.length, fastest: valid.length ? r3(Math.min.apply(null, valid)) : null };
+ var finishRecord = ((rec.finish || {}).results || []).filter(function (x) { return x && x.racerIdx === i; })[0];
+ if (finishRecord && finishRecord.dnf) raw.dnfReview = dnfReview(rec, i, finishRecord);
+
       raw.recordIdentity = 1; // race ID + driver identifies this result for a compatible receiver
       raw.recordQuality = { lapTimes: valid.length ? "observed" : "unavailable", setup: setup.slice(0, 10).concat(setup.slice(12, 16)).every(function (v) { return typeof v === "number" && isFinite(v); }) ? "observed" : "incomplete" };
       raw.opponents = names.filter(function (_, j) { return j !== i; });
@@ -350,8 +367,9 @@ var RK = (function () {
       names.forEach(function (nm, j) { if (j !== i) raw.others[nm] = L.times.map(function (row) { return row[j]; }); });
       var ilog = h.myIdx === i ? inputLog(rec) : [];
       if (ilog.length) raw.inputs = ilog;
+ if (h.myIdx === i && Array.isArray(rec.notes) && rec.notes.length) raw.decisions = rec.notes.slice(-40);
       var text = JSON.stringify(raw);
-      if (text.length > 45000) { delete raw.others; text = JSON.stringify(raw); }
+      ["others", "decisions", "dnfReview", "inputs"].forEach(function (k) { if (text.length > 45000 && raw[k] !== undefined) { delete raw[k]; text = JSON.stringify(raw); } });   // the cell holds 50000 characters: the least useful parts go first, so a long race is never refused for its size
       var sum = valid.reduce(function (a, b) { return a + b; }, 0);
       out.push({ driver: names[i], track: track, setup: setup, key: keyOf(full) + planTail(rec, i === h.myIdx), car: tac.car, strategy: tac.strategy, mode: tac.mode, defend: tac.defend, nitro_n: nit[0], nitro_where: nit[1], fuel: fuel, extra: extra,
         fastest: valid.length ? r3(Math.min.apply(null, valid)) : null, slowest: valid.length ? r3(Math.max.apply(null, valid)) : null, average: valid.length ? r3(sum / valid.length) : null, total: valid.length ? r3(sum) : null, laps: valid.length, pitted: pitted, raw: text,

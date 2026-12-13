@@ -348,6 +348,23 @@ def _isnum(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool) and x == x and abs(x) != float("inf")
 
 
+def dnf_review(rec, idx, finish):
+    """What the recording shows around a retirement (mirror of dnfReview in the recorder core). Observations only: they do not establish a cause."""
+    snaps = sorted((x for x in rec.get("snapshots") or [] if isinstance(x, dict) and "tick" in x), key=lambda x: x["tick"])
+    rate = float((rec.get("hello") or {}).get("tickRate") or 30) or 30.0
+    ev = next((e for e in rec.get("events") or [] if isinstance(e, dict) and str(e.get("type")).lower() == "dnf" and e.get("racerIdx") == idx and _isnum(e.get("t"))), None)
+    tick = ev["t"] * rate if ev else None
+    first = snaps[0]["tick"] if snaps else 0
+    last = snaps[-1]["tick"] if snaps else 0
+    timed = tick is not None and first <= tick <= last + rate
+    end = tick if timed else last
+
+    def readings(key):
+        vals = [x[key][idx] for x in snaps if x["tick"] <= end and x["tick"] >= end - 30 * rate and isinstance(x.get(key), list) and 0 <= idx < len(x[key]) and _isnum(x[key][idx])]
+        return {"first": vals[0], "last": vals[-1], "min": min(vals), "max": max(vals), "samples": len(vals)} if vals else None
+    return {"reason": finish.get("dnfReason") or "Unknown", "window": "30 seconds before reported DNF" if timed else "Last recorded 30 seconds; failure time unavailable", "health": readings("hp"), "damage": readings("dmg")}
+
+
 def _int0(x):
     try:
         return int(float(x or 0))
@@ -413,6 +430,10 @@ def run_rows(rec, race_id=""):
                "times": times, "dropped": c["dropped"], "others": {names[j]: [row[j] for row in L["times"]] for j in range(len(names)) if j != i},
                "result": res.get(names[i]) or {}}
         raw["recordedAt"] = rec.get("recordedAt") or ""
+        raw["performance"] = {"cleanMedian": c["median"], "cleanLaps": c["n"], "completedLaps": len(valid), "fastest": round(min(valid), 3) if valid else None}
+        fin = next((x for x in (rec.get("finish") or {}).get("results") or [] if isinstance(x, dict) and x.get("racerIdx") == i), None)
+        if fin and fin.get("dnf"):
+            raw["dnfReview"] = dnf_review(rec, i, fin)
         raw["recordIdentity"] = 1   # race ID + driver identifies this result for a compatible receiver
         raw["recordQuality"] = {"lapTimes": "observed" if valid else "unavailable",
                                 "setup": "observed" if all(_isnum(v) for v in setup[:10] + setup[12:16]) else "incomplete"}
@@ -422,10 +443,13 @@ def run_rows(rec, race_id=""):
         log = input_log(rec) if (h.get("myIdx") == i) else []
         if log:
             raw["inputs"] = log
+        if h.get("myIdx") == i and isinstance(rec.get("notes"), list) and rec["notes"]:
+            raw["decisions"] = rec["notes"][-40:]
         text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
-        if len(text) > 45000:
-            raw.pop("others")
-            text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
+        for k in ("others", "decisions", "dnfReview", "inputs"):   # the cell holds 50000 characters: the least useful parts go first
+            if len(text) > 45000 and k in raw:
+                raw.pop(k)
+                text = json.dumps(raw, separators=(",", ":"), ensure_ascii=False)
         out.append({"driver": names[i], "track": track, "setup": setup, "key": key_of(full), "car": tac["car"], "strategy": tac["strategy"], "mode": tac["mode"], "defend": tac["defend"], "nitro_n": nit_n, "nitro_where": nit_where, "fuel": fuel, "extra": extra, "fastest": round(min(valid), 3) if valid else None, "slowest": round(max(valid), 3) if valid else None,
                     "average": round(sum(valid) / len(valid), 3) if valid else None, "total": round(sum(valid), 3) if valid else None, "laps": len(valid), "pitted": pitted, "raw": text,
                     "weather": weather, "changed": "yes" if changed else "no", "other": other, "clean_n": c["n"], "clean_median": c["median"], "slope": c["slope"], "race_id": race_id})

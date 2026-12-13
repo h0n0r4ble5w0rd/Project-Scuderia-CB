@@ -9,12 +9,14 @@ var RUN = (function () {
   // "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1||||" -> targets per stat, tyre, fuel and the point budgets the room needs (stats start at 1; budget = sum - count)
   function parseKey(key) {
     var p = String(key || "").split("|");
-    if (p.length < 16) return null;
+ if (p.length < 10) return null;
+ while (p.length < 16) p.push("");
     var car = p.slice(0, 4).map(n_), drv = p.slice(4, 10).map(n_), crew = p.slice(12, 16).map(n_);
-    if (car.concat(drv, crew).some(function (v) { return v === null || v < 1 || v > 10; })) return null;
+ var missingCrew = p.slice(12, 16).every(function (v) { return String(v).trim() === ""; });
+ if (car.concat(drv, missingCrew ? [] : crew).some(function (v) { return v === null || v < 1 || v > 10; })) return null;
     var sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
-    return { stats: { car: car, driver: drv, crew: crew }, comp: COMP[String(p[10]).trim().toLowerCase()] || "", fuel: n_(p[11]),
-             budgets: { car: sum(car) - 4, driver: sum(drv) - 6, crew: sum(crew) - 4 },
+ return { stats: { car: car, driver: drv, crew: missingCrew ? [] : crew }, crewSpecified: !missingCrew, comp: COMP[String(p[10]).trim().toLowerCase()] || "", fuel: n_(p[11]),
+ budgets: { car: sum(car) - 4, driver: sum(drv) - 6, crew: missingCrew ? null : sum(crew) - 4 },
              chassis: chassisOf(p[16]), tactics: { aggression: normAggr(p[17]), pace: normPace(p[18]), defend: normDefend(p[19]) },
              pit: parsePit(p[20]), nitro: parseNitro(p[21]) };
   }
@@ -142,6 +144,12 @@ var RUN = (function () {
   var PIT_LOSS = 21, MIN_GAIN = 2;   // a stop must save at least this many seconds to be taken
   var FACTOR = { soft: 1.3, medium: 1, hard: 0.75, inter: 1, wet: 1 };   // wear a lap against the medium set (estimates; the real rate is measured after the stop)
   var FUEL_X = { lean: 0.86, standard: 1, rich: 1.24 };   // fuel a lap against the standard engine map (measured: about 0.9, 1.05 and 1.3 units a lap)
+ function fuelMapName(v) {
+ if (v === 0 || v === "lean") return "lean";
+ if (v === 1 || v === "standard") return "standard";
+ if (v === 2 || v === "rich") return "rich";
+ return "";
+ }
   var CONSERVE_SAVE = 2, CONSERVE_COST = 0.3;   // conserve pace: about 2 wear points a lap less, about 0.3 s a lap slower than push (measured)
   function tyrePen(w) {   // seconds a lap lost to tyre wear w (%, may be over 100)
     if (!(w > 0)) return 0;
@@ -169,13 +177,14 @@ var RUN = (function () {
   // Fuel left at the flag against what the lean engine map could still save. fuelRate = units a lap at the current map; -> laps of fuel missing even on lean (0 = it lasts)
   function fuelShort(c, fuelRate, R) {
     if (!isFinite(c.fuel) || fuelRate === null || !(fuelRate > 0)) return 0;
-    var cur = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", lean = fuelRate / FUEL_X[cur] * FUEL_X.lean;
+ var cur = fuelMapName(c.fmode); if (!cur) return 0;
+ var lean = fuelRate / FUEL_X[cur] * FUEL_X.lean;
     var miss = lean * R - (c.fuel - 0.05);
     return miss > 0 ? miss / lean : 0;
   }
   function fuelLaps(c, fuelRate) {   // laps the fuel lasts on the lean map; Infinity when unknown
     if (!isFinite(c.fuel) || fuelRate === null || !(fuelRate > 0)) return Infinity;
-    var cur = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard";
+ var cur = fuelMapName(c.fmode); if (!cur) return Infinity;
     return Math.max(0, (c.fuel - 0.05) / (fuelRate / FUEL_X[cur] * FUEL_X.lean));
   }
   // The stop that costs least. R laps to the flag, e laps to the next pit entry, rate = wear a lap on this set, maxX = laps the fuel still lasts on the lean map. -> {now, j, comp, gain, stay, at}: j = which pass (0 = this one), gain = seconds saved against staying out.
@@ -209,12 +218,12 @@ var RUN = (function () {
     if (cls !== st.wxClass) { st.wxClass = cls; st.wxAt = c.now; }
     var want = "", stop = false, curName = COMPOUNDS[c.compound] || "", out0 = [];
     if (plan.mode === "auto" && !plan.explicit && rate !== null && (c.stops || 0) < 2 && after >= 0.8) {   // 5.1: weigh the stop against the lap time the worn tyres (and a dry tank) would cost
-      var fr = isFinite(c.fuel) ? perLap(st, "fs", c.cum, -c.fuel, c.len, 1) : null, pl = planStop(c, rate, remLaps, dEntry / c.len, fuelShort(c, fr, remLaps), fuelLaps(c, fr));
+ var fr = isFinite(c.fuel) && fuelMapName(c.fmode) ? perLap(st, "fs", c.cum, -c.fuel, c.len, 1) : null, pl = planStop(c, rate, remLaps, dEntry / c.len, fuelShort(c, fr, remLaps), fuelLaps(c, fr));
       st.plan = pl;
       if (pl.now) {
         stop = true; want = plan.compound === "same" ? curName : plan.compound === "auto" ? (cls === "heavy" ? "wet" : cls === "rain" ? "inter" : pl.comp) : plan.compound;
         if (fr !== null && fr > 0 && isFinite(c.fuel) && c.tank > 0 && st.fuelSent !== c.stops) {   // fuel for the laps after the stop, a little over, never more than the tank takes
-          var curMap = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", atStop = c.fuel - fr * dEntry / c.len, add = Math.max(0, Math.min(c.tank - Math.max(0, atStop), fr / FUEL_X[curMap] * after + 0.6 - Math.max(0, atStop)));
+ var curMap = fuelMapName(c.fmode), atStop = c.fuel - fr * dEntry / c.len, add = Math.max(0, Math.min(c.tank - Math.max(0, atStop), fr / FUEL_X[curMap] * after + 0.6 - Math.max(0, atStop)));
           st.fuelSent = c.stops; if (add > 0.05) out0.push({ type: "input", pitFuel: Math.round(add * 10) / 10 });
         }
       }
@@ -255,7 +264,7 @@ var RUN = (function () {
     var soon = !!(c.stopSoon || c.armed || c.pit > 0) || R < 0.15;   // R is the laps to the flag, or to the planned stop
     if (tac.pace === "auto" && wr !== null && c.now - st.paceAt >= 8000) {
       var base = wr + (st.pace === "conserve" ? CONSERVE_SAVE : 0), next = "neutral";   // base = wear a lap at neutral (push wears the same)
-      var curMap = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", fuelOk = fr === null || !isFinite(c.fuel) || c.fuel - fr / FUEL_X[curMap] * R > 0.8;
+ var curMap = fuelMapName(c.fmode), fuelOk = !!curMap && fr !== null && isFinite(c.fuel) && c.fuel - fr / FUEL_X[curMap] * R > 0.8;
       if (soon) next = fuelOk ? "push" : "neutral";
       else {
         var keep = wearCost(c.wear, base, R), save = wearCost(c.wear, Math.max(0, base - CONSERVE_SAVE), R) + R * CONSERVE_COST;
@@ -279,7 +288,8 @@ var RUN = (function () {
     var R = Math.max(0, (c.laps * c.len - c.cum) / c.len), fr = perLap(st, "f", c.cum, -c.fuel, c.len, 1);
     if (c.stopIn !== undefined && c.stopIn !== null) R = Math.min(R, c.stopIn + 0.3);   // a stop that refuels is planned: the fuel only has to reach it
     if (fr === null || !(fr > 0) || R < 0.1 || c.now - (st.mapAt || 0) < 5000) return out;
-    var cur = c.fmode === 0 ? "lean" : c.fmode === 2 ? "rich" : "standard", std = fr / FUEL_X[cur], want = cur;
+ var cur = fuelMapName(c.fmode); if (!cur) return out;
+ var std = fr / FUEL_X[cur], want = cur;
     if (c.fuel - std * R < 0.3) want = "lean";                                  // would run dry or nearly: lean
     else if (cur === "lean" && st.relax && c.fuel - std * R > 0.8) want = "standard";   // refuelled: back to standard
     if (want !== cur) { st.mapAt = c.now; st.relax = false; out.push({ type: "input", fuelMode: want }); }
@@ -360,10 +370,10 @@ var RUN = (function () {
     if (findBtn(/create room/i, doc)) return "live";
     return "other";
   }
-  function pointsLeft(doc) {   // [car, driver, crew] "N points left" in page order, or null
+ function pointsLeft(doc, minimum) { // [car, driver, crew] "N points left" in page order, or null
     var out = [], els = Array.prototype.slice.call((doc || document).querySelectorAll("*")).filter(function (e) { return !e.children.length && /^\d+ points? left$/i.test(e.textContent.trim()); });
     els.forEach(function (e) { out.push(parseInt(e.textContent, 10)); });
-    return out.length >= 3 ? out.slice(0, 3) : null;
+ return out.length >= (minimum || 3) ? out.slice(0, 3) : null;
   }
   function modeBtn(re, doc) { var l = buttons(doc).filter(function (b) { return re.test(txt(b)); }); return l.length ? l[0] : null; }
   async function fillDialog(plan, track, laps, doc, pause, seats, bots, requireExact) {   // the Create room form: PRIVATE + SETUP POINTS tiles, seats, bots, laps, track, pit racing (the point budgets are set in the lobby; older builds had sliders for them here)
@@ -375,7 +385,7 @@ var RUN = (function () {
     await sleep(pause);
     set(/player seats/i, seats || 1);
     if (bots !== "" && bots !== undefined && bots !== null) set(/bots/i, Number(bots));
-    set(/car setup points/i, plan.budgets.car); set(/driver setup points/i, plan.budgets.driver); set(/pit crew points/i, plan.budgets.crew);
+ set(/car setup points/i, plan.budgets.car); set(/driver setup points/i, plan.budgets.driver); if (plan.crewSpecified !== false) set(/pit crew points/i, plan.budgets.crew);
     if (laps) {
       var haveLaps = set(/laps/i, laps), lr = rangeBy(/laps/i, doc);
       if (requireExact && (!haveLaps || !lr || Number(lr.value) !== Number(laps))) return "the room form could not set exactly " + laps + " laps";
@@ -393,8 +403,9 @@ var RUN = (function () {
     await sleep(pause);
     return "";
   }
-  async function applyLobby(plan, doc, pause, keepGoing) {   // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
+ async function applyLobby(plan, doc, pause, keepGoing, laps) { // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
     doc = doc || document; pause = pause === undefined ? 40 : pause;
+ if (plan.crewSpecified === false && Number(laps) !== 4) return "a pit crew setup is required for races other than four laps";
     if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.comp) {
       var wantC = plan.comp, wetC = wantC === "INTER" || wantC === "WET";
@@ -405,18 +416,18 @@ var RUN = (function () {
     if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.fuel) { var fr = rangeBy(/fuel load/i, doc); if (fr) setNative(fr, Math.max(Number(fr.min || 0), Math.min(Number(fr.max || plan.fuel), plan.fuel))); }
     var errs = [], todo = [];
-    for (var g in GROUPS) for (var i = 0; i < GROUPS[g].length; i++) {
+ for (var g in GROUPS) { if (g === "crew" && plan.crewSpecified === false) continue; for (var i = 0; i < GROUPS[g].length; i++) {
       var name = GROUPS[g][i];
       if (!findBtnAny("remove point from " + name, doc) || !findBtnAny("add point to " + name, doc)) { errs.push("no buttons for " + name); continue; }
       todo.push({ g: g, i: i, name: name });
-    }
+ } }
     // Every stat back to 1 first, then the adds: a lobby that is reused still holds the last test's points, so adding to one stat before the others are reset can run out of points
     for (var t = 0; t < todo.length; t++) { var rem = findBtnAny("remove point from " + todo[t].name, doc); for (var k = 0; k < 9; k++) { if (keepGoing && !keepGoing()) return "cancelled"; if (rem) rem.click(); await sleep(pause); } }
     for (t = 0; t < todo.length; t++) { var add = findBtnAny("add point to " + todo[t].name, doc); for (k = 1; k < plan.stats[todo[t].g][todo[t].i]; k++) { if (keepGoing && !keepGoing()) return "cancelled"; if (add) add.click(); await sleep(pause); } }
     await sleep(200);
-    var left = pointsLeft(doc);
+ var left = pointsLeft(doc, plan.crewSpecified === false ? 2 : 3);
     if (!left) errs.push("could not read 'points left'");
-    else if (left.some(function (v) { return v !== 0; })) errs.push("points left " + left.join("/") + " (expected 0/0/0)");
+ else if (left.slice(0, plan.crewSpecified === false ? 2 : 3).some(function (v) { return v !== 0; })) errs.push("points left " + left.join("/") + " (car and driver" + (plan.crewSpecified === false ? "" : " and crew") + " must be 0)");
     return errs.join("; ");
   }
   // ---- after a race: the game's results screen is drawn on a canvas whose only button ("< Back") closes the room and lands on the Ranked menu; opening the room's own link instead returns to the same lobby
@@ -446,6 +457,6 @@ var RUN = (function () {
   }
   function sameRoom(r, laps) { return !!(r && r.room && r.roomLaps && laps && Number(laps) === Number(r.roomLaps)); }   // the lap count is fixed when a room is created
   function findBtnAny(label, doc) { var l = label.toLowerCase(); return buttons(doc).filter(function (b) { return (b.getAttribute("aria-label") || "").toLowerCase() === l; })[0] || null; }
-  return { COMPOUNDS: COMPOUNDS, parsePit: parsePit, parseNitro: parseNitro, wxClass: wxClass, forecastOf: forecastOf, wxMatches: wxMatches, straights: straights, pitEntryPos: pitEntryPos, lapOf: lapOf, nitroStep: nitroStep, nitroLaps: nitroLaps, pitStep: pitStep, planStop: planStop, fuelLaps: fuelLaps, fuelShort: fuelShort, tyrePen: tyrePen, wearCost: wearCost, autoStep: autoStep, fuelStep: fuelStep, parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, lobbyPoint: lobbyPoint, clickToLobby: clickToLobby, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
+ return { COMPOUNDS: COMPOUNDS, parsePit: parsePit, parseNitro: parseNitro, wxClass: wxClass, forecastOf: forecastOf, wxMatches: wxMatches, straights: straights, pitEntryPos: pitEntryPos, lapOf: lapOf, nitroStep: nitroStep, nitroLaps: nitroLaps, pitStep: pitStep, planStop: planStop, fuelLaps: fuelLaps, fuelShort: fuelShort, fuelMapName: fuelMapName, tyrePen: tyrePen, wearCost: wearCost, autoStep: autoStep, fuelStep: fuelStep, parseKey: parseKey, parseChanges: parseChanges, tacticMessages: tacticMessages, chassisNow: chassisNow, chooseChassis: chooseChassis, dialogSubmit: dialogSubmit, state: state, roomOf: roomOf, backStep: backStep, lobbyPoint: lobbyPoint, clickToLobby: clickToLobby, sameRoom: sameRoom, fillDialog: fillDialog, applyLobby: applyLobby, findBtn: findBtn, pointsLeft: pointsLeft, sleep: sleep };
 })();
 // ==RUNNER CORE END==

@@ -8,7 +8,7 @@
  *  4. Copy the Web app URL. In the Tampermonkey script, set UPLOAD_URL to it and UPLOAD_KEY to the same password.
  * The script only ever appends rows to one tab, and only when the key matches. In the PLLRanked workbook it can also write finished test runs into the map tabs (action "runs").
  */
-var ALPHA_ = "1.0-alpha.75";
+var ALPHA_ = "1.0-alpha.77";
 var TAB = "PLL Race Uploads";
 var HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data", "Short ID"];   // Short ID (R0001, R0002, ...) is the number people use; Race ID stays as the internal key
 var CHUNK = 45000;
@@ -20,7 +20,9 @@ function doPost(e) {
     var body = JSON.parse(e.postData.contents);
     var key = PropertiesService.getScriptProperties().getProperty("UPLOAD_KEY");
     if (!key || body.key !== key) return out_({ ok: false, error: "bad key" });
-    if (body.action === "ping") return out_({ ok: true, ping: true, raceReceiptVersion: 1, version: ALPHA_, features: ["mapguide", "rebuild", "planlaps", "roomlaps", "keybuilds", "requests", "leaders", "weathergate"], sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
+    if (body.action === "ranked_v1_status") return out_(rankedV1Status_());   // the Ranked tab's receiver (see the end of this file): read-only
+    if (body.action === "ranked_v1") { lock.waitLock(30000); return out_(rankedV1Append_(body)); }   // one finished ranked race appended to the Ranked tab
+    if (body.action === "ping") return out_({ ok: true, ping: true, raceReceiptVersion: 1, version: ALPHA_, features: ["mapguide", "rebuild", "planlaps", "roomlaps", "keybuilds", "requests", "leaders", "weathergate", "rankedv1"], sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
     if (body.action === "guidance") return out_(guidance_(body));   // read-only: summaries for the recorder's panel
     if (body.action === "next") { lock.waitLock(30000); return out_(nextItem_(body)); }   // PLLRanked only: the next test the runner should set up
     if (body.action === "request") { lock.waitLock(30000); return out_(requestAction_(body)); }   // PLLRanked only: a test somebody typed into the Requests tab (the runner asks before its planned tests)
@@ -135,8 +137,14 @@ function prune_(sh) {
 
 // ---------------------------------------------------------------- Ranked test rig: the recorder computes each run's row; this writes it into the workbook (no app step).
 // Needs the hidden tabs "Template" and "Findings template", and the tabs "Plan" and "Map intel", exactly as the PLLRanked workbook has them.
-var RESERVED = ["findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs", "changes", "requests", "leaders", "leader log", "release", "release log"];
+var RESERVED = ["findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs", "changes", "requests", "leaders", "leader log", "release", "release log", "ranked", "key builds", "map guide", "run facts"];
 function isRig_(ss) { return !!(ss.getSheetByName("Template") && ss.getSheetByName("Findings template")); }   // only a test workbook has the hidden tabs a new map's tabs are copied from
+// ---- house format: the same look on every tab this script makes, so a tab it re-creates never comes back plain
+var HOUSE_HEAD_ = "#d7d7d7";   // header row fill
+var HOUSE_TAB_ = { input: "#f19933", computed: "#339966", guide: "#4b4b4b", system: "#666666" };   // orange = data that comes in, green = worked out by the script, dark grey = guide, mid grey = system
+function houseHead_(sh, row, width) { try { sh.getRange(row, 1, 1, width).setFontWeight("bold").setBackground(HOUSE_HEAD_); } catch (e) {} }
+function houseTab_(sh, kind) { try { if (!sh.getTabColor()) sh.setTabColor(HOUSE_TAB_[kind] || HOUSE_TAB_.system); } catch (e) {} }
+function houseWidths_(sh, widths) { try { for (var i = 0; i < widths.length; i++) if (widths[i] > 0) sh.setColumnWidth(i + 1, widths[i]); } catch (e) {} }
 var PLAN_FIRST = 11;   // the Plan tab's queue starts under its header row 10
 var INTEL_COLS = 11;
 var TAIL_HEADER = ["Race ID", "Car type", "Strategy (Safe/Balanced/Attack)", "Pace mode (Conserve/Balanced/Push)", "Defend (On/Off)", "Nitro uses", "Nitro where (lap, % of lap)", "Fuel at start", "Fuel at end", "Fuel used", "Fuel per lap", "Fuel added (pit)", "Fuel left by lap", "Car model", "Nitro charges", "Start fuel setting", "Tyre wear end %", "Tyre wear by lap %", "Min health", "Max damage", "Max pressure", "Top speed", "Mistakes", "Contacts", "Slipstreams", "Slipstream seconds", "Battles", "Overtakes", "Finish pos", "Gap to winner (s)", "DNF", "Field size", "Room (kind/visibility/car source)", "Pit wear multiplier", "Tank (laps)", "Game build"];
@@ -232,7 +240,7 @@ function nextRunNo_(ws) {
 }
 function logChange_(ss, what, detail) {   // the Changes tab: one row per thing that changed under the tests (game build, setup rules...), so old and new runs are not mixed up unknowingly
   var sh = ss.getSheetByName("Changes");
-  if (!sh) { sh = ss.insertSheet("Changes"); sh.getRange(1, 1, 1, 4).setValues([["Time (UTC)", "What", "Detail", "Runs before this on all map tabs"]]); }
+  if (!sh) { sh = ss.insertSheet("Changes"); sh.getRange(1, 1, 1, 4).setValues([["Time (UTC)", "What", "Detail", "Runs before this on all map tabs"]]); houseHead_(sh, 1, 4); houseWidths_(sh, [130, 220, 520, 170]); try { sh.setFrozenRows(1); } catch (e) {} houseTab_(sh, "system"); }
   var rows = 0; ss.getSheets().forEach(function (w) { if (w.getRange(1, 35).getValue() === "Race ID") rows += Math.max(0, w.getLastRow() - 1); });
   sh.getRange(sh.getLastRow() + 1, 1, 1, 4).setValues([[Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), what, detail, rows]]);
 }
@@ -605,7 +613,7 @@ function reconcilePlan_(ss, planSh, rows) {   // safety net: a row ticked Done w
   ss.getSheets().forEach(function (w) { if (w.getLastRow() >= 2 && w.getRange(1, 35).getValue() === "Race ID") { haveTabs++; w.getRange(2, 35, w.getLastRow() - 1, 1).getValues().forEach(function (r) { if (r[0] !== "") ids[String(r[0]).trim()] = 1; }); } });
   var changed = 0, now = new Date().getTime();
   rows.forEach(function (r, i) {
-    var st = String(r[5] || ""), m = /^Done \((.+)\)$/.exec(st.trim());
+    var st = String(r[5] || ""), m = /^Done\s*\(?([^()]+?)\)?$/.exec(st.trim());   // "Done (id)" is what is written; "Done id" is read the same way, never with the brackets inside the id
     if (m && haveTabs && !ids[m[1]]) { r[5] = idleStatus_(r); planSh.getRange(PLAN_FIRST + i, 6).setValue(r[5]); changed++; return; }
     var c = /^Running since (\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)/.exec(st.trim());
     if (c && now - Date.UTC(+c[1], +c[2] - 1, +c[3], +c[4], +c[5]) > CLAIM_MINUTES * 60000) { r[5] = idleStatus_(r); planSh.getRange(PLAN_FIRST + i, 6).setValue(r[5]); changed++; }
@@ -760,7 +768,8 @@ function ensureRequestsTab_(ss) {
   try { if (sh.getMaxColumns() < REQ_COLS) sh.insertColumnsAfter(sh.getMaxColumns(), REQ_COLS - sh.getMaxColumns()); } catch (e1) {}
   sh.getRange(1, 1, 4, 1).setValues(notes);
   sh.getRange(REQ_FIRST - 1, 1, 1, head.length).setValues([head]);
-  try { sh.getRange(REQ_FIRST - 1, 1, 1, head.length).setFontWeight("bold"); sh.setFrozenRows(REQ_FIRST - 1); } catch (e) {}
+  try { sh.setFrozenRows(REQ_FIRST - 1); } catch (e) {}
+  houseHead_(sh, REQ_FIRST - 1, head.length); houseTab_(sh, "input");
   return sh;
 }
 function reqValue_(idx, raw, cur) {   // one value of one field: {v} or {err}
@@ -969,7 +978,7 @@ function leaderEntries_(ss, facts) {
 }
 function leaderLog_(ss, entries, now) {   // one log row whenever the #1 of a map and weather changes (the first time one is seen counts); returns when each current #1 took the lead
   var sh = ss.getSheetByName(LOG_TAB), last = {}, since = {};
-  if (!sh) { sh = ss.insertSheet(LOG_TAB); sh.getRange(1, 1, 1, 8).setValues([["Time (UTC)", "Map", "Weather", "New #1 setup key", "Previous #1 setup key", "Runs", "Median delta (s)", "Margin over #2 (s)"]]); try { sh.getRange(1, 1, 1, 8).setFontWeight("bold"); sh.setFrozenRows(1); } catch (e) {} }
+  if (!sh) { sh = ss.insertSheet(LOG_TAB); sh.getRange(1, 1, 1, 8).setValues([["Time (UTC)", "Map", "Weather", "New #1 setup key", "Previous #1 setup key", "Runs", "Median delta (s)", "Margin over #2 (s)"]]); try { sh.setFrozenRows(1); } catch (e) {} houseHead_(sh, 1, 8); houseTab_(sh, "computed"); houseWidths_(sh, [130, 190, 90, 340, 340, 60, 110, 120]); }
   if (sh.getLastRow() >= 2) sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues().forEach(function (r) { var k = mapKey_(r[1]) + "|" + String(r[2]).toLowerCase(); last[k] = String(r[3]); since[k + "|" + r[3]] = String(r[0]); });
   var add = [];
   entries.forEach(function (e) {
@@ -1000,7 +1009,8 @@ function writeLeadersTab_(ss, facts) {
   try { if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns()); } catch (e1) {}
   var last = sh.getLastRow(); if (last > 0) { try { sh.getRange(1, 1, last, W).clearContent(); } catch (e0) { sh.getRange(1, 1, last, W).setValues(Array.apply(null, Array(last)).map(function () { return pad([]); })); } }
   sh.getRange(1, 1, rows.length, W).setValues(rows);
-  try { sh.getRange(4, 1, 1, W).setFontWeight("bold"); sh.setFrozenRows(4); } catch (e) {}
+  try { sh.setFrozenRows(4); } catch (e) {}
+  houseHead_(sh, 4, W); houseTab_(sh, "computed");
   return body.length;
 }
 // ---- backfill: weather tests that were never run. For every map that has shown rain, the best dry setups that have no run in that weather get Waiting rows (they run when a lobby's forecast has it), and so does the leader on the rain tyre.
@@ -1122,10 +1132,11 @@ function writeReleaseTab_(ss) {
   try { if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns()); } catch (e1) {}
   var last = sh.getLastRow(); if (last > 0) { try { sh.getRange(1, 1, last, W).clearContent(); } catch (e0) { sh.getRange(1, 1, last, W).setValues(Array.apply(null, Array(last)).map(function () { return pad([]); })); } }
   sh.getRange(1, 1, rows.length, W).setNumberFormat("@").setValues(rows);   // text, so the time stays a time string and nothing turns into a date or a number
-  try { sh.getRange(4, 1, 1, W).setFontWeight("bold"); sh.setFrozenRows(4); sh.setFrozenColumns(1); } catch (e) {}
+  try { sh.setFrozenRows(4); sh.setFrozenColumns(1); } catch (e) {}
+  houseHead_(sh, 4, W); houseTab_(sh, "computed");
   if (log.length) {
     var lg = ss.getSheetByName(REL_LOG_TAB);
-    if (!lg) { lg = ss.insertSheet(REL_LOG_TAB); lg.getRange(1, 1, 1, 9).setValues([["Time (UTC)", "Map", "Release #", "Released setup key", "Previous setup key", "Runs", "Median delta (s)", "Margin over #2 (s)", "Why"]]); try { lg.getRange(1, 1, 1, 9).setFontWeight("bold"); lg.setFrozenRows(1); } catch (e3) {} }
+    if (!lg) { lg = ss.insertSheet(REL_LOG_TAB); lg.getRange(1, 1, 1, 9).setValues([["Time (UTC)", "Map", "Release #", "Released setup key", "Previous setup key", "Runs", "Median delta (s)", "Margin over #2 (s)", "Why"]]); try { lg.setFrozenRows(1); } catch (e3) {} houseHead_(lg, 1, 9); houseTab_(lg, "computed"); houseWidths_(lg, [130, 190, 80, 340, 340, 60, 110, 120, 360]); }
     ensureRows_(lg, lg.getLastRow() + log.length + 5);
     lg.getRange(lg.getLastRow() + 1, 1, log.length, 9).setNumberFormat("@").setValues(log);
   }
@@ -1207,7 +1218,7 @@ function factsOf_(raw, key, tail, map) {
 }
 function factsSheet_(ss) {
   var sh = ss.getSheetByName(FACTS_TAB);
-  if (!sh) { sh = ss.insertSheet(FACTS_TAB); sh.getRange(1, 1, 1, FACTS_HEADER.length).setValues([FACTS_HEADER]); try { sh.hideSheet(); } catch (e) {} }
+  if (!sh) { sh = ss.insertSheet(FACTS_TAB); sh.getRange(1, 1, 1, FACTS_HEADER.length).setValues([FACTS_HEADER]); try { sh.hideSheet(); } catch (e) {} try { sh.setFrozenRows(1); } catch (e1) {} houseHead_(sh, 1, FACTS_HEADER.length); houseTab_(sh, "system"); }
   return sh;
 }
 function readFacts_(ss) {   // every facts row as an object, plus the lookup of what is there already
@@ -1360,6 +1371,7 @@ function writeGuideTab_(ss, list) {
   var last = sh.getLastRow(); if (last > 0) { try { sh.getRange(1, 1, last, W).clearContent(); } catch (e0) { sh.getRange(1, 1, last, W).setValues(Array.apply(null, Array(last)).map(function () { return pad([]); })); } }
   sh.getRange(1, 1, rows.length, W).setValues(rows);
   titles.forEach(function (r) { try { sh.getRange(r, 1, 1, W).setFontWeight("bold"); } catch (e) {} });
+  houseTab_(sh, "guide");
   return rows.length;
 }
 
@@ -1524,7 +1536,8 @@ function writeKeysTab_(ss, list) {
   if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns());
   var last = sh.getLastRow(); if (last > 0) { try { sh.getRange(1, 1, last, W).clearContent(); } catch (e0) { sh.getRange(1, 1, last, W).setValues(Array.apply(null, Array(last)).map(function () { return pad([]); })); } }
   sh.getRange(1, 1, rows.length, W).setValues(rows);
-  try { sh.getRange(4, 1, 1, W).setFontWeight("bold"); sh.setFrozenRows(4); } catch (e) {}
+  try { sh.setFrozenRows(4); } catch (e) {}
+  houseHead_(sh, 4, W); houseTab_(sh, "computed");
   return body.length;
 }
 function refreshViews_(ss, warns) {   // the Map guide, Key builds, Leaders and Release tabs, the Requests tab and the weather backfill from one read of the facts; each one's failure is reported on its own and never blocks the others
@@ -1553,3 +1566,47 @@ function guideDue_() {   // the Map guide and Key builds tabs are rebuilt at mos
 
 function doGet() { return out_({ ok: true, hello: "PLL race upload is running" }); }
 function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
+
+// ---- PLL Ranked v1: one finished ranked race per row in the "Ranked" tab (PLLRanked). The sender posts { key, action: "ranked_v1", race: {...} }; action "ranked_v1_status" only answers that the receiver is there.
+var RANKED_V1_TAB_ = "Ranked";
+var RANKED_V1_HEADER_ = ["Race ID", "Recorded UTC", "Driver", "Track", "Laps", "Finish", "DNF", "Best lap (s)", "Clean median lap (s)", "Stops", "Weather", "Car setup", "Driver setup", "Crew setup", "Start tyre", "Nitro used", "Rating before", "Rating after", "Rating change", "Decisions", "Race details"];
+var RANKED_V1_WIDTHS_ = [250, 130, 110, 190, 55, 60, 65, 90, 120, 60, 90, 130, 170, 120, 85, 80, 90, 90, 95, 320, 420];
+function rankedV1Status_() { return { ok: true, protocol: "pll-ranked-v1", version: 1 }; }
+function rankedV1Text_(v, max) {   // text only; a leading formula character is neutralised
+  var s = String(v == null ? "" : v).slice(0, max || 1000);
+  return /^[\s]*[=+\-@]/.test(s) ? "'" + s : s;
+}
+function rankedV1Number_(v) { return typeof v === "number" && isFinite(v) ? v : ""; }
+function rankedV1Format_(sh) {   // the house look: header, widths, frozen row, tab colour, number formats, long text clipped
+  houseHead_(sh, 1, RANKED_V1_HEADER_.length); houseWidths_(sh, RANKED_V1_WIDTHS_); houseTab_(sh, "input");
+  try {
+    sh.setFrozenRows(1);
+    sh.getRange(2, 8, Math.max(1, sh.getMaxRows() - 1), 2).setNumberFormat("0.000");
+    sh.getRange(2, 17, Math.max(1, sh.getMaxRows() - 1), 3).setNumberFormat("0.##");
+    sh.getRange(2, 20, Math.max(1, sh.getMaxRows() - 1), 2).setWrapStrategy(SpreadsheetApp.WrapStrategy.CLIP);
+  } catch (e) {}
+}
+function rankedV1Append_(body) {
+  var r = body && body.race;
+  if (!r || r.ranked !== true) return { ok: false, error: "ranked race required" };
+  var id = String(r.id || ""); if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{7,99}$/.test(id)) return { ok: false, error: "invalid race id" };
+  if (!String(r.track || "").trim()) return { ok: false, error: "track required" };
+  var raw; try { raw = JSON.stringify(r.details || {}); } catch (_) { return { ok: false, error: "invalid race details" }; }
+  if (raw.length > 43000) return { ok: false, error: "race details too large" };
+  var ss = SpreadsheetApp.getActiveSpreadsheet(), sh = ss.getSheetByName(RANKED_V1_TAB_), fresh = false;
+  if (sh && sh.getLastRow() > 0) {
+    var header = sh.getRange(1, 1, 1, RANKED_V1_HEADER_.length).getValues()[0];
+    if (header.some(function (v, i) { return String(v) !== RANKED_V1_HEADER_[i]; })) return { ok: false, error: "Ranked tab has a different header; no changes made" };   // never write into somebody else's tab
+  }
+  if (!sh) sh = ss.insertSheet(RANKED_V1_TAB_);
+  if (sh.getLastRow() === 0) { sh.getRange(1, 1, 1, RANKED_V1_HEADER_.length).setValues([RANKED_V1_HEADER_]); fresh = true; }
+  var hit = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 1).createTextFinder(id).matchEntireCell(true).findNext() : null;
+  if (hit) return { ok: true, protocol: "pll-ranked-v1", raceId: id, duplicate: true };
+  var values = [id, rankedV1Text_(r.recordedAt, 80), rankedV1Text_(r.driver, 80), rankedV1Text_(r.track, 150), rankedV1Number_(r.laps), rankedV1Number_(r.position), r.dnf === true ? "Yes" : r.dnf === false ? "No" : "Unknown",
+    rankedV1Number_(r.bestLap), rankedV1Number_(r.cleanMedian), rankedV1Number_(r.stops), rankedV1Text_(r.weather, 120), rankedV1Text_(r.car, 100), rankedV1Text_(r.driverSetup, 150), rankedV1Text_(r.crew, 100), rankedV1Text_(r.startTyre, 30),
+    rankedV1Number_(r.nitroUsed), rankedV1Number_(r.ratingBefore), rankedV1Number_(r.ratingAfter), rankedV1Number_(r.ratingDelta), rankedV1Text_(r.decisions, 1000), raw];
+  ensureRows_(sh, sh.getLastRow() + 10);   // a long season never runs out of grid
+  sh.getRange(sh.getLastRow() + 1, 1, 1, values.length).setValues([values]);
+  if (fresh || sh.getLastRow() <= 2) rankedV1Format_(sh);
+  return { ok: true, protocol: "pll-ranked-v1", raceId: id, added: true };
+}

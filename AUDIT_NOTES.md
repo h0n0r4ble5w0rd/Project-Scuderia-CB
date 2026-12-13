@@ -122,3 +122,8 @@ Checked by: unit tests (spec building, data that tries to break out of the page,
 - Still open: 28 of the 39 driver tabs say "never synced". Only the game-link sync in the app fills them, and it needs the player's own game page. Team Handles has one entry marked "Not in roster".
 - Hidden templates (`Template`, `Findings template`) in the test workbook were formatted too, so a copied map tab starts in the house look.
 
+## Build and sheet check, 2026-12-13 (alpha.77)
+- **App build:** the live app was stopped at "Error installing requirements" (host log: the lockfile needs to be updated). Cause: `uv.lock` still named the project `blank-app-template` after `pyproject.toml` was renamed. Fixed by renaming the lock's root entry (no versions changed); the host built and the login page loaded afterwards. The log also says more than one requirements file was found (`uv.lock`, `pyproject.toml`, `requirements.txt`); the host uses `uv.lock`. Keep the three in step.
+- **Sheets:** header fill and bold now match the house look on every tab of the test workbook, PLLStats and PLLTrack; frozen rows and tab colours were filled in where missing. The driver workbook already matched.
+- **Receivers:** the sheet script gained a ranked-race receiver with its own tab. The recorder has no sender for it yet.
+

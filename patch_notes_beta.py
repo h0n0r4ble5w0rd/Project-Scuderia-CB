@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.76"
+BETA_VERSION = "1.0-alpha.77"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.77", tag="ALPHA", date="Dec 13", series="1.0 Alpha", title="The app builds again, a steadier test runner, tidier sheets",
+         added=["**Test runner:** it shows a plan before a campaign starts, keeps insights from its own races, learns where nitro helps, and reviews races that ended early.",
+                "**Sheet:** results from the ranked recorder have their own tab, and every tab the script makes now carries the shared look."],
+         fixed=["The app stopped at \"Error installing requirements\" because the dependency lock was out of step with the project file. It builds again.",
+                "A plan row that was finished could be set back to waiting by the next sheet update. It now stays finished.",
+                "A stopped test runner now says why it stopped.",
+                "The test runner is no longer held back from tactics in the rooms it tests in."],
+         improved=["Recorder 5.8.", "Every sheet has the same header, frozen row and tab colour by purpose, and the app uses the current width setting everywhere."]),
     dict(v="1.0-alpha.76", tag="ALPHA", date="Dec 11", series="1.0 Alpha", title="The Ranked pages follow the Release tab",
          added=["**Ranked:** every map card and strategy now shows the released build next to the sheet's own numbers, and changes when the Release tab changes.",
                 "**Admin:** a Sync releases button writes the released builds into the Ranked tab. It adds a row for a map that has none and never touches notes or priorities somebody wrote.",
