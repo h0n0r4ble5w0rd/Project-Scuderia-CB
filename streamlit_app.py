@@ -70,6 +70,7 @@ import pll_sync as PSY
 import pll_driver_page as DP
 import pll_advice as AD
 import pll_charts as CH
+import pll_embed as EMB
 if not (hasattr(L, "parse_effect_map") and hasattr(L, "want_level")):  # a running app can keep an older cached copy of pll_logic after an update
     L = importlib.reload(L)
 
@@ -153,9 +154,8 @@ def _tel_default(lap_df, names, me, extra=3):
 
 def show_chart(built):
     """Draw a chart from pll_charts (a (html, height) pair). The chart builds itself in the browser at its real width."""
-    import streamlit.components.v1 as components
     html, height = built
-    components.html(html, height=height)
+    EMB.embed_html(html, height)
 
 
 def _slots(key, picks):
@@ -703,8 +703,7 @@ def apply_cookie_op():
     val, age = cur
     js = ('<script>try{var sec=(window.parent.location.protocol==="https:")?";Secure":"";'
           f'window.parent.document.cookie="{COOKIE}={val};max-age={age};path=/;SameSite=Lax"+sec;}}catch(e){{}}</script>')
-    import streamlit.components.v1 as components
-    components.html(js, height=0)
+    EMB.embed_html(js, 0)
 
 
 def restore_session():
@@ -4090,13 +4089,11 @@ def _daily_time():
 @st.fragment(run_every="20s")
 def rounds_banner(role):
     """Beta banner: the ranked round in front of the player (map, type, timer), the two after it, and the daily race timer. The page only refetches every 20 seconds; the timers tick in the browser."""
-    import streamlit.components.v1 as components
-
     linked = bool(beta_on() and is_admin() and len(link_key()) >= 24)
     now = int(time.time() * 1000)
     hm = _daily_time()
     sched, why = _rounds_feed(linked)
-    components.html(PR.banner_html(sched, PR.next_daily_ms(now, hm) if hm else None, now, THEMES.get(tk(role), THEMES["admin"])["accent"], why), height=118)
+    EMB.embed_html(PR.banner_html(sched, PR.next_daily_ms(now, hm) if hm else None, now, THEMES.get(tk(role), THEMES["admin"])["accent"], why), 118)
 
 
 def _wallet_map(owner):
@@ -5125,7 +5122,6 @@ def tab_knowledge(d, role, mine_drivers, section=None):
 
 
 def tab_combos(d, role, mine_drivers):
-    import streamlit.components.v1 as components
     import combo_visual
     import inspect
     if "team" not in inspect.signature(combo_visual.build_html).parameters:  # a running app can keep an older cached copy of a module after an update
@@ -5153,7 +5149,7 @@ def tab_combos(d, role, mine_drivers):
     else:
         t = THEMES.get(tk(role), THEMES["admin"])
         car_all = [{"n": p, "c": L.PART_CAT.get(p, "P"), "top": 20 if L.part_group(p) == "Main" else 10} for p in car] if beta_on() else None
-        components.html(combo_visual.build_html(parts, combos, levels, t, car=car_all, team=tk(role) if tk(role) in THEMES else "admin"), height=(370 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
+        EMB.embed_html(combo_visual.build_html(parts, combos, levels, t, car=car_all, team=tk(role) if tk(role) in THEMES else "admin"), (370 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
         st.caption("Pin ring = the area a part improves. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
                    "Which category a combo improves comes from the Settings tab.")
     comp = {r["Driver"]: float(r["Composite"]) for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}
@@ -5555,8 +5551,7 @@ def _main(pov=None):
             st.toggle("Menu layout", value=True, key="exp_layout", help="Off = the old tabs along the top.")
         if menu_layout:  # tags each menu item with its icon name (the icons themselves are drawn by CSS)
             try:
-                import streamlit.components.v1 as components
-                components.html(ART.icon_tagger_js(PLAIN_TO_ICON), height=0)
+                EMB.embed_html(ART.icon_tagger_js(PLAIN_TO_ICON), 0)
             except Exception:
                 pass
 

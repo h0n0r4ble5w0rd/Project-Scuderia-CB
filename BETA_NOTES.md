@@ -192,4 +192,5 @@ Found on a real two-browser run (one account per map): both runners stopped, for
 - Recorder 5.8 (`tools/pll_recorder.user.js`, core in `tools/pll_runner_core.js`): campaign preview, insights, nitro learning, early-finish review. The runner's tactics work in the open rooms it tests in; a stopped runner shows its reason.
 - Sheet script alpha.77 (`tools/pll_upload.gs`): a receiver for ranked-race results (own `Ranked` tab in the test workbook), the finished-row fix on the Plan tab, and house formatting for every tab it creates.
 - The leftover `use_container_width` arguments in the app now use `width="stretch"`.
+- The retired `st.components.v1.html` calls (charts, round banner, combo cards, the cookie and menu-icon scripts) now go through one helper, `pll_embed.embed_html`, which uses `st.iframe` and falls back to the old call if the running Streamlit lacks it or refuses the size. This ends the warning the host logged every 20 s. Script-only snippets are sized to their content, since a height of 0 is not documented for the new call.
 
