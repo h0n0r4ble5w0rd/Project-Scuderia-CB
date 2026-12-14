@@ -187,6 +187,12 @@ Found on a real two-browser run (one account per map): both runners stopped, for
 - **One look for every sheet:** grey bold header row, frozen top row, set widths, tab colour (orange = data in, green = computed, dark grey = guides, mid grey = system; driver tabs by team colour). Applied by hand to PLLRanked (also reordered), PLLStats, PLLTrack, PLLDrivers. The app now gives a new driver tab the same look (`pll_driver_page.format_requests`).
 - Tests: `tests/test_release.py`, `tests/test_offload.py`.
 
+## A busy sheet no longer stops a result (alpha.78)
+- Sheet script alpha.78 (`tools/pll_upload.gs`): every write still takes the one script lock, but waits are now per action: result writes (`runs`, `ranked_v1`, plain upload) wait up to 60 s, the quick actions (`next`, `request`, `release`, `mapguide` write) 12 s, the rebuilds 30 s. A timeout answers `{ok:false, busy:true, error:"sheet busy", retryAfter}` and wrote nothing, so it is always safe to resend. A lock error thrown deeper in a write gets the same reply. The post-processing (plan tick, intel, views, map publishing) stays under the lock on purpose: running two at once could add the same plan row twice.
+- Recorder 5.9 (`tools/pll_recorder.user.js`): a busy answer (or the old script's "Lock timeout" text) parks the race as waiting, says "Sheet busy" instead of "Needs attention", and sends again after 20 s, 1, 3, 10 and 30 min (works without receipts too). After five tries it goes to review with the reason. Runners that ask for the next test wait up to 40 failures when the sheet is busy instead of 8. Manual "Retry unfinished" resets the count.
+- **Install:** the new recorder has to be installed on each runner, and the new script deployed (paste into the PLLRanked Apps Script, Deploy > Manage deployments > edit > New version) before any of this takes effect.
+- Tests: `tests/gs_lock_test.js`, `tests/recorder_busy_test.js`.
+
 ## The app builds again, a steadier test runner, tidier sheets (alpha.77)
 - **Why the app was down:** the host stopped at "Error installing requirements". The dependency lock still carried an older project name, so the locked install refused it. The name in the lock now matches `pyproject.toml`; no package version moved. If the host ever says the lockfile needs to be updated, run `uv lock` and commit `uv.lock`.
 - Recorder 5.8 (`tools/pll_recorder.user.js`, core in `tools/pll_runner_core.js`): campaign preview, insights, nitro learning, early-finish review. The runner's tactics work in the open rooms it tests in; a stopped runner shows its reason.

@@ -5,5 +5,5 @@ const a = rec.indexOf("// ==RUNNER CORE START=="), b = rec.indexOf("// ==RUNNER 
 assert.ok(a > 0 && b > a, "markers present");
 const body = rec.slice(a, b + "// ==RUNNER CORE END==".length);
 assert.strictEqual(body.trim(), core.trim(), "the recorder's embedded runner core equals tools/pll_runner_core.js (run the sync)");
-assert.ok(/@version\s+5\.8\b/.test(rec), "recorder is 5.8");
+assert.ok(/@version\s+5\.9\b/.test(rec), "recorder is 5.9");
 console.log("runner core sync ok");

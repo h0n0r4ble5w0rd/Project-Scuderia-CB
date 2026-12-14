@@ -1,9 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.77"
+BETA_VERSION = "1.0-alpha.78"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.78", tag="ALPHA", date="Dec 14", series="1.0 Alpha", title="A busy sheet no longer stops a result, a new Scans page",
+         added=["**Scans:** one admin page with every scan in one place."],
+         fixed=["When the sheet was busy, a finished race could be marked as needing attention. It now waits a short while and sends again by itself.",
+                "A driver page is found even when its tab name differs only in capital letters.",
+                "A few admin pages showed a stray word at the top. Gone."],
+         improved=["Recorder 5.9.", "The sheet script gives result writes a longer wait for their turn and answers \"busy\" instead of failing."]),
     dict(v="1.0-alpha.77", tag="ALPHA", date="Dec 13", series="1.0 Alpha", title="The app builds again, a steadier test runner, tidier sheets",
          added=["**Test runner:** it shows a plan before a campaign starts, keeps insights from its own races, learns where nitro helps, and reviews races that ended early.",
                 "**Sheet:** results from the ranked recorder have their own tab, and every tab the script makes now carries the shared look."],

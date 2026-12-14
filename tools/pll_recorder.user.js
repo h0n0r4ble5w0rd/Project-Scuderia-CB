@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      5.8
+// @version      5.9
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -1150,6 +1150,7 @@ var RK = (function () {
       if (r && r.error === "not a test workbook" && job.side) {   // the runs were only a side copy of an upload that already saved the race: there is nowhere to write them, so they are dropped quietly instead of blocking the queue
         rigKnown = false; writeRunQueue(readRunQueue().filter(function (x) { return x.id !== job.id; })); queueMessage(job, ""); drainRunQueue(); return;
       }
+ if (r && !r.ok && (r.busy === true || (r.error && BUSY_WHY.test(String(r.error))))) { busyDefer(job.id); return; }   // the sheet did not take the lock: nothing was written, so this is only a wait
  var why = r && r.ok && duplicate ? "sheet reports a matching result; check the race ID before retrying" : r && r.errors && r.errors.length ? "sheet reported: " + String(r.errors[0]) : r && r.error ? "sheet rejected the result: " + String(r.error) : "sheet did not confirm the result";
       markRunReview(job.id, why);
     }, function () {
@@ -1169,6 +1170,19 @@ var RK = (function () {
     var q = readRunQueue(), job = q.filter(function (x) { return x.id === id; })[0]; if (!job) return;
     if (!queueUpdate(id, function (x) { x.state = "waiting"; x.reason = reason; x.retryAt = Date.now() + 30000; })) { queueMessage(job, "Run upload: local queue could not be saved"); return; }
     queueMessage(job, "Run upload: " + reason + "; queued for retry");
+  }
+  // A busy sheet (its one lock was taken for too long) wrote nothing, so a retry is always safe, with or without receipts. It is retried within seconds and is not a problem to look at.
+  var BUSY_WHY = /sheet busy|lock timeout|holding the lock|could not obtain lock/i, BUSY_WAITS = [20000, 60000, 180000, 600000, 1800000];
+  function busyDefer(id) {
+    var job = readRunQueue().filter(function (x) { return x.id === id; })[0]; if (!job) return;
+    var n = job.busyTries || 0;
+    if (n >= BUSY_WAITS.length) {
+      if (!queueUpdate(id, function (x) { x.state = "review"; x.busy = false; x.reason = "the sheet stayed busy through " + n + " tries; use Retry unfinished when it is quiet"; })) { queueMessage(job, "Run upload: local queue could not be saved"); return; }
+      queueMessage(job, "Run upload rejected: the sheet stayed busy; use Retry unfinished when it is quiet"); return;
+    }
+    var wait = BUSY_WAITS[n];
+    if (!queueUpdate(id, function (x) { x.busyTries = n + 1; x.state = "waiting"; x.busy = true; x.reason = "the sheet is busy"; x.retryAt = Date.now() + wait; })) { queueMessage(job, "Run upload: local queue could not be saved"); return; }
+    queueMessage(job, "Run upload: the sheet is busy; trying again in " + (wait < 60000 ? Math.round(wait / 1000) + " s" : Math.round(wait / 60000) + " min"));
   }
   var TRANSIENT_WHY = /did not confirm|timed out|time-out|too many|service|try again|temporar|unavailable|lock|quota|server error|internal error|exception: |busy/i;
   function markRunReview(id, reason, uncertain) {
@@ -1213,7 +1227,7 @@ var RK = (function () {
     var parked = q.filter(function (j) { return j.state === "uncertain" || j.state === "review" || j.state === "waiting"; });
     if (!parked.length) { ctlNote = q[0].state === "needs-data" ? "This race needs recovery; use Save pending backup." : "Nothing is waiting for a retry."; return; }
     if (parked.some(function (j) { return (j.state === "uncertain" || j.state === "review") && !j.safeProtocol; }) && !confirm("The sheet may already contain this race. Check its Race ID before retrying; the older receiver cannot guarantee a retry will avoid a duplicate. Retry now?")) return;
-    var saved = true; parked.forEach(function (job) { saved = queueUpdate(job.id, function (x) { x.state = "queued"; x.reason = ""; x.retryAt = 0; x.safeProtocol = null; x.autoTries = 0; }) && saved; });
+    var saved = true; parked.forEach(function (job) { saved = queueUpdate(job.id, function (x) { x.state = "queued"; x.reason = ""; x.retryAt = 0; x.safeProtocol = null; x.autoTries = 0; x.busyTries = 0; x.busy = false; }) && saved; });
     if (!saved) { ctlNote = "Could not update the local queue."; return; }
     ctlNote = parked.length > 1 ? "Retrying " + parked.length + " pending results." : "Retrying the pending result."; drainRunQueue();
   }
@@ -1744,7 +1758,7 @@ function insightSuggestions(groups) {
           runnerStatus = "previewing the sheet's baseline setup";
           var got = await new Promise(function (resolve) { nextItem(function (x, e) { resolve(x || { err: e || "no answer" }); }, true); });
           if (!stillRunning(r)) return;
-          if (got.err) { if (rsoft(r, "ask", "could not preview a baseline from the sheet: " + got.err, 8)) runnerStatus = "the sheet did not answer; trying again shortly (" + got.err + ")"; return; }
+          if (got.err) { var bz1 = BUSY_WHY.test(String(got.err)); if (rsoft(r, "ask", "could not preview a baseline from the sheet: " + got.err, bz1 ? 40 : 8)) runnerStatus = bz1 ? "the sheet is busy; trying again shortly" : "the sheet did not answer; trying again shortly (" + got.err + ")"; return; }
           if (got.none || !got.item || !got.item.key) { rstop("could not preview a baseline from the sheet: " + (got.reason || "no setup available")); return; }
           baseline = got.item.key;
           if (Number.isInteger(Number(got.laps)) && Number(got.laps) >= 1 && Number(got.laps) <= 50) { r.compare.roomLaps = Number(got.laps); baseLaps = r.compare.roomLaps; }
@@ -2031,7 +2045,7 @@ function openCampaignPreview() {
         runnerStatus = "asking the sheet for the next test";
         var got = await new Promise(function (res) { nextItem(function (x, e) { res(x ? x : { err: e || "no answer" }); }, r.dry, r.roomLaps, st === "lobby" ? RUN.forecastOf(document) : null); });
         if (!stillRunning(r)) return;
-        if (got.err) { if (rsoft(r, "ask", "could not get the next test (" + got.err + ")", 8)) runnerStatus = "the sheet did not answer; trying again shortly (" + got.err + ")"; return; }
+        if (got.err) { var bz2 = BUSY_WHY.test(String(got.err)); if (rsoft(r, "ask", "could not get the next test (" + got.err + ")", bz2 ? 40 : 8)) runnerStatus = bz2 ? "the sheet is busy; trying again shortly" : "the sheet did not answer; trying again shortly (" + got.err + ")"; return; }
         if (got.none) {
           if (got.retry && (got.weather || (r.waits || 0) < RUNNER_RETRIES)) { if (!got.weather) r.waits = (r.waits || 0) + 1; r.nextAsk = Date.now() + RUNNER_RETRY_MS; rput(r); runnerStatus = "waiting for a free test: " + got.reason; return; }   // the sheet says another runner holds the last open test: ask again soon instead of stopping
           rstop(got.reason); return;
@@ -2234,6 +2248,7 @@ function openInsights(initialView) {
  var fullMain=null, fullProgressBar=null, fullNitroButton=null, fullQuick=null, fullQuickText=null, fullQuickButton=null, fullQuickSig='';
  function uploadStatus() {
  var q=readRunQueue(),problem=q.filter(function(j){return ['waiting','review','uncertain','needs-data'].indexOf(j.state)>=0;})[0];
+ if(problem&&problem.state==='waiting'&&problem.busy)return {label:'Sheet busy',detail:'The sheet was busy. This race result will be sent again shortly.',pending:q.length};
  if(problem)return {label:'Needs attention',detail:(problem.reason||'A race upload needs attention')};
  if(q.length)return {label:q.some(function(j){return j.state==='inflight';})?'Sending':'Queued',detail:'',pending:q.length};
  var text=[appStatus,runStatus].filter(Boolean).join(' · ');

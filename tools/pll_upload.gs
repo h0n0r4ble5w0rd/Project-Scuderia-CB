@@ -8,11 +8,18 @@
  *  4. Copy the Web app URL. In the Tampermonkey script, set UPLOAD_URL to it and UPLOAD_KEY to the same password.
  * The script only ever appends rows to one tab, and only when the key matches. In the PLLRanked workbook it can also write finished test runs into the map tabs (action "runs").
  */
-var ALPHA_ = "1.0-alpha.77";
+var ALPHA_ = "1.0-alpha.78";
 var TAB = "PLL Race Uploads";
 var HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data", "Short ID"];   // Short ID (R0001, R0002, ...) is the number people use; Race ID stays as the internal key
 var CHUNK = 45000;
 var MAX_ROWS = 2900;   // keep the tab small: the oldest whole races are removed past this (the app reads the first 3000 rows)
+
+// One lock keeps the workbook's writes in order. A result write is the one thing worth waiting for; a runner's polls (next test, requests, releasing a claim, refreshing the Map guide) wait only a little and are told
+// the sheet is busy, so they do not pile up in front of the result writes. A busy answer is a plain {ok:false, busy:true}: the recorder retries it by itself and the race ID makes a retry safe.
+var LOCK_RESULT_MS = 60000, LOCK_POLL_MS = 12000, LOCK_BULK_MS = 30000;
+function busy_(ms) { return { ok: false, error: "sheet busy", busy: true, retryAfter: Math.round((ms || LOCK_POLL_MS) / 1000), version: ALPHA_ }; }
+function lockFor_(lock, ms) { try { lock.waitLock(ms); return true; } catch (x) { return false; } }
+function isLockError_(err) { return /lock timeout|could not obtain lock|holding the lock/i.test(String(err && err.message || err)); }
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
@@ -21,17 +28,17 @@ function doPost(e) {
     var key = PropertiesService.getScriptProperties().getProperty("UPLOAD_KEY");
     if (!key || body.key !== key) return out_({ ok: false, error: "bad key" });
     if (body.action === "ranked_v1_status") return out_(rankedV1Status_());   // the Ranked tab's receiver (see the end of this file): read-only
-    if (body.action === "ranked_v1") { lock.waitLock(30000); return out_(rankedV1Append_(body)); }   // one finished ranked race appended to the Ranked tab
+    if (body.action === "ranked_v1") { if (!lockFor_(lock, LOCK_RESULT_MS)) return out_(busy_(LOCK_RESULT_MS)); return out_(rankedV1Append_(body)); }   // one finished ranked race appended to the Ranked tab
     if (body.action === "ping") return out_({ ok: true, ping: true, raceReceiptVersion: 1, version: ALPHA_, features: ["mapguide", "rebuild", "planlaps", "roomlaps", "keybuilds", "requests", "leaders", "weathergate", "rankedv1"], sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
     if (body.action === "guidance") return out_(guidance_(body));   // read-only: summaries for the recorder's panel
-    if (body.action === "next") { lock.waitLock(30000); return out_(nextItem_(body)); }   // PLLRanked only: the next test the runner should set up
-    if (body.action === "request") { lock.waitLock(30000); return out_(requestAction_(body)); }   // PLLRanked only: a test somebody typed into the Requests tab (the runner asks before its planned tests)
-    if (body.action === "mapguide") { if (body.write) lock.waitLock(30000); return out_(guideAction_(body)); }   // read-only summaries for the recorder's Map guide (write: true also refreshes the Map guide tab)
-    if (body.action === "keybuilds") { lock.waitLock(30000); return out_(keysAction_(body)); }   // PLLRanked only: rebuild the Key builds tab now and publish to PLLStats' Ranked tab (when STATS_ID is set)
-    if (body.action === "rebuild") { lock.waitLock(30000); return out_(rebuildAction_(body)); }   // PLLRanked only: rework the stored history (fills blanks, Run facts, Map intel); the recorder repeats it until done
-    if (body.action === "release") { lock.waitLock(30000); return out_(releaseAction_(body)); }   // PLLRanked only: a runner that stops gives its claimed test back at once
+    if (body.action === "next") { if (!lockFor_(lock, LOCK_POLL_MS)) return out_(busy_(LOCK_POLL_MS)); return out_(nextItem_(body)); }   // PLLRanked only: the next test the runner should set up
+    if (body.action === "request") { if (!lockFor_(lock, LOCK_POLL_MS)) return out_(busy_(LOCK_POLL_MS)); return out_(requestAction_(body)); }   // PLLRanked only: a test somebody typed into the Requests tab (the runner asks before its planned tests)
+    if (body.action === "mapguide") { if (body.write && !lockFor_(lock, LOCK_POLL_MS)) return out_(busy_(LOCK_POLL_MS)); return out_(guideAction_(body)); }   // read-only summaries for the recorder's Map guide (write: true also refreshes the Map guide tab)
+    if (body.action === "keybuilds") { if (!lockFor_(lock, LOCK_BULK_MS)) return out_(busy_(LOCK_BULK_MS)); return out_(keysAction_(body)); }   // PLLRanked only: rebuild the Key builds tab now and publish to PLLStats' Ranked tab (when STATS_ID is set)
+    if (body.action === "rebuild") { if (!lockFor_(lock, LOCK_BULK_MS)) return out_(busy_(LOCK_BULK_MS)); return out_(rebuildAction_(body)); }   // PLLRanked only: rework the stored history (fills blanks, Run facts, Map intel); the recorder repeats it until done
+    if (body.action === "release") { if (!lockFor_(lock, LOCK_POLL_MS)) return out_(busy_(LOCK_POLL_MS)); return out_(releaseAction_(body)); }   // PLLRanked only: a runner that stops gives its claimed test back at once
     if (body.action === "runs") {   // PLLRanked only: finished test runs written straight into the map tabs (see writeRuns_ below)
-      lock.waitLock(30000);
+      if (!lockFor_(lock, LOCK_RESULT_MS)) return out_(busy_(LOCK_RESULT_MS));
       return out_(writeRuns_(body));
     }
     var id = String(body.id || "").replace(/[^A-Za-z0-9:_.\-]/g, "").slice(0, 60);
@@ -46,7 +53,7 @@ function doPost(e) {
     var label = String(body.label || "").replace(/[=+\-@]/, "").slice(0, 40);   // no leading formula characters
     var parts = [];
     for (var i = 0; i < data.length; i += CHUNK) parts.push(data.substr(i, CHUNK));
-    lock.waitLock(20000);
+    if (!lockFor_(lock, LOCK_RESULT_MS)) return out_(busy_(LOCK_RESULT_MS));
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sh = ss.getSheetByName(TAB) || ss.insertSheet(TAB);
     if (sh.getLastRow() === 0) sh.appendRow(HEADER);
@@ -61,6 +68,7 @@ function doPost(e) {
     prune_(sh);
     return out_({ ok: true, parts: parts.length, shortId: shortId });
   } catch (err) {
+    if (isLockError_(err)) return out_(busy_());   // a lock taken deeper in an action ran out of time: the same plain answer
     return out_({ ok: false, error: String(err) });
   } finally {
     try { lock.releaseLock(); } catch (x) {}
