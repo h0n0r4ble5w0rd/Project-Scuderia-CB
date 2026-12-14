@@ -1,9 +1,14 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.78"
+BETA_VERSION = "1.0-alpha.79"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.79", tag="ALPHA", date="Dec 14", series="1.0 Alpha", title="Card ranking and a clearer sell line",
+         added=["**Cards:** a Ranking view that scores every card and ranks them one by one, with the breakdown behind each score.",
+                "Ratings can be finer than whole stars: halves, out of 10 or out of 100. A single rarity can be rated on its own."],
+         fixed=["A race the recorder missed the start of is skipped with a plain note instead of waiting for attention."],
+         improved=["Sell advice: Bronze and Silver are always sold, Gold goes by rating, Platinum and Diamond are usually kept.", "Score and rank show in the stash.", "Recorder 5.10."]),
     dict(v="1.0-alpha.78", tag="ALPHA", date="Dec 14", series="1.0 Alpha", title="A busy sheet no longer stops a result, a new Scans page",
          added=["**Scans:** one admin page with every scan in one place."],
          fixed=["When the sheet was busy, a finished race could be marked as needing attention. It now waits a short while and sends again by itself.",

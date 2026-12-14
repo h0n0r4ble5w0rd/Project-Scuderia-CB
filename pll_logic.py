@@ -451,17 +451,49 @@ def parse_effect_map(rows) -> dict:
     return out
 
 
+def parse_rating(raw) -> float | None:
+    """A Rating cell -> 0-100, or None. 4 / '4' / '4/5' / '★★★★' are stars; '3.5' too; a number above 5 and up to 10 is out of 10, above 10 out of 100.
+    '7/10', '85/100' and '85%' are read as written."""
+    t = str(raw if raw is not None else "").strip()
+    if not t:
+        return None
+    if "★" in t:
+        n = t.count("★")
+        return n * 20.0 if 1 <= n <= 5 else None
+    t = t.replace(",", ".")
+    try:
+        if t.endswith("%"):
+            v = float(t[:-1])
+            return v if 0 < v <= 100 else None
+        if "/" in t:
+            a, b = t.split("/", 1)
+            v, top = float(a), float(b)
+            return v / top * 100 if top > 0 and 0 < v <= top else None
+        v = float(t)
+    except ValueError:
+        return None
+    if v <= 0:
+        return None
+    if v <= 5:
+        return v * 20.0
+    if v <= 10:
+        return v * 10.0
+    return v if v <= 100 else None
+
+
+def to_stars(score) -> int:
+    """0-100 -> 1-5 stars, for the places that still show stars."""
+    return 0 if score is None else max(1, min(5, int(round(float(score) / 20.0 + 1e-9))))
+
+
 def card_ratings(rows) -> dict:
-    """1-5 star rating per card name (one rating covers every rarity). Accepts 4, '4', '4/5' or '★★★★'."""
+    """1-5 star rating per card name (the first rating found for the card covers every rarity). Same cell formats as parse_rating, rounded to whole stars."""
     out = {}
     for r in rows:
         name = str(r.get("Name", "")).strip().lower()
-        raw = str(r.get("Rating", "")).strip()
-        if not name or not raw or name in out:
-            continue
-        n = raw.count("★") or int(num(raw.split("/")[0], 0))
-        if 1 <= n <= 5:
-            out[name] = n
+        v = parse_rating(r.get("Rating", ""))
+        if name and v is not None and name not in out:
+            out[name] = to_stars(v)
     return out
 
 
@@ -489,15 +521,6 @@ def sell_price(row: dict, rarity=None, table=None):
             if n is not None:
                 return n
     return (table or {}).get(rarity)
-
-
-SELL_BELOW = {1: 4, 2: 3, 3: 2}  # rating -> highest rarity index worth selling (Diamond, Platinum, Gold)
-
-
-def sell_advice(rating, rarity) -> str:
-    """1 star: sell at any rarity. 2 stars: Platinum and below. 3 stars: Gold and below. 4-5 stars or unrated: keep."""
-    lim = SELL_BELOW.get(int(rating or 0))
-    return "Sell" if lim is not None and rarity_index(rarity) <= lim else ("Keep" if rating else "")
 
 
 def build_strength(levels: dict | None):

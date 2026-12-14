@@ -38,6 +38,7 @@ def _refresh_local_modules():
 _refresh_local_modules()
 import pll_logic as L
 import pll_stash as STASH
+import pll_cardscore as CS
 import pll_changes as CHG
 import pll_insights as INS
 import pll_backfill as BF
@@ -1147,7 +1148,8 @@ def _load_once():
         except ValueError:
             pass
     ratings = {"Skill": L.card_ratings(skills.to_dict("records")), "Sponsor": L.card_ratings(sponsors.to_dict("records"))}
-    return OFF.strip(dict(stamp=_stamp(ovr_g), ballast_rec=ballast_rec, handles=handles, sells=sells, emap=emap, ratings=ratings, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
+    scores = CS.score_cards(skills.to_dict("records"), sponsors.to_dict("records"))   # one 0-100 score and rank per card and rarity (pll_cardscore)
+    return OFF.strip(dict(stamp=_stamp(ovr_g), ballast_rec=ballast_rec, handles=handles, sells=sells, emap=emap, ratings=ratings, scores=scores, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
                           skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign, stash=stash), HIDDEN_TEAMS)
 
 
@@ -1321,6 +1323,20 @@ def count_input(label, row, held, key):
 
 def stars_for(d, kind, name):
     return L.stars(d.get("ratings", {}).get(kind, {}).get(str(name).lower()))
+
+
+def card_info(d, kind, name, rarity) -> dict:
+    """The score record of one card and rarity (Score, Manual, Auto, Rank...), or {} when the sheet has no such card."""
+    return d.get("scores", {}).get((kind, str(name).strip().lower(), rarity)) or {}
+
+
+def card_score(d, kind, name, rarity):
+    return card_info(d, kind, name, rarity).get("Score")
+
+
+def card_decision(d, kind, name, rarity):
+    """The score the sell/keep advice may use: only for cards the admin has rated (an auto score alone ranks a card but never sells it)."""
+    return CS.decision_score(card_info(d, kind, name, rarity))
 
 
 def is_admin() -> bool:
@@ -2066,9 +2082,12 @@ def tab_loadout(d, name):
     for kd, nm, rw in (("Skill", skill, skrow), ("Sponsor", spon, sprow)):
         sp_ = L.sell_price(rw, srar if kd == "Skill" else sprar, d.get("sells"))
         extra = (f" · sells for {sp_:g}" if sp_ is not None else "")
-        adv = L.sell_advice(d.get("ratings", {}).get(kd, {}).get(nm.lower()), srar if kd == "Skill" else sprar)
-        if stars_for(d, kd, nm) or extra:
-            st.caption(f"{nm}: {stars_for(d, kd, nm)}{extra}" + (f" · {adv} (by rating)" if adv else ""))
+        rar_ = srar if kd == "Skill" else sprar
+        sc_ = card_score(d, kd, nm, rar_)
+        dc_ = card_decision(d, kd, nm, rar_)
+        adv = CS.advice(dc_, rar_)
+        if stars_for(d, kd, nm) or extra or sc_ is not None or adv:
+            st.caption(f"{nm}: {stars_for(d, kd, nm)}{' ' if stars_for(d, kd, nm) else ''}{f'score {sc_:.0f}' if sc_ is not None else ''}{extra}" + (f" · {adv}: {CS.why(dc_, rar_)}" if adv else ""))
     st.caption("A card is used once on the Daily and stays active for all the non-ranked rounds that day.")
     mode = str(base.get("Mode", "") or "")  # the recommendation style it came from, if any
     place = st.text_input("Placement (leave blank to just record the loadout)", value=str(base.get("Placement", "")) if cur else "", key=f"lo_pl_{name}_{sid}")
@@ -2147,26 +2166,28 @@ def tab_stash(d, name):
         sells = d.get("sells")
         prof_ = STASH.profile(len(ents), sum(e["Uses"] for e in ents))
         worth = sum(e["Uses"] * (L.sell_price(card_row(d, e["Type"], e["Name"], e["Rarity"]), e["Rarity"], sells) or 0) for e in ents
-                    if STASH.advise(d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower()), e["Rarity"], prof_, None, (e["Type"], e["Name"], e["Rarity"]) in in_lo)[0] == "Sell")
-        m4.metric("Worth selling", f"{worth:,.0f}" if worth else "—", help="Coins from cards your ratings say to sell (1 star: any rarity, 2: Platinum and below, 3: Gold and below).")
+                    if STASH.advise(card_decision(d, e["Type"], e["Name"], e["Rarity"]), e["Rarity"], prof_, None, (e["Type"], e["Name"], e["Rarity"]) in in_lo)[0] == "Sell")
+        m4.metric("Worth selling", f"{worth:,.0f}" if worth else "—", help="Coins from the cards the advice says to sell: every Bronze and Silver, Golds scoring under the line, and only clearly weak Platinum and Diamond. Cards in your loadout are kept.")
         f1, f2 = st.columns(2)
         tf = f1.radio("Show", ["All", "Skill", "Sponsor"], horizontal=True, key=f"stash_tf_{name}")
-        so = f2.selectbox("Sort", ["Rarity (best first)", "Name", "Most", "Fewest", "Best rated"], key=f"stash_so_{name}")
+        so = f2.selectbox("Sort", ["Rarity (best first)", "Name", "Most", "Fewest", "Best rated", "Best ranked"], key=f"stash_so_{name}")
         view = [e for e in ents if tf == "All" or e["Type"] == tf]
         view.sort(key={"Rarity (best first)": lambda e: (-L.rarity_index(e["Rarity"]), e["Name"]), "Name": lambda e: (e["Name"], L.rarity_index(e["Rarity"])),
                        "Most": lambda e: -e["Uses"], "Fewest": lambda e: e["Uses"],
-                       "Best rated": lambda e: -(d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower(), 0))}[so])
+                       "Best rated": lambda e: -(card_score(d, e["Type"], e["Name"], e["Rarity"]) or 0),
+                       "Best ranked": lambda e: (card_info(d, e["Type"], e["Name"], e["Rarity"]).get("Rank") or 10 ** 6, e["Name"])}[so])
         rows = []
         for e in view:
             row = card_row(d, e["Type"], e["Name"], e["Rarity"])
             known = L.skill_profile(row) if e["Type"] == "Skill" else L.sponsor_profile(row)
-            rows.append({"Type": e["Type"], "Card": e["Name"], "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"]), "Count": e["Uses"],
+            rows.append({"Type": e["Type"], "Card": e["Name"], "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"]), "Score": (None if card_score(d, e["Type"], e["Name"], e["Rarity"]) is None else round(card_score(d, e["Type"], e["Name"], e["Rarity"]))),
+                         "Rank": card_info(d, e["Type"], e["Name"], e["Rarity"]).get("Rank"), "Count": e["Uses"],
                          "Stacks": L.uses_text(e["Uses"], L.stack_size(row)) if L.stack_size(row) else "", "Sell value": L.sell_price(row, e["Rarity"], d.get("sells")),
-                         "Advice": STASH.advise(d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower()), e["Rarity"], prof_, None, (e["Type"], e["Name"], e["Rarity"]) in in_lo)[0],
+                         "Advice": STASH.advise(card_decision(d, e["Type"], e["Name"], e["Rarity"]), e["Rarity"], prof_, None, (e["Type"], e["Name"], e["Rarity"]) in in_lo)[0],
                          "In loadout": "✔" if (e["Type"], e["Name"], e["Rarity"]) in in_lo else "", "Card data": "✔" if known else "—"})
         if rows:
             ed = st.data_editor(pd.DataFrame(rows), hide_index=True, width="stretch", key=f"stash_ed_{name}_{len(ents)}_{tf}_{so}",
-                                disabled=["Type", "Card", "Rarity", "Rating", "Stacks", "Sell value", "Advice", "In loadout", "Card data"],
+                                disabled=["Type", "Card", "Rarity", "Rating", "Score", "Rank", "Stacks", "Sell value", "Advice", "In loadout", "Card data"],
                                 column_config={"Count": st.column_config.NumberColumn(min_value=0, step=1)})
             st.caption("Change a number in Count and press Save. Set Count to 0 to take a card out of the stash. "
                        "Card data shows whether the sheet knows what the card does yet.")
@@ -2742,7 +2763,8 @@ def view_stash(d, name):
     if not ents:
         st.caption("Nothing in the stash yet.")
         return
-    rows = [{"Type": e["Type"], "Card": e["Name"], "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"]), "Count": e["Uses"]}
+    rows = [{"Type": e["Type"], "Card": e["Name"], "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"]), "Score": (None if card_score(d, e["Type"], e["Name"], e["Rarity"]) is None else round(card_score(d, e["Type"], e["Name"], e["Rarity"]))),
+             "Rank": card_info(d, e["Type"], e["Name"], e["Rarity"]).get("Rank"), "Count": e["Uses"]}
             for e in sorted(ents, key=lambda e: (-L.rarity_index(e["Rarity"]), e["Name"]))]
     st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
 
@@ -2818,17 +2840,18 @@ def reco_stash(d, name):
     st.caption({"thin": "Small stash: keeping everything that performs, selling only clearly weak cards.",
                 "standard": "Standard stash: the usual keep line.",
                 "deep": "Large stash: selling more low and mid tier cards plus spare copies."}[prof] + f" ({len(ents)} different cards)")
-    order = (lambda e: (-STASH.perf_score(d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower()), e["Rarity"]), e["Name"])) if prof == "thin" else (lambda e: (-L.rarity_index(e["Rarity"]), e["Name"]))
+    order = (lambda e: (-STASH.perf_score(card_score(d, e["Type"], e["Name"], e["Rarity"]), e["Rarity"]), e["Name"])) if prof == "thin" else (lambda e: (-L.rarity_index(e["Rarity"]), e["Name"]))
     for e in sorted(ents, key=order):
         row = card_row(d, e["Type"], e["Name"], e["Rarity"])
-        rating = d.get("ratings", {}).get(e["Type"], {}).get(e["Name"].lower())
+        score, decide = card_score(d, e["Type"], e["Name"], e["Rarity"]), card_decision(d, e["Type"], e["Name"], e["Rarity"])
         size = L.stack_size(row)
         copies = e["Uses"] // size if size else None
         price = L.sell_price(row, e["Rarity"], sells)
         using = (e["Type"], e["Name"], e["Rarity"]) in in_lo
-        verdict, n_sell, why = STASH.advise(rating, e["Rarity"], prof, copies, using)
-        base = {"Card": f"{e['Name']} {e['Type'].lower()}", "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"])}
-        if not rating:
+        verdict, n_sell, why = STASH.advise(decide, e["Rarity"], prof, copies, using)
+        base = {"Card": f"{e['Name']} {e['Type'].lower()}", "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"]),
+                "Score": None if score is None else round(score), "Rank": card_info(d, e["Type"], e["Name"], e["Rarity"]).get("Rank")}
+        if not verdict:
             unrated.append(f"{e['Name']} {e['Rarity']}")
         elif verdict in ("Sell", "Surplus"):
             n = n_sell if n_sell else (copies if copies else e["Uses"])
@@ -2837,15 +2860,15 @@ def reco_stash(d, name):
             keep_rows.append({**base, "Keep": f"{copies} card{'s' if copies != 1 else ''}" if copies else f"{e['Uses']} uses", "Why": why})
     total = sum(r["Coins"] or 0 for r in sell_rows)
     m1, m2, m3 = st.columns(3)
-    m1.metric("Sell", len(sell_rows), help="Cards your star ratings say to sell. Cards in your current loadout are never listed.")
+    m1.metric("Sell", len(sell_rows), help="Cards the advice says to sell: every Bronze and Silver, Golds scoring under the line, and only clearly weak Platinum and Diamond. Cards in your current loadout are never listed.")
     m2.metric("Coins from selling", f"{total:,.0f}" if total else "-")
     m3.metric("Keep", len(keep_rows))
     st.markdown("**Sell these**")
     if sell_rows:
         st.dataframe(pd.DataFrame(sell_rows), hide_index=True, width="stretch")
-        st.caption({"thin": "Rule (small stash): only 1 star cards up to Gold. Everything else stays.",
-                    "standard": "Rule: 1 star, sell at any rarity. 2 stars, Platinum and below. 3 stars, Gold and below. 4 and 5 stars are kept.",
-                    "deep": "Rule (large stash): 1 and 2 stars at any rarity, 3 stars up to Platinum, 4 stars up to Gold, plus copies beyond 3 (5 stars), 2 (4 stars) or 1 (3 stars)."}[prof])
+        gl, pl, dl = (CS.line(r, prof) for r in ("Gold", "Platinum", "Diamond"))
+        st.caption(f"Rule: Bronze and Silver are always sold. Gold is sold under a score of {gl:.0f}, Platinum under {pl:.0f} and Diamond under {dl:.0f}, so those two are usually kept."
+                   + (" A large stash also sells copies beyond 3, 2 or 1 of a card (by score)." if prof == "deep" else ""))
     else:
         st.success("Nothing to sell right now.")
     with st.expander(f"Keep these ({len(keep_rows)})" + (", best performers first" if prof == "thin" else "")):
@@ -2854,7 +2877,7 @@ def reco_stash(d, name):
         else:
             st.caption("Nothing.")
     if unrated:
-        st.caption("No star rating yet, so no advice: " + ", ".join(unrated[:12]) + (f" and {len(unrated) - 12} more." if len(unrated) > 12 else "."))
+        st.caption("Not rated yet, so no advice (rate them in the sheet; Bronze and Silver are always sold): " + ", ".join(unrated[:12]) + (f" and {len(unrated) - 12} more." if len(unrated) > 12 else "."))
     recs, _ = reco_loadouts(d, name, ents)
     best = next(((m, r[0][0]) for m, r in recs.items() if r[0]), None)
     if best:
@@ -5280,9 +5303,58 @@ def tab_combos(d, role, mine_drivers):
         st.caption(f"Link to results: across {n} drivers, {claim} (rank correlation {rho:+.2f}). Small sample, and a link is not proof of cause.")
 
 
+def r0(v):
+    return None if v is None else int(round(v))
+
+
+def cards_ranking(d, kind):
+    """Every card of a kind ranked one by one: score (yours blended with what the card's numbers say), rank, and the sell/keep advice."""
+    k = "Skill" if kind == "Skills" else "Sponsor"
+    recs = [v for kk, v in d.get("scores", {}).items() if kk[0] == k]
+    if not recs:
+        st.info("No cards in the sheet yet.")
+        return
+    f1, f2, f3 = st.columns(3)
+    rars = f1.multiselect("Rarity", L.RARITY_ORDER, default=L.RARITY_ORDER, key=f"rank_rar_{k}")
+    show = f2.radio("Cards", ["All", "Rated by you", "Not rated yet", "No data"], key=f"rank_show_{k}", horizontal=True,
+                    help="Rated by you: the Rating cell is filled. Not rated yet: no rating, so only the auto score counts. No data: no rating and no card numbers yet.")
+    sort = f3.selectbox("Sort", ["Rank", "Score", "Your rating", "Auto score", "Name"], key=f"rank_sort_{k}")
+    rows = [v for v in recs if v["Rarity"] in rars]
+    rows = [v for v in rows if {"All": True, "Rated by you": v["Manual"] is not None, "Not rated yet": v["Manual"] is None and v["Auto"] is not None,
+                                "No data": v["Score"] is None}[show]]
+    none_last = lambda x: (x is None, -(x or 0))
+    rows.sort(key={"Rank": lambda v: (v["Rank"] is None, v["Rank"] or 0, v["Name"]), "Score": lambda v: none_last(v["Score"]), "Your rating": lambda v: none_last(v["Manual"]),
+                   "Auto score": lambda v: none_last(v["Auto"]), "Name": lambda v: (v["Name"].lower(), L.rarity_index(v["Rarity"]))}[sort])
+    breakdown = st.checkbox("Show the breakdown (Power, Safety, Uses)", key=f"rank_bd_{k}")
+    out = []
+    for v in rows:
+        row = {"Rank": v["Rank"], "Card": v["Name"], "Rarity": f"{RARITY_ICON.get(v['Rarity'], '')} {v['Rarity']}", "Score": r0(v["Score"]), "Yours": r0(v["Manual"]), "Auto": r0(v["Auto"]),
+               "Advice": CS.advice(CS.decision_score(v), v["Rarity"]), "Source": v["Source"] or "No data"}
+        if breakdown:
+            row.update({"Power": r0(v["Power"]), "Safety": r0(v["Safety"]), "Uses": r0(v["Uses"]), "In tier": v["Tier rank"]})
+        out.append(row)
+    st.caption(f"{len(out)} of {len(recs)} cards. Rank 1 is the strongest {k.lower()}; ties share a rank.")
+    cfg = {"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d"),
+           "Yours": st.column_config.NumberColumn("Yours", help="Your Rating cell as a score out of 100 (5 stars = 100)."),
+           "Auto": st.column_config.NumberColumn("Auto", help="Worked out from the card's own numbers against the other cards of its rarity.")}
+    st.dataframe(pd.DataFrame(out), hide_index=True, width="stretch", column_config=cfg)
+    with st.expander("How cards are scored"):
+        st.markdown(
+            "- **Yours:** the Rating cell in the sheet. Stars still work (4, 4/5, ★★★★) and it can be finer: 3.5, 7/10, 85/100 or 85%. A rating on one rarity's row rates that rarity alone; "
+            "a rating on any row covers the rarities that have none of their own.\n"
+            "- **Auto:** the card's numbers against the other cards of its rarity. **Power** is what it adds, **Safety** is how little its drawbacks take back, **Uses** is how many uses a stack gives "
+            "(sponsors score on payout and uses). A card with no numbers in the sheet yet has no auto score.\n"
+            f"- **Score:** yours and auto blended (yours counts for {round(CS.MANUAL_WEIGHT * 100)}%), or whichever exists. **Rank** follows the score plus a little credit for the tier, so a Diamond of average quality sits above an average Gold.\n"
+            f"- **Advice:** Bronze and Silver are always sold. Gold is sold under {CS.line('Gold')}, Platinum under {CS.line('Platinum')} and Diamond under {CS.line('Diamond')}, so those two are usually kept. "
+            "Gold, Platinum and Diamond are only judged once the card has your rating; an auto score alone ranks a card but never sells it. Cards in your loadout are always kept.")
+
+
 def tab_cards(d):
     st.subheader("Cards")
     kind = st.radio("Show", ["Skills", "Sponsors"], horizontal=True)
+    if st.radio("View", ["One card", "Ranking"], horizontal=True, key="cards_view") == "Ranking":
+        cards_ranking(d, kind)
+        return
     df = d["skills"] if kind == "Skills" else d["sponsors"]
     df = df[df["Name"].astype(str).str.strip() != ""]
     want = "Any effect"
@@ -5303,13 +5375,14 @@ def tab_cards(d):
     shown = sub[keep].drop(columns="Name").rename(columns={"Use Count": "Uses per stack"})
     if "Sell" not in " ".join(shown.columns) and d.get("sells"):
         shown.insert(1, "Sell value", shown["Rarity"].map(d["sells"]))
-    rating = d.get("ratings", {}).get("Skill" if kind == "Skills" else "Sponsor", {}).get(str(pick).lower())
-    if rating:
-        shown["Advice"] = shown["Rarity"].map(lambda r: L.sell_advice(rating, r))
+    ck = "Skill" if kind == "Skills" else "Sponsor"
+    shown.insert(1, "Score", shown["Rarity"].map(lambda r: r0(card_score(d, ck, pick, r))))
+    shown.insert(2, "Rank", shown["Rarity"].map(lambda r: card_info(d, ck, pick, r).get("Rank")))
+    shown["Advice"] = shown["Rarity"].map(lambda r: CS.advice(card_decision(d, ck, pick, r), r))
     shown["Rarity"] = shown["Rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
     st.markdown(f"**{pick}** {stars_for(d, 'Skill' if kind == 'Skills' else 'Sponsor', pick)}: {len(sub)} rarit{'y' if len(sub) == 1 else 'ies'} in the sheet")
     st.dataframe(shown, hide_index=True, width="stretch")
-    if shown.shape[1] <= 2:
+    if not [c for c in keep if c not in ("Name", "Rarity", "Use Count")]:
         st.caption("No effect values for this card in the sheet yet.")
     st.caption("A * is a multiplier and is usually a drawback (for example Mistake rate or Form Swing). Card data is still being filled in.")
 

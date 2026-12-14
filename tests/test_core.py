@@ -534,20 +534,25 @@ def test_stash_profiles():
     import pll_stash as S
     assert S.profile(10) == "thin" and S.profile(30) == "standard" and S.profile(70) == "deep" and S.profile(30, 200) == "deep"
     assert S.profile(70, 0, "thin") == "thin" and S.profile(5, 0, "bogus") == "thin"
-    # thin: only 1 star up to Gold is sold, 2 star Bronze stays
-    assert S.advise(1, "Gold", "thin", 2)[0] == "Sell" and S.advise(1, "Platinum", "thin", 2)[0] == "Keep"
-    assert S.advise(2, "Bronze", "thin", 2)[0] == "Keep"
-    # standard keeps the old rule
-    assert S.advise(2, "Platinum", "standard", 1)[0] == "Sell" and S.advise(4, "Bronze", "standard", 1)[0] == "Keep"
-    # deep sells more, and trims spare copies of keepers
-    assert S.advise(2, "Platinum", "deep", 3)[0] == "Sell" and S.advise(3, "Platinum", "deep", 3)[0] == "Sell"
-    v = S.advise(5, "Diamond", "deep", 5)
+    # Bronze and Silver are always sold, whatever the card scores and in every stash size
+    for p in S.PROFILES:
+        assert S.advise(100, "Bronze", p, 2)[0] == "Sell" and S.advise(95, "Silver", p, 2)[0] == "Sell" and S.advise(None, "Bronze", p, 2)[0] == "Sell"
+    # Gold goes by score; Platinum and Diamond are sold only when clearly weak
+    assert S.advise(60, "Gold", "standard", 2)[0] == "Sell" and S.advise(70, "Gold", "standard", 2)[0] == "Keep"
+    assert S.advise(40, "Platinum", "standard", 2)[0] == "Keep" and S.advise(20, "Platinum", "standard", 2)[0] == "Sell"
+    assert S.advise(30, "Diamond", "standard", 2)[0] == "Keep" and S.advise(20, "Diamond", "standard", 2)[0] == "Sell"
+    # a small stash sells less, a large one sells more
+    assert S.advise(60, "Gold", "thin", 2)[0] == "Keep" and S.advise(50, "Gold", "thin", 2)[0] == "Sell"
+    assert S.advise(70, "Gold", "deep", 2)[0] == "Sell" and S.advise(40, "Platinum", "deep", 3)[0] == "Sell"
+    # a large stash also trims spare copies of keepers
+    v = S.advise(90, "Diamond", "deep", 5)
     assert v[0] == "Surplus" and v[1] == 2
-    assert S.advise(5, "Diamond", "deep", 3)[0] == "Keep"
+    assert S.advise(90, "Diamond", "deep", 3)[0] == "Keep"
     # never sell what is in the loadout, in any profile
     assert all(S.advise(1, "Bronze", p, 4, using=True)[0] == "Keep" for p in S.PROFILES)
-    assert S.advise(0, "Bronze", "deep", 4)[0] == ""
-    assert S.perf_score(5, "Bronze") > S.perf_score(3, "Diamond")
+    # no score and not a Bronze or Silver: nothing to go on
+    assert S.advise(None, "Gold", "deep", 4)[0] == "" and S.advise(None, "Diamond", "standard", 1)[0] == ""
+    assert S.perf_score(90, "Bronze") > S.perf_score(60, "Diamond")
 
 
 def test_changes_diff():

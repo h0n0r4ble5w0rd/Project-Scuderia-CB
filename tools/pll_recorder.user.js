@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      5.9
+// @version      5.10
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -1094,7 +1094,9 @@ var RK = (function () {
     }
     var runs = [], problem = "";
     try { runs = RK.runRows(race, id); } catch (_) { problem = "could not read the race"; }
-    if (!runs.length && !problem) problem = "no player result could be prepared";
+    if (!runs.length && !problem) {   // the recorder never saw which racer is the player (it was paused or joined after the start): there is no result of ours to send, so nothing is queued and nothing waits for review
+      queueMessage({ side: side, id: id }, "Race skipped: the recorder missed its own start (paused or joined late), so this race has no result to send. The next race is unaffected."); return;
+    }
     if (runs.some(function (r) { return !String(r.track || "").trim(); })) problem = "track unavailable; cannot choose the correct sheet";
     var job = { id: id, destination: c.url || "", side: !!side, createdAt: Date.now(), state: problem ? "needs-data" : "queued", reason: problem,
       next: 0, safeProtocol: null, build: gameBuild(), hello: compactHello(race.hello), rows: [], summaries: [] };
@@ -2933,6 +2935,8 @@ function openInsights(initialView) {
   ["CONNECTING", "OPEN", "CLOSING", "CLOSED"].forEach(function (key) { PLLWS[key] = NativeWS[key]; });
   page.WebSocket = PLLWS;
   setInterval(updatePanel, 750);
+  // Earlier versions parked a race with no player result under "Needs recovery" for good. It can never be sent, so it is cleared here.
+  (function () { try { var q = readRunQueue(), keep = q.filter(function (j) { return !(j.state === "needs-data" && /^no player result could be prepared$/.test(String(j.reason || ""))); }); if (keep.length !== q.length) writeRunQueue(keep); } catch (_) { } })();
   setInterval(drainRunQueue, 10000);
   setTimeout(drainRunQueue, 1000);
   // A stalled stream remains paused. Use the menu to save a partial recording.
