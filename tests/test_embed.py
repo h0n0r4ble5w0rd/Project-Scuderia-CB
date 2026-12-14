@@ -34,10 +34,10 @@ def test_uses_the_new_call_with_the_given_height():
     assert st.calls == [("<div>x</div>", {"height": 118})] and comp.calls == []
 
 
-def test_a_script_only_snippet_is_sized_to_its_content_not_zero():
+def test_a_script_only_snippet_gets_a_one_pixel_frame_not_the_150px_default():
     st, comp = FakeSt(), FakeComponents()
     E.embed_html("<script>1</script>", 0, st_mod=st, components_mod=comp)
-    assert st.calls[0][1] == {"height": "content"} and comp.calls == []
+    assert st.calls[0][1] == {"height": 1, "width": 1} and comp.calls == []
 
 
 def test_leading_whitespace_is_dropped_so_it_is_never_read_as_an_address():

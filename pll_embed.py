@@ -8,8 +8,8 @@ the new call when the running Streamlit has it, the old one if it is missing or 
 def embed_html(html, height, scrolling=False, st_mod=None, components_mod=None):
     """Show `html` in an iframe whose scripts run and can reach the app page.
 
-    height: pixels. 0 means a script-only snippet with nothing to see; it is sized to its content (an empty page measures about nothing),
-    because the new call is not documented to take a height of 0.
+    height: pixels. 0 means a script-only snippet with nothing to see: it gets a 1 px frame. The new call cannot be asked for 0, and its
+    "content" size gives such a page its 150 px default, which showed up as a blank band at the top of every page.
     scrolling only matters for the old call (the new one has no such option).
     st_mod / components_mod are only for tests."""
     if st_mod is None:
@@ -19,7 +19,10 @@ def embed_html(html, height, scrolling=False, st_mod=None, components_mod=None):
     # st.iframe reads a string that starts with http, a slash or a path as an address, so only hand it text that is plainly a page.
     if isinstance(html, str) and html.startswith("<") and hasattr(st_mod, "iframe"):
         try:
-            st_mod.iframe(html, height=px if px > 0 else "content")
+            if px > 0:
+                st_mod.iframe(html, height=px)
+            else:
+                st_mod.iframe(html, height=1, width=1)
             return
         except Exception:
             pass

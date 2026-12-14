@@ -165,6 +165,19 @@ def merge_history(existing, row):
     return [HIST_HEADER] + (old + [row])[-HIST_MAX:]
 
 
+def find_tab_title(titles, name):
+    """The tab already in the workbook that Google counts as `name`. Google keeps tab names unique without regard to capital letters,
+    so asking for "Gregory" when the tab is "gregory" finds nothing by exact match, yet adding it is refused. Returns the real title, or None."""
+    want = str(name or "").strip().casefold()
+    exact = [t for t in titles if t == name]
+    if exact:
+        return exact[0]
+    for t in titles:
+        if str(t).strip().casefold() == want:
+            return t
+    return None
+
+
 def safe_tab_name(driver):
     n = "".join(c for c in str(driver) if c not in "[]:*?/\\")[:90].strip()
     return n or "Driver"

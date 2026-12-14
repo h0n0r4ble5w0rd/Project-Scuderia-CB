@@ -2487,7 +2487,7 @@ def tab_scan(d, drivers, default):
             st.rerun()
         except Exception as e:
             save_error(e)
-    pick = st.multiselect("Drivers to scan", drivers, default=[default] if default in drivers else drivers[:1], key=f"scan_pick_{default}")
+    pick = st.multiselect("Drivers to scan", drivers, default=list(drivers) if default == "all" else ([default] if default in drivers else drivers[:1]), key=f"scan_pick_{default}")
     dry = st.checkbox("Preview only (show what would be filled, write nothing)", key=f"scan_dry_{default}")
     if st.button("Scan now", type="primary", key=f"scan_go_{default}", disabled=not pick):
         try:
@@ -2918,13 +2918,29 @@ def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
     elif sec == "Car Planner":
         tab_planner(d, name)
     elif sec == "Driver Skills":
-        reco_skills(d, name) if menu_on() else tab_skills(d, name)
+        if menu_on():
+            reco_skills(d, name)
+        else:
+            tab_skills(d, name)
     elif sec == "Loadout":
-        reco_loadout(d, name) if menu_on() else (view_loadout(d, name) if view_only else tab_loadout(d, name))
+        if menu_on():
+            reco_loadout(d, name)
+        elif view_only:
+            view_loadout(d, name)
+        else:
+            tab_loadout(d, name)
     elif sec == "Stash":
-        reco_stash(d, name) if menu_on() else (view_stash(d, name) if view_only else tab_stash(d, name))
+        if menu_on():
+            reco_stash(d, name)
+        elif view_only:
+            view_stash(d, name)
+        else:
+            tab_stash(d, name)
     elif sec == "Race data":
-        tab_scan(d, mine_drivers, name) if is_admin() else tab_scan_driver(d, name)
+        if is_admin():
+            tab_scan(d, mine_drivers, name)
+        else:
+            tab_scan_driver(d, name)
 
 
 def tab_profile(d, mine_drivers, pairs, section=None):
@@ -3397,17 +3413,29 @@ def insights_panel():
         with c1:
             st.markdown("**What moves pace** (rank correlation with lap time)")
             d = INS.pace_drivers(runs)
-            st.dataframe(d, width="stretch", hide_index=True) if d else st.caption("Needs 8 or more runs with these fields.")
+            if d:
+                st.dataframe(d, width="stretch", hide_index=True)
+            else:
+                st.caption("Needs 8 or more runs with these fields.")
             st.markdown("**Car models**")
             g = INS.by_group(runs, "Car model")
-            st.dataframe(g, width="stretch", hide_index=True) if g else st.caption("No car model recorded yet.")
+            if g:
+                st.dataframe(g, width="stretch", hide_index=True)
+            else:
+                st.caption("No car model recorded yet.")
         with c2:
             st.markdown("**Best setup per weather**")
             w = INS.weather_leaders(runs, noise)
-            st.dataframe(w, width="stretch", hide_index=True) if w else st.caption("Needs two runs of one setup in one weather.")
+            if w:
+                st.dataframe(w, width="stretch", hide_index=True)
+            else:
+                st.caption("Needs two runs of one setup in one weather.")
             st.markdown("**Risks**")
             r = INS.risks(runs)
-            st.dataframe(r, width="stretch", hide_index=True) if r else st.caption("None flagged.")
+            if r:
+                st.dataframe(r, width="stretch", hide_index=True)
+            else:
+                st.caption("None flagged.")
         st.markdown("**Is every field being filled?**")
         st.dataframe(INS.coverage(runs), width="stretch", hide_index=True)
 
@@ -3567,12 +3595,18 @@ def tab_telemetry(d):
         with st.expander("Cards and anything not recognised"):
             st.dataframe(pd.DataFrame([{"Racer": n, "Cards": ", ".join(b["Cards"])} for n, b in bl if b["Cards"]]), hide_index=True, width="stretch")
             un = [{"Racer": n, "Field": k, "Value": v} for n, b in bl for k, v in b["Unread"].items()]
-            st.dataframe(pd.DataFrame(un), hide_index=True, width="stretch") if un else st.caption("Everything the game sent was recognised.")
+            if un:
+                st.dataframe(pd.DataFrame(un), hide_index=True, width="stretch")
+            else:
+                st.caption("Everything the game sent was recognised.")
         with st.expander("Everything the game sent, as plain values"):
             st.dataframe(pd.DataFrame([{k: v for k, v in r.items() if k != "idx"} for r in rs]), hide_index=True, width="stretch")
     with t_ev:
         ev = PTL.events(rec, names)
-        st.dataframe(pd.DataFrame(ev), hide_index=True, width="stretch") if ev else st.caption("No events recorded.")
+        if ev:
+            st.dataframe(pd.DataFrame(ev), hide_index=True, width="stretch")
+        else:
+            st.caption("No events recorded.")
     with t_raw:
         st.json(PTL.structure(rec))
         st.caption("The field names the game sent. If something above looks wrong or empty, this is what to check.")
@@ -3709,9 +3743,13 @@ def _tab(name, header, rows=2000, key="PLLSTATS_ID"):
     try:
         ws = sh.worksheet(name)
     except gspread.exceptions.WorksheetNotFound:
-        ws = sh.add_worksheet(name, rows=rows, cols=len(header))
-        ws.append_row(header)
-        return ws
+        real = DP.find_tab_title([w.title for w in sh.worksheets()], name)  # Google treats names as the same whatever their capitals
+        if real:
+            ws = sh.worksheet(real)
+        else:
+            ws = sh.add_worksheet(name, rows=rows, cols=len(header))
+            ws.append_row(header)
+            return ws
     if ws.col_count < len(header):
         ws.add_cols(len(header) - ws.col_count)
     if (ws.get_values("A1:A1") or [[""]])[0][0] == header[0]:
@@ -3791,11 +3829,15 @@ def write_driver_page(d, drv, g, inv, cards, equipped, left, team=None, handle=N
     try:
         ws = sh.worksheet(name)
     except gspread.exceptions.WorksheetNotFound:
-        ws = sh.add_worksheet(name, rows=700, cols=14)
-        try:  # a new tab gets the house look at once
-            sh.batch_update({"requests": DP.format_requests(ws.id, CH.team_color(team if team is not None else (team_of(d, drv) if d else "")))})
-        except Exception:
-            pass  # looks only
+        real = DP.find_tab_title([w.title for w in sh.worksheets()], name)  # "Gregory" is the tab "gregory" to Google
+        if real:
+            ws = sh.worksheet(real)  # already there under another capitalisation: use it and leave its look alone
+        else:
+            ws = sh.add_worksheet(name, rows=700, cols=14)
+            try:  # a new tab gets the house look at once
+                sh.batch_update({"requests": DP.format_requests(ws.id, CH.team_color(team if team is not None else (team_of(d, drv) if d else "")))})
+            except Exception:
+                pass  # looks only
     team = team if team is not None else (team_of(d, drv) if d else "")
     handle = handle or (d["handles"].get(drv, {}).get("handle") if d else "") or g.get("handle", "")
     rows, heads = DP.build_snapshot(drv, team, handle, g, inv, cards, equipped, left, now)
@@ -3819,8 +3861,8 @@ def ensure_driver_tabs(d):
     the first game sync replaces it. Existing tabs are never touched. One request creates the tabs and one fills them. Returns the names added."""
     sh = book_by_id(drivers_sheet_id())
     existing = sh.worksheets()
-    have = {w.title for w in existing}
-    names = [n for n in dict.fromkeys(str(x).strip() for x in d["drivers"]["Driver"]) if n and DP.safe_tab_name(n) not in have]
+    have = {w.title.strip().casefold() for w in existing}   # Google counts "Gregory" and "gregory" as one name
+    names = [n for n in dict.fromkeys(str(x).strip() for x in d["drivers"]["Driver"]) if n and DP.safe_tab_name(n).casefold() not in have]
     if not names:
         return []
     fresh = {n: DP.safe_tab_name(n) for n in names}
@@ -4706,6 +4748,38 @@ def page_feedback(role):
                 st.caption("No feedback yet.")
 
 
+SCANS = [
+    ("Game accounts", "Syncs the connected game accounts: driver page, car, stats, stash, loadout, and the Daily, Vej and Ladder results. This is what fills driver profiles."),
+    ("Driver results", "Reads each driver's public profile on the game site and fills the Daily, Vej and Ladder cells and the league tier. Matches site handles too."),
+    ("Card data", "Fills blank Use Count cells in the Skills and Sponsors tables from the cards players hold."),
+    ("Card changes", "Compares the Skills and Sponsors tables with the last saved snapshot and logs what the game changed."),
+    ("Releases", "Writes every released build from the Release tab into the Ranked tab of PLLStats."),
+    ("Test races", "Imports new test races into each map's tab, ticks off the plan and plans the next round."),
+    ("Test data", "Shows what the collected test runs say, and fills the newer columns on older runs."),
+]
+
+
+def page_scans(d):
+    """Admin: every scan and sync for the league data in one place. Pick one and its own controls open below."""
+    st.caption("Every scan and sync in one place. Pick one; its controls open right below. Each one writes to the sheets the same way as where it lives in the app.")
+    pick = st.radio("Scan", [n for n, _ in SCANS], key="scans_pick", horizontal=True, label_visibility="collapsed")
+    st.caption(dict(SCANS)[pick])
+    if pick == "Game accounts":
+        pll_link_panel(d)
+    elif pick == "Driver results":
+        tab_scan(d, sorted(d["drivers"]["Driver"].dropna().astype(str).unique()), "all")
+    elif pick == "Card data":
+        catalog_fill_panel()
+    elif pick == "Card changes":
+        catalog_changes_panel()
+    elif pick == "Releases":
+        release_panel()
+    elif pick == "Test races":
+        testloop_panel()
+    elif pick == "Test data":
+        insights_panel()
+
+
 def page_body(page, sub, d, pairs, role, admin, mine_drivers):
     """What each menu page shows (experimental menu layout). `sub` is the section picked in the drop-down."""
     if page == "Home":
@@ -4737,6 +4811,8 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
         tab_telemetry(d)
     elif page == "Accounts" and admin:
         tab_accounts_admin(d)
+    elif page == "Scans" and admin:
+        page_scans(d)
     elif page == "Trends":
         tab_trends(d, section=sub)
     elif page == "Assistant" and ai_on():
@@ -4845,13 +4921,15 @@ def empty_state(kind, text):
 def release_panel():
     """Where the Ranked pages get their builds from, and for an admin the button that writes the releases into the Ranked tab."""
     rel = release_data()
+    if st.session_state.get("rk_sync_msg"):
+        st.success(st.session_state.pop("rk_sync_msg"))
     if rel:
         st.caption(f"Builds follow the Release tab ({len(rel['rows'])} maps, updated {rel['updated'] or 'time not shown'} UTC). The notes and Priority are the sheet's own.")
     elif is_admin():
         st.caption("The Release tab could not be read, so these are the Ranked tab's own rows.")
     if is_admin() and rel and st.button("Sync releases to the Ranked tab", key="rk_sync_rel", help="Writes every released build into the Ranked tab of PLLStats (one read, one write). New maps get a row; a row you named differently only gets its numbers; notes and Priority are never touched."):
         try:
-            st.success(ranked_sync_releases())
+            st.session_state["rk_sync_msg"] = ranked_sync_releases()   # kept for the next run: the page reloads at once, which would wipe a message drawn now
             st.rerun()
         except Exception as e:
             save_error(e)
@@ -5526,7 +5604,7 @@ def _main(pov=None):
             st.selectbox(lbl("🎨", "Colors"), _po, key="palette", format_func=lambda k: "Gold and silver (admin)" if k == "admin" else k, help="Pick the color palette you want the app drawn in. It does not change what you can open.")
         if menu_layout:
             main_pages = ["Home", "Build", "Knowledge", "Ranked", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
-            admin_pages = ["Announce", "Synergy", "Telemetry", "Accounts"] + (["Assistant"] if ai_on() else []) if admin else []
+            admin_pages = ["Announce", "Synergy", "Telemetry", "Accounts", "Scans"] + (["Assistant"] if ai_on() else []) if admin else []
             page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
             st.divider()
         else:
@@ -5578,11 +5656,11 @@ def _main(pov=None):
         return
     ribbon(d, role, admin, mine_drivers)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
-              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Telemetry": "📡 Telemetry", "Accounts": "🔑 Accounts", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
+              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Telemetry": "📡 Telemetry", "Accounts": "🔑 Accounts", "Scans": "🔎 Scans", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
     names += ["Teams", "Trends"]
     if admin:
-        names += ["Synergy", "Telemetry", "Accounts"] + (["Assistant"] if ai_on() else [])
+        names += ["Synergy", "Telemetry", "Accounts", "Scans"] + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
     names += ["Notes"]
@@ -5609,6 +5687,8 @@ def _main(pov=None):
             tab_telemetry(d)
         with tabs["Accounts"]:
             tab_accounts_admin(d)
+        with tabs["Scans"]:
+            page_scans(d)
         if ai_on():
             with tabs["Assistant"]:
                 pairs_text = pairs.to_csv(index=False) if not pairs.empty else ""

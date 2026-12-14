@@ -116,3 +116,29 @@ def test_calls_to_our_own_functions_match_their_arguments():
             if s:
                 bad += [f"{f}:{n.lineno} {label}: {p}" for p in _problems(n, s)]
     assert not bad, bad
+
+
+def test_the_app_has_no_bare_expression_lines_that_streamlit_would_print():
+    """Streamlit prints the value of a line that is only an expression, so `a() if x else b()` on its own line put the word None on the page."""
+    tree = _tree("streamlit_app.py")
+    lines = open(os.path.join(ROOT, "streamlit_app.py"), encoding="utf-8").read().splitlines()
+    bad = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Expr) and not isinstance(n.value, (ast.Call, ast.Constant, ast.Await)):
+            bad.append(f"line {n.lineno}: {lines[n.lineno - 1].strip()[:90]}")
+    assert not bad, bad
+
+
+def test_the_scans_page_is_wired_up_for_admins_only():
+    """The admin menu lists Scans, page_body draws it for admins, every scan it offers calls a real panel, and it has an icon."""
+    import ast, pathlib
+    src = pathlib.Path(__file__).resolve().parent.parent.joinpath("streamlit_app.py").read_text(encoding="utf-8")
+    tree = ast.parse(src)
+    funcs = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    assert "page_scans" in funcs
+    assert 'elif page == "Scans" and admin:' in src
+    assert '"Accounts", "Scans"' in src
+    for name in ("pll_link_panel", "tab_scan", "catalog_fill_panel", "catalog_changes_panel", "release_panel", "testloop_panel", "insights_panel"):
+        assert name in funcs, name
+    import pll_art
+    assert "Scans" in pll_art.ICONS
