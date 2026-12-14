@@ -142,3 +142,12 @@ def test_the_scans_page_is_wired_up_for_admins_only():
         assert name in funcs, name
     import pll_art
     assert "Scans" in pll_art.ICONS
+
+
+def test_the_scans_page_does_not_offer_disconnect_buttons():
+    """The Scans page draws the link panel in scans-only mode, which stops before the per-account connect and disconnect boxes."""
+    import pathlib
+    src = pathlib.Path(__file__).resolve().parent.parent.joinpath("streamlit_app.py").read_text(encoding="utf-8")
+    assert "pll_link_panel(d, scans_only=True)" in src
+    body = src.split("def pll_link_panel(d=None, scans_only=False):")[1].split("\ndef account_panel")[0]
+    assert body.index("if scans_only:") < body.index("_link_one(d, sid)")

@@ -4507,8 +4507,9 @@ def catalog_fill_panel():
                 st.info("Nothing to fill: every Use Count the held cards can prove is already there.")
 
 
-def pll_link_panel(d=None):
-    """Connect game accounts with the game's own email code. A profile can hold several (one per game account), each sealed on its own."""
+def pll_link_panel(d=None, scans_only=False):
+    """Connect game accounts with the game's own email code. A profile can hold several (one per game account), each sealed on its own.
+    scans_only (the Scans page): just the sync buttons and their results, without the connect and disconnect boxes."""
     owner = link_owner()
     with st.expander(lbl("🔗", "Connect my PLL accounts"), expanded=True):
         if not link_key() or len(link_key()) < 24:
@@ -4551,7 +4552,7 @@ def pll_link_panel(d=None):
                          help="Adds each of your connected game accounts as a driver of this login (if it is not one yet) and copies its car, stats, stash and loadout, so it shows in Build and the planner."):
                 st.session_state["plk_all_res"] = sync_all(d, owners=list(used), only_unmatched=True)
                 st.rerun()
-        if is_admin():
+        if is_admin() and not scans_only:
             catalog_fill_panel()
         if st.session_state.get("plk_all_res"):
             res = st.session_state["plk_all_res"]
@@ -4559,6 +4560,8 @@ def pll_link_panel(d=None):
             (st.success if okn == len(res) else st.warning)(f"{okn} of {len(res)} synced.")
             st.dataframe(pd.DataFrame(res), hide_index=True, width="stretch")
         for i, sid in enumerate(slots, start=1):
+            if scans_only:
+                break
             with st.container(border=True):
                 st.markdown(f"**Game account {i}**" + ("" if sid in used else " (new)"))
                 _link_one(d, sid)
@@ -4765,7 +4768,7 @@ def page_scans(d):
     pick = st.radio("Scan", [n for n, _ in SCANS], key="scans_pick", horizontal=True, label_visibility="collapsed")
     st.caption(dict(SCANS)[pick])
     if pick == "Game accounts":
-        pll_link_panel(d)
+        pll_link_panel(d, scans_only=True)
     elif pick == "Driver results":
         tab_scan(d, sorted(d["drivers"]["Driver"].dropna().astype(str).unique()), "all")
     elif pick == "Card data":
