@@ -58,7 +58,7 @@ import pll_catalog as CAT
 import pll_testloop as TL
 import pll_claim as PCL
 import pll_trends as TR
-import pll_tables as PT
+import pll_tables as TBL
 import pll_art as ART
 import pll_ranked as RK
 import pll_release as REL
@@ -167,10 +167,10 @@ def _slots(key, picks):
 def show_table(df, **kw):
     """One look for every standings table (pll_tables): medal chips for the top three, team colour pills, a small bar under values where lower is better, and a dash where there is no value yet."""
     try:
-        st.markdown(PT.table_html(df), unsafe_allow_html=True)
+        st.markdown(TBL.table_html(df), unsafe_allow_html=True)
     except Exception:   # never lose a table over its styling
         df = df.copy()
-        fm = {c: f for c, f in PT.FORMATS.items() if c in df.columns}
+        fm = {c: f for c, f in TBL.FORMATS.items() if c in df.columns}
         for c in fm:
             df[c] = pd.to_numeric(df[c], errors="coerce")
         st.dataframe(df.style.format(na_rep="–").format(fm, na_rep="–"), hide_index=True, width="stretch", **kw)
