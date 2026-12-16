@@ -181,7 +181,7 @@ const rainLobby = { lobby: true, weather: "rain", wxOn: true }, dryLobby = { lob
   S.props.LAST_GUIDE = "0";
   const res = call(S, { action: "keybuilds" }); assert.ok(res.ok && !res.errors.length && !res.warnings.length, JSON.stringify(res));
   const lt = tab(bk, "Leaders"); const rows = lt.slice(3);
-  assert.deepStrictEqual(lt[2].slice(0, 6), ["Map", "Weather", "Status", "Runs", "Median delta (s)", "Margin over #2 (s)"]);
+  assert.deepStrictEqual(lt[2].slice(0, 6), ["Map", "Weather", "Status", "Runs", "Avg lap delta (s/lap)", "Margin over #2 (s/lap)"]);
   const dry = rows.find(r => r[0] === "Albert Park Circuit" && r[1] === "Dry"); assert.ok(dry, JSON.stringify(rows.map(r => r.slice(0, 3))));
   assert.strictEqual(dry[2], "Confirmed"); assert.strictEqual(dry[3], 3); assert.ok(/soft/i.test(dry[9]), "soft is faster in the fixture: " + dry[9]); assert.ok(dry[5] !== "", "margin over #2"); assert.ok(dry[14].indexOf("Tire Compound") >= 0, "what #2 differs by: " + dry[14]);
   assert.ok(dry[15].split("|").length >= 16 && dry[16] !== "", "key and since");

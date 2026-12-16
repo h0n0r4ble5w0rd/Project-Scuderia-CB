@@ -1,14 +1,17 @@
 """The Release tab of the PLLRanked workbook, as the app uses it. Pure functions (no Streamlit, nothing is read or written here).
 
-The sheet script rebuilds the Release tab from every map's Findings page: one row per map with the released setup (a setup is released once it has enough runs), plus the strategy,
-pace, pit and nitro plan it was tested with. The app reads that tab and shows it on the Ranked pages, and an admin can write it into the Ranked tab of PLLStats.
+The sheet script rebuilds the Release tab from its ranking engine (average lap delta against the other cars, per weather): one row per map with the released dry setup (a setup is released
+once it has enough runs, and only changes when another setup is better by more than the doubt about it), plus the strategy, pace, pit and nitro plan it was tested with. A second tab,
+"Weather release", holds the builds for races whose weather changes and for wet races. The app reads both tabs, shows them on the Ranked pages, and an admin can write the releases into the Ranked tab of PLLStats.
 Rules that keep a person's own work safe: the notes and the Priority of a Ranked row are never touched; a row the person named differently from the release ("Albert Park" for
 "Albert Park Circuit") only gets the car, driver and pit numbers, never its tyre plans."""
 import unicodedata
 
 import pll_testloop as TL
 
-REL_RANGE = "Release!A1:AI80"
+REL_RANGE = "Release!A1:AL80"
+WX_RANGE = "'Weather release'!A1:AL160"
+AVG = "Avg lap delta (s/lap)"   # the metric of the Release tab since alpha.80; older tabs say "Median delta (s)" (per race), both are read
 NOISE = {"circuit", "international", "autodromo", "de", "del", "the", "gp", "grand", "prix"}
 NOTES_COL = "Notes, Comments, Future Testing"
 STAT_COLS = TL.SETUP_COLS[:10] + ["Pits"]   # what a release sets on a row besides the tyre plans
@@ -57,8 +60,9 @@ def has_build(row):
 def entry(row):
     """The stats entry the publishing code wants: runs, median, and that the median is against the other car."""
     n = _num(row.get("Runs"))
-    m = _num(row.get("Median delta (s)"))
-    return {"n": int(n) if n is not None else 0, "median": m if m is not None else 0.0, "delta": True}
+    per_lap = AVG in row
+    m = _num(row.get(AVG if per_lap else "Median delta (s)"))
+    return {"n": int(n) if n is not None else 0, "median": m if m is not None else 0.0, "delta": True, "per_lap": per_lap}
 
 
 def release_note(row):
@@ -66,6 +70,8 @@ def release_note(row):
     e = entry(row)
     num = str(row.get("Release #", "")).strip()
     wait = str(row.get("Candidate (not released yet)", "")).strip()
+    if e["per_lap"]:   # the same words as releaseNote_ in the sheet script
+        return f"{TL.AUTO_TAG} release {num}, {e['n']} runs, avg {e['median']:+.3f} s/lap vs the other car" + (" (a challenger is being tested)" if wait else "")
     return f"{TL.AUTO_TAG} release {num}, {e['n']} runs, median {e['median']:+.3f}s vs the other car" + (" (a newer #1 is waiting for runs)" if wait else "")
 
 
@@ -82,7 +88,9 @@ def plan_text(row):
 def summary(row):
     e = entry(row)
     num = str(row.get("Release #", "")).strip()
-    return f"Release {num}: {e['n']} runs, {e['median']:+.2f} s vs the other car" if num else ""
+    if not num:
+        return ""
+    return f"Release {num}: {e['n']} runs, {e['median']:+.2f} s/lap vs the other car" if e["per_lap"] else f"Release {num}: {e['n']} runs, {e['median']:+.2f} s vs the other car"
 
 
 def _same(a, b):
@@ -160,3 +168,35 @@ def overlay(ranked_df, release_rows, laps=6):
             base.at[i, "Release"] = summary(rel)
             base.at[i, "Race plan"] = plan_text(rel)
     return base.reset_index(drop=True)
+
+
+def weather_rows(rows):
+    """The Weather release tab as a short table for the app: one line per map and weather that has a build, wet and changing-weather races, newest releases last.
+    -> [{'Map', 'Weather', 'Runs', 'Avg lap delta (s/lap)', 'Tyre', 'Race plan', 'Release'}]"""
+    out = []
+    for r in rows or []:
+        if not has_build(r):
+            continue
+        e = entry(r)
+        out.append({"Map": str(r.get("Map", "")).strip(), "Weather": str(r.get("Scenario", "")).strip() or "?", "Runs": e["n"], AVG: round(e["median"], 3),
+                    "Tyre": str(r.get("Tyre text for the app", "")).strip(), "Race plan": plan_text(r), "Release": str(r.get("Release #", "")).strip()})
+    return sorted(out, key=lambda d: (map_key(d["Map"]), d["Weather"]))
+
+
+def feed_counts(rows):
+    """How the Release tab says the PLLStats feed is doing -> {'published': n, 'waiting': n, 'not linked': n, 'failed': n, 'maps': n}; only maps that have a build count."""
+    c = {"published": 0, "waiting": 0, "not linked": 0, "failed": 0, "maps": 0}
+    for r in rows or []:
+        if not has_build(r):
+            continue
+        c["maps"] += 1
+        f = str(r.get("App feed", "")).strip().lower()
+        if f.startswith("published") or f.startswith("in sync"):
+            c["published"] += 1
+        elif f.startswith("not linked"):
+            c["not linked"] += 1
+        elif f.startswith("publish failed"):
+            c["failed"] += 1
+        else:
+            c["waiting"] += 1
+    return c

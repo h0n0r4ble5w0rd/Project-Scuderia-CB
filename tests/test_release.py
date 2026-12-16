@@ -122,3 +122,59 @@ def test_ranked_cards_show_the_release_line():
     assert RK.strategy_html(df).count("Release 1:") == 5
     plain = pd.DataFrame([ALBERT], columns=RANKED_HEAD)   # no Release columns: the cards are as before
     assert "Release" not in RK.map_cards_html(plain) and "Release" not in RK.strategy_html(plain)
+
+
+# ---- the alpha.80 layout: average lap delta per lap, a Scenario column, a feed column, and the Weather release tab
+NEW_HEAD = ["Map", "Status", "Release #", "Released (UTC)", "Runs", "Avg lap delta (s/lap)", "Margin over #2 (s/lap)", "Noise floor (s/lap)", "Engine", "Handling", "Aero", "Reliability", "Pace", "Focus", "Control", "Craft", "Intel", "Nerve",
+            "Tire", "Fuel", "Mechanic", "Composure", "Tyre", "Fuel laps", "Chassis", "Strategy", "Pace mode", "Defend", "Tyre text for the app", "Pit plan", "Nitro plan", "Setup key", "Previous release", "Candidate (not released yet)", "App feed",
+            "Scenario", "Uncertainty (s/lap)", "Decision"]
+
+
+def new_row(**kw):
+    base = dict.fromkeys(NEW_HEAD, "")
+    base.update({"Map": "Albert Park Circuit", "Status": "Released", "Release #": "3", "Runs": "9", "Avg lap delta (s/lap)": "-1.234", "Engine": "9", "Handling": "5", "Aero": "1", "Reliability": "1", "Pace": "10", "Focus": "1", "Control": "1",
+                 "Craft": "1", "Intel": "1", "Nerve": "10", "Tire": "6", "Fuel": "4", "Mechanic": "1", "Composure": "1", "Tyre": "hard", "Strategy": "Balanced", "Pace mode": "Push", "Defend": "Off", "Tyre text for the app": "H(Push)",
+                 "Setup key": "9|5|1|1|10|1|1|1|1|10|hard||6|4|1|1|formula|Balanced|Push|Off", "App feed": "Not linked (set STATS_ID to publish)", "Scenario": "Dry"})
+    base.update(kw)
+    return base
+
+
+def as_values(rows, head=NEW_HEAD):
+    return [["Release: x"], ["Updated (UTC)", "2026-12-15 20:00"], [], head] + [[r.get(h, "") for h in head] for r in rows]
+
+
+def test_new_layout_is_read_and_worded_per_lap():
+    p = R.parse(as_values([new_row(), new_row(Map="Circuit de Monaco", **{"Release #": "1", "Candidate (not released yet)": "7/7/1/1 Soft (4 runs, 0.060 s/lap better, needs 0.120)"})]))
+    a, b = p["rows"]
+    assert R.entry(a) == {"n": 9, "median": -1.234, "delta": True, "per_lap": True}
+    assert R.summary(a) == "Release 3: 9 runs, -1.23 s/lap vs the other car"
+    assert R.release_note(a) == "Auto: release 3, 9 runs, avg -1.234 s/lap vs the other car"
+    assert R.release_note(b).endswith("(a challenger is being tested)")
+    assert R.plan_text(a) == "Balanced strategy, Push pace, defend Off"
+    assert R.REL_RANGE.endswith("AL80") and "Weather release" in R.WX_RANGE
+
+
+def test_the_old_layout_still_reads_and_the_note_wording_is_unchanged():
+    old = parsed()["rows"][1]
+    assert R.entry(old)["per_lap"] is False
+    assert R.release_note(old).startswith("Auto: release 1, 4 runs, median -1.357s vs the other car")
+
+
+def test_plan_sync_writes_the_new_note():
+    rel = R.parse(as_values([new_row()]))["rows"]
+    mine = ["Albert Park Circuit"] + ALBERT[1:]   # a row the feed owns (the map's own name), with a person's note on it
+    step = next(iter(R.plan_sync([RANKED_HEAD, mine], rel, laps=6)))
+    note = step["fields"].get("Notes, Comments, Future Testing", "")
+    assert note.endswith("Auto: release 3, 9 runs, avg -1.234 s/lap vs the other car") and note.startswith("Own note about tyres | ")
+    # a row somebody named differently only gets the numbers
+    other = next(iter(R.plan_sync([RANKED_HEAD, ALBERT], rel, laps=6)))
+    assert other["kind"] == "own row" and "Notes, Comments, Future Testing" not in other["fields"]
+
+
+def test_weather_rows_and_feed_counts():
+    wx = R.parse(as_values([new_row(Scenario="Wet", **{"Tyre text for the app": "I(Balanced)", "Release #": "2", "Avg lap delta (s/lap)": "-0.8"}), new_row(Scenario="Weather changes", **{"Pit plan": "follow"}), new_row(Map="Silverstone Circuit", **{"Setup key": "", "Status": "Not tested yet"})]))["rows"]
+    t = R.weather_rows(wx)
+    assert [(d["Map"], d["Weather"]) for d in t] == [("Albert Park Circuit", "Wet"), ("Albert Park Circuit", "Weather changes")] or [(d["Map"], d["Weather"]) for d in t] == [("Albert Park Circuit", "Weather changes"), ("Albert Park Circuit", "Wet")]
+    assert {d["Weather"]: d["Race plan"] for d in t}["Weather changes"].endswith("pit follow")
+    rows = R.parse(as_values([new_row(**{"App feed": "Published to PLLStats Ranked (2026-12-15 20:00 UTC)"}), new_row(Map="B", **{"App feed": "Publish failed: x"}), new_row(Map="C"), new_row(Map="D", **{"App feed": "Waiting to publish"}), new_row(Map="E", **{"Setup key": ""})]))["rows"]
+    assert R.feed_counts(rows) == {"published": 1, "waiting": 1, "not linked": 1, "failed": 1, "maps": 4}

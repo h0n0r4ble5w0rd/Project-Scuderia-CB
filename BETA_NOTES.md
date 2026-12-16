@@ -210,3 +210,13 @@ Found on a real two-browser run (one account per map): both runners stopped, for
 
 - **Stray `None` on Build:** a few lines in the Build sections and the admin panels were bare `a() if x else b()` expressions, which Streamlit prints. They are now plain `if` statements, and a static test fails the build if one comes back.
 - **Scans (admin):** one page that lists every scan and sync (game accounts, driver results, card data, card changes, releases, test races, test data). Each opens the same panel that lives elsewhere in the app, so nothing new writes to the sheets.
+
+## One ranking for Leaders, Findings and Release (alpha.80)
+- **One engine** (`tools/pll_upload.gs`, the `ENG_` block): each run counts as race delta per lap (a disturbed run counts less, a run with no race delta falls back to the clean delta at a low weight), a per-setup robust mean, and a posterior that pulls few-run setups toward the map's mean. Three weather groups per map: dry, weather changes, wet. Leaders, the Findings tables and the Release tabs all read it. The planner is unchanged (`tests/node_plan_parity.py`).
+- **Release rule** (`releaseDecision_`): first release needs 3 runs on a complete setup. A switch needs a gain of at least `max(0.05, 0.5 * combined doubt)` s/lap, or an incumbent with no data or with missing tactics. Otherwise the release holds and the challenger is shown.
+- **Tabs:** `Release` (dry, 38 columns: the old 35 with per-lap headers, plus Scenario, Uncertainty, Decision), `Weather release` (weather changes and wet), `Release log` (new Scenario column), `Ladder` (counts from the `Ranked` tab; rebuilt after a ranked race, at most every 30 s). The old Release layout is still read, so the release numbers carry on.
+- **Publishing to PLLStats:** the dry release of every map goes to the `Ranked` tab (script property `STATS_ID`, at most 10 maps per call, only differences). A row somebody named differently only gets the numbers. The `App feed` cell of each map says what happened. The note is the same words as `pll_release.release_note` (`tests/release_note_parity.py`).
+- **App:** `pll_release.py` reads `A1:AL80`, accepts both delta headers, and `release_data()` also reads the Weather release tab (cached 2 minutes).
+- **Forecast readings:** `mapguide` answers carry a `forecast` field per map and weather (runs, released build, best build) for recorders that choose a setup from the lobby forecast. Additive: older recorders ignore it.
+- Tests: `tests/gs_release_test.js` (rewritten), `tests/release_note_parity.py`, `tests/test_release.py`.
+

@@ -1,9 +1,19 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.79"
+BETA_VERSION = "1.0-alpha.80"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.80", tag="ALPHA", date="Dec 15", series="1.0 Alpha", title="Releases that settle on the fastest setup, one ranking everywhere",
+         added=["**Releases:** every setup is now ranked by how much faster it is per lap than the other cars in the same race, once, and the Leaders, Findings and Release tabs all read that one ranking, so they no longer disagree.",
+                "**Weather:** races that start dry and turn wet, and fully wet races, get their own builds on a new Weather release tab. The Ranked pages show them under the dry build.",
+                "**Ladder:** a tab that counts every finished ranked race by driver, track, weather and setup, with the rating history.",
+                "**Testing:** when two top setups are too close to call, each gets more runs until one is clearly ahead. A dry leader is also tried with a rain pit plan."],
+         fixed=["A release no longer flips each time another setup edges ahead. It changes only when a setup is better by more than the doubt about it, so there are far fewer changes.",
+                "A setup with a single lucky run can no longer lead, and one odd race no longer drags a good setup down.",
+                "A map whose tab was missing its formulas showed \"not tested yet\". It now reads straight from the race data.",
+                "Releases are written to the Ranked tab again, with a note that matches the one the app writes."],
+         improved=["Each release shows how much better it is than the one before, and how sure the sheet is.", "The release feed says on its own row whether it is published, waiting or not linked."]),
     dict(v="1.0-alpha.79", tag="ALPHA", date="Dec 14", series="1.0 Alpha", title="Card ranking and a clearer sell line",
          added=["**Cards:** a Ranking view that scores every card and ranks them one by one, with the breakdown behind each score.",
                 "Ratings can be finer than whole stars: halves, out of 10 or out of 100. A single rarity can be rated on its own."],

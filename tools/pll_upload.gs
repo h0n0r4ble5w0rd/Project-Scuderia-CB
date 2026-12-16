@@ -8,7 +8,7 @@
  *  4. Copy the Web app URL. In the Tampermonkey script, set UPLOAD_URL to it and UPLOAD_KEY to the same password.
  * The script only ever appends rows to one tab, and only when the key matches. In the PLLRanked workbook it can also write finished test runs into the map tabs (action "runs").
  */
-var ALPHA_ = "1.0-alpha.78";
+var ALPHA_ = "1.0-alpha.80";
 var TAB = "PLL Race Uploads";
 var HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data", "Short ID"];   // Short ID (R0001, R0002, ...) is the number people use; Race ID stays as the internal key
 var CHUNK = 45000;
@@ -29,7 +29,7 @@ function doPost(e) {
     if (!key || body.key !== key) return out_({ ok: false, error: "bad key" });
     if (body.action === "ranked_v1_status") return out_(rankedV1Status_());   // the Ranked tab's receiver (see the end of this file): read-only
     if (body.action === "ranked_v1") { if (!lockFor_(lock, LOCK_RESULT_MS)) return out_(busy_(LOCK_RESULT_MS)); return out_(rankedV1Append_(body)); }   // one finished ranked race appended to the Ranked tab
-    if (body.action === "ping") return out_({ ok: true, ping: true, raceReceiptVersion: 1, version: ALPHA_, features: ["mapguide", "rebuild", "planlaps", "roomlaps", "keybuilds", "requests", "leaders", "weathergate", "rankedv1"], sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
+    if (body.action === "ping") return out_({ ok: true, ping: true, raceReceiptVersion: 1, version: ALPHA_, features: ["mapguide", "rebuild", "planlaps", "roomlaps", "keybuilds", "requests", "leaders", "weathergate", "rankedv1", "scenarios", "ladder"], sheet: SpreadsheetApp.getActiveSpreadsheet().getName(), rig: isRig_(SpreadsheetApp.getActiveSpreadsheet()) });   // the recorder's "Test sheet connection"
     if (body.action === "guidance") return out_(guidance_(body));   // read-only: summaries for the recorder's panel
     if (body.action === "next") { if (!lockFor_(lock, LOCK_POLL_MS)) return out_(busy_(LOCK_POLL_MS)); return out_(nextItem_(body)); }   // PLLRanked only: the next test the runner should set up
     if (body.action === "request") { if (!lockFor_(lock, LOCK_POLL_MS)) return out_(busy_(LOCK_POLL_MS)); return out_(requestAction_(body)); }   // PLLRanked only: a test somebody typed into the Requests tab (the runner asks before its planned tests)
@@ -145,7 +145,7 @@ function prune_(sh) {
 
 // ---------------------------------------------------------------- Ranked test rig: the recorder computes each run's row; this writes it into the workbook (no app step).
 // Needs the hidden tabs "Template" and "Findings template", and the tabs "Plan" and "Map intel", exactly as the PLLRanked workbook has them.
-var RESERVED = ["findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs", "changes", "requests", "leaders", "leader log", "release", "release log", "ranked", "key builds", "map guide", "run facts"];
+var RESERVED = ["findings", "findings template", "template", "plan", "how it works", "map intel", "pll race uploads", "run sigs", "changes", "requests", "leaders", "leader log", "release", "release log", "ranked", "key builds", "map guide", "run facts", "weather release", "ladder"];
 function isRig_(ss) { return !!(ss.getSheetByName("Template") && ss.getSheetByName("Findings template")); }   // only a test workbook has the hidden tabs a new map's tabs are copied from
 // ---- house format: the same look on every tab this script makes, so a tab it re-creates never comes back plain
 var HOUSE_HEAD_ = "#d7d7d7";   // header row fill
@@ -349,8 +349,8 @@ function writeRuns_(b) {
 
 // ---------------------------------------------------------------- Publishing (port of pll_testloop.py best_build / publish_fields): the best build to date becomes the only build on the map's row of PLLStats' Ranked tab.
 // Needs the script property STATS_ID (the PLLStats workbook's id). Without it nothing is published. PUBLISH_LAPS (default 6) is the run length the tyre plan is written for.
-var PUBLISH_MIN_RUNS = 3, AUTO_TAG = "Auto:", RANKED_LAPS = [4, 6, 8, 10], LETTER_ = { soft: "S", medium: "M", hard: "H" };
-function bestBuild_(runs) {
+var PUBLISH_MIN_RUNS = 3, AUTO_TAG = "Auto:", RANKED_LAPS = [4, 6, 8, 10], LETTER_ = { soft: "S", medium: "M", hard: "H" }, PUBLISH_CAP = 10;
+function bestBuild_(runs) {   // the planner's own best build (parity-tested with pll_testloop.best_build); the app's release comes from the Release tab, not from here
   var sr = stable_(runs), st = stats_(sr, noiseFloor_(sr)), best = null;
   Object.keys(st).forEach(function (k) { if (st[k].n >= PUBLISH_MIN_RUNS && (best === null || st[k].score < st[best].score)) best = k; });
   return best === null ? null : { key: best, entry: st[best] };
@@ -358,10 +358,14 @@ function bestBuild_(runs) {
 function tireText_(key) {
   var p = key.split("|"), c = LETTER_[String(p[10] || "").trim().toLowerCase()] || "";
   if (!c) return "";
-  var mode = String(p[18] || "").trim(); if (mode === "Neutral") mode = "Balanced";
+  var mode = String(p[18] || "").trim(); if (mode.toLowerCase() === "neutral") mode = "Balanced";
   return mode ? c + "(" + mode + ")" : c;
 }
-function publishFields_(key, entry, header, row, laps, runsN) {   // {column: text or null}; null clears the cell
+function releaseNote_(st) {   // our own note on a Ranked row (the app writes the same words: pll_release.release_note)
+  var avg = st.avg === null || st.avg === undefined ? 0 : st.avg;
+  return AUTO_TAG + " release " + st.rel + ", " + (st.runs || 0) + " runs, avg " + (avg < 0 ? "-" : "+") + Math.abs(avg).toFixed(3) + " s/lap vs the other car" + (st.cand ? " (a challenger is being tested)" : "");
+}
+function publishFields_(key, entry, header, row, laps, runsN, note) {   // {column: text or null}; null clears the cell
   var p = key.split("|"), out = {};
   if (p.length < 16) return out;
   for (var i = 0; i < 10; i++) out[SETUP_COLS[i]] = String(p[i]).trim();
@@ -376,35 +380,47 @@ function publishFields_(key, entry, header, row, laps, runsN) {   // {column: te
   var NC = "Notes, Comments, Future Testing";
   if (header.indexOf(NC) >= 0) {
     var old = String(row[NC] || "").trim(), human = old.split("|").map(function (x) { return x.trim(); }).filter(function (x) { return x && x.indexOf(AUTO_TAG) !== 0; }).join(" | ");
-    var note = AUTO_TAG + " best build of " + entry.n + " runs" + (runsN ? " (of " + runsN + " on this map)" : "") + ", median " + (entry.median >= 0 ? "+" : "") + entry.median.toFixed(3) + "s" + (entry.delta ? " vs the other car" : "");
-    out[NC] = (human ? human + " | " : "") + note;
+    var nt = note || (AUTO_TAG + " best build of " + entry.n + " runs" + (runsN ? " (of " + runsN + " on this map)" : "") + ", median " + (entry.median >= 0 ? "+" : "") + entry.median.toFixed(3) + "s" + (entry.delta ? " vs the other car" : ""));
+    out[NC] = (human ? human + " | " : "") + nt;
   }
   var res = {}; Object.keys(out).forEach(function (k) { if (header.indexOf(k) >= 0) res[k] = out[k]; });
   return res;
 }
+function feedSetAll_(ss, feed) {   // {mapKey: text} -> the App feed cell of each map's row on the Release tab (only where it changed)
+  var sh = ss.getSheetByName(REL_TAB); if (!sh || sh.getLastRow() < 5) return;
+  var v = sh.getRange(1, 1, sh.getLastRow(), Math.max(REL_W, sh.getLastColumn())).getValues(), h = relHeadRow_(v); if (h < 0) return;
+  var c = relIdx_(v[h])["App feed"]; if (c === undefined) return;
+  for (var i = h + 1; i < v.length; i++) { var k = mapKey_(v[i][0]); if (k && feed[k] !== undefined && String(v[i][c]) !== feed[k]) sh.getRange(i + 1, c + 1).setValue(feed[k]); }
+}
+// The released dry build of every map goes to that map's row on PLLStats' Ranked tab (needs the script property STATS_ID). Only differences are written, at most PUBLISH_CAP maps a call (the next call carries on);
+// a row somebody named differently ("Albert Park" for "Albert Park Circuit") only gets its numbers, never its tyre plans or notes. Each map's App feed cell on the Release tab says what happened.
 function publishMaps_(ss, titles, errors) {
   var props = PropertiesService.getScriptProperties(), sid = props.getProperty("STATS_ID");
   if (!sid) return [];
-  var laps = parseInt(props.getProperty("PUBLISH_LAPS") || "6", 10) || 6, done = [], target;
-  try { target = SpreadsheetApp.openById(sid).getSheetByName("Ranked"); } catch (e) { errors.push("publish: cannot open PLLStats (" + e + ")"); return []; }
-  if (!target) { errors.push("publish: PLLStats has no Ranked tab"); return []; }
-  titles.forEach(function (t) {
-    var ws = ss.getSheetByName(t);
-    if (!ws || ws.getLastRow() < 2) return;
-    var runs = runsFromSheet_(ws.getRange(1, 1, Math.min(ws.getLastRow(), 2000), 47).getValues()), best = releasedBuild_(ss, t) || bestBuild_(runs);   // the Release tab's setup is what the app gets; maps it has none for yet fall back to the best build
-    if (!best) return;
-    var vals = target.getRange(1, 1, Math.max(target.getLastRow(), 1), Math.max(target.getLastColumn(), 1)).getValues(), header = vals[0].map(function (h) { return String(h).trim(); }), at = -1;
-    for (var i = 1; i < vals.length; i++) if (String(vals[i][0]).trim().toLowerCase() === t.trim().toLowerCase()) { at = i; break; }
-    if (at < 0) for (var i2 = 1; i2 < vals.length; i2++) if (mapKey_(vals[i2][0]) === mapKey_(t)) return;   // the same map under another name ("Albert Park" for "Albert Park Circuit") is somebody's own row: never overwritten, never duplicated
+  var laps = parseInt(props.getProperty("PUBLISH_LAPS") || "6", 10) || 6, done = [], feed = {}, now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), target;
+  var state = releaseState_(ss, REL_TAB), keys = Object.keys(state).filter(function (k) { return /\|dry$/.test(k); });
+  var failAll = function (why) { keys.forEach(function (k) { feed[k.replace(/\|dry$/, "")] = "Publish failed: " + why; }); try { feedSetAll_(ss, feed); } catch (e) {} };
+  try { target = SpreadsheetApp.openById(sid).getSheetByName("Ranked"); } catch (e) { errors.push("publish: cannot open PLLStats (" + e + ")"); failAll("cannot open PLLStats"); return []; }
+  if (!target) { errors.push("publish: PLLStats has no Ranked tab"); failAll("PLLStats has no Ranked tab"); return []; }
+  var vals = target.getRange(1, 1, Math.max(target.getLastRow(), 1), Math.max(target.getLastColumn(), 1)).getValues(), header = vals[0].map(function (h) { return String(h).trim(); }), statCols = SETUP_COLS.slice(0, 10).concat(["Pits"]), changed = 0, nextRow = Math.max(target.getLastRow(), 1) + 1;
+  keys.forEach(function (k) {
+    var st = state[k], mk = k.replace(/\|dry$/, ""), t = st.name, at = -1, alias = false, i;
+    for (i = 1; i < vals.length; i++) if (String(vals[i][0]).trim().toLowerCase() === t.trim().toLowerCase()) { at = i; break; }
+    if (at < 0) for (i = 1; i < vals.length; i++) if (mapKey_(vals[i][0]) === mk) { at = i; alias = true; break; }
     var row = {}; if (at >= 0) header.forEach(function (h, j) { row[h] = vals[at][j]; });
-    var f = publishFields_(best.key, best.entry, header, row, laps, runs.length), same = at >= 0 && Object.keys(f).every(function (k) { return String(row[k] == null ? "" : row[k]).trim() === String(f[k] == null ? "" : f[k]).trim(); });
-    if (same) return;
-    var r = at >= 0 ? at + 1 : Math.max(target.getLastRow(), 1) + 1;
-    if (at < 0) { ensureRows_(target, r); target.getRange(r, 1).setValue(t); }
-    Object.keys(f).forEach(function (k) { target.getRange(r, header.indexOf(k) + 1).setValue(f[k] === null ? "" : f[k]); });
-    logChange_(ss, "Best build published: " + t, "Before: " + header.filter(function (h) { return h in f && String(row[h] == null ? "" : row[h]).trim(); }).map(function (h) { return h + "=" + row[h]; }).join(", ").slice(0, 300) + ". Now: " + best.key.split("|").slice(0, 16).join("|"));
-    done.push(t);
+    var f = publishFields_(st.key, { n: st.runs || 0, median: st.avg || 0, delta: true }, header, row, laps, null, releaseNote_(st));
+    if (alias) { var g = {}; Object.keys(f).forEach(function (c) { if (statCols.indexOf(c) >= 0) g[c] = f[c]; }); f = g; }
+    var same = at >= 0 && Object.keys(f).every(function (c) { return String(row[c] == null ? "" : row[c]).trim() === String(f[c] == null ? "" : f[c]).trim(); });
+    if (same) { feed[mk] = /^Published/.test(st.feed) ? st.feed : "In sync with PLLStats Ranked"; return; }
+    if (changed >= PUBLISH_CAP) { feed[mk] = "Waiting to publish"; return; }
+    changed++;
+    var r = at >= 0 ? at + 1 : nextRow;
+    if (at < 0) { ensureRows_(target, r); target.getRange(r, 1).setValue(t); nextRow++; vals.push([t]); }
+    Object.keys(f).forEach(function (c) { target.getRange(r, header.indexOf(c) + 1).setValue(f[c] === null ? "" : f[c]); });
+    logChange_(ss, "Release published: " + t, "Before: " + header.filter(function (h) { return h in f && String(row[h] == null ? "" : row[h]).trim(); }).map(function (h) { return h + "=" + row[h]; }).join(", ").slice(0, 300) + ". Now: " + st.key.split("|").slice(0, 16).join("|"));
+    done.push(t); feed[mk] = "Published to PLLStats Ranked (" + now + " UTC)";
   });
+  try { feedSetAll_(ss, feed); } catch (e3) { errors.push("publish: feed column (" + e3 + ")"); }
   try { publishPlaceholders_(ss, target, errors); } catch (e2) { errors.push("publish: placeholders (" + e2 + ")"); }
   return done;
 }
@@ -958,61 +974,162 @@ function nextItem_(b) {
   return { ok: true, item: { round: hit.r[0], planId: String(hit.r[1]), key: fit.key, why: String(hit.r[4]), map: map }, laps: laps, requeued: reconciled, released: freed, weather: hit.gate, request: isReq, fitted: fit.changed ? "was fitted to the standard " + pts.join("/") + " setup points (was " + key.split("|").slice(0, 16).join("|") + ")" : "" };
 }
 
-// ---- who is #1: setups ranked per map and per weather (races whose weather held steady, on the paired result against the other cars), the Leaders tab and its log of changes
-function rankClass_(facts, cls) {   // cls "dry" or "wet" -> [{key, n, med, sd, score}] best first. Needs 3 runs for a firm #1, 2 for a provisional one; with fewer the best of what exists is listed
-  var by = {};
-  facts.forEach(function (f) {
-    if (f.m === null || f.dirty || f.changed || !f.key) return;
-    if ((cls === "wet") !== (f.weather ? isWet_(f.weather) : false)) return;
-    (by[f.key] = by[f.key] || []).push(f.m);
-  });
-  var all = Object.keys(by).map(function (k) { var s = metricStats_(by[k]); s.key = k; s.score = r3_(s.med + (s.sd === null ? 1 : s.sd / Math.sqrt(s.n))); return s; });
-  var pool = all.filter(function (c) { return c.n >= PUBLISH_MIN_RUNS; });
-  if (!pool.length) pool = all.filter(function (c) { return c.n >= GUIDE_MIN_N; });
-  if (!pool.length) pool = all;
-  return pool.sort(function (a, b) { return a.score - b.score || b.n - a.n || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0); });
+// ---- who is #1: ONE ranking engine (alpha.80) behind the Leaders tab, the Release tabs, the Findings tabs, the Requests tab and the publishing, so they can never disagree.
+// A setup is worth its average lap delta against the other cars on the same race (seconds per lap, lower is better), worked out separately for dry races, wet races and races whose weather changed.
+// A run counts by its race delta divided by the laps (a run with no paired race delta counts little, a disturbed run counts less); a setup's average ignores one freak run (clipped at 3 sigma);
+// a setup with few runs is pulled toward the map's average (so a lucky single run cannot lead); the release rule below only changes a released setup when the gain is bigger than the doubt about it.
+var ENG_ = { S0: 0.9, NU0: 8, T0: 0.4, NUT: 4, TAU_MIN: 0.05, CLIP: 3, W_CLEAN: 0.12, W_DIRTY: 0.6, W_PAIR: 1.5, Z: 0.5, MIN_GAIN: 0.05 };
+var SCEN_ = ["dry", "mixed", "wet"], SCEN_NAME_ = { dry: "Dry", mixed: "Weather changes", wet: "Wet" };
+function scenarioOf_(f) {   // the weather a run was driven in: dry (no wet lap), wet (every lap wet) or mixed (the weather changed during the race)
+  var states = String(f.path || "").split(">").map(function (s) { return s.trim(); }).filter(function (s) { return s && s !== "unknown"; });
+  if (!states.length) return f.changed ? "mixed" : (f.weather && isWet_(f.weather) ? "wet" : "dry");
+  var wet = states.filter(function (s) { return isWet_(s); }).length;
+  return wet === 0 ? "dry" : wet === states.length ? "wet" : "mixed";
 }
-var LEAD_TAB = "Leaders", LOG_TAB = "Leader log", LEAD_W = 18;
-function leaderEntries_(ss, facts) {
-  var by = {}; facts.forEach(function (f) { if (f.map) { var k = mapKey_(f.map); (by[k] = by[k] || { name: f.map, rows: [] }).rows.push(f); } });
-  var names = knownMaps_(ss, Object.keys(by).map(function (k) { return by[k].name; }), planCounts_(ss)), out = [];
-  names.forEach(function (name) {
-    var fs = (by[mapKey_(name)] || { rows: [] }).rows, any = false;
-    ["dry", "wet"].forEach(function (cls) { var rk = rankClass_(fs, cls); if (rk.length) { any = true; out.push({ map: name, cls: cls, rank: rk }); } });
-    if (!any) out.push({ map: name, cls: "dry", rank: [] });
+function canonKey_(k) {   // the identity of a setup: trimmed, lower case, "neutral" = "balanced", at least 20 fields, no empty trailing pit/nitro plan
+  var p = String(k || "").split("|").map(function (x) { return String(x).trim().toLowerCase(); });
+  for (var i = 16; i <= 19; i++) if (p[i] === "neutral") p[i] = "balanced";
+  while (p.length < 20) p.push("");
+  while (p.length > 20 && !p[p.length - 1]) p.pop();
+  return p.join("|");
+}
+function keyPartial_(ck) { var p = ck.split("|"); return p.length < 20 || [16, 17, 18, 19].some(function (i) { return !p[i]; }); }   // car type, strategy, pace mode or defend not recorded: the setup cannot be reproduced exactly
+function displayKey_(raw) {   // the key as the app and the planner read it: capitalised tactics, 20 fields, or 22 when a pit or nitro plan travels with it
+  var p = String(raw || "").split("|").map(function (x) { return String(x).trim(); });
+  while (p.length < 20) p.push("");
+  if (p[18].toLowerCase() === "neutral") p[18] = "Balanced";
+  [17, 18, 19].forEach(function (i) { if (p[i]) p[i] = p[i].charAt(0).toUpperCase() + p[i].slice(1); });
+  if (p.length > 20) { while (p.length < 22) p.push(""); p = p.slice(0, 22); if (!p[20] && !p[21]) p = p.slice(0, 20); }
+  return p.join("|");
+}
+function avgOf_(f) {   // one run -> {x: seconds per lap against the other cars, w: weight} or null when the run has no paired result
+  var x, w;
+  if (f.rd !== null && f.rd !== undefined && f.laps) { x = f.rd / f.laps; w = 1; }
+  else if (f.clean !== null && f.clean !== undefined) { x = f.clean; w = ENG_.W_CLEAN; }
+  else return null;
+  if (f.dirty) w *= ENG_.W_DIRTY;
+  return { x: x, w: w };
+}
+function huber_(v, c) {   // the setup's average, with a run far from the rest (more than c from the average) counted at c: one freak result cannot move it
+  var mu = med_(v.map(function (a) { return a.x; }));
+  for (var it = 0; it < 6; it++) { var W = 0, S = 0; v.forEach(function (a) { W += a.w; S += a.w * Math.min(mu + c, Math.max(mu - c, a.x)); }); mu = S / W; }
+  return mu;
+}
+function rankSetups_(items) {   // items {canonKey: {raw, v: [{x, w}]}} -> {rows best first, sig2 (run noise), tau2 (spread between setups), mu0 (the map's average setup)}
+  var E = ENG_, keys = Object.keys(items);
+  if (!keys.length) return { rows: [], sig2: E.S0 * E.S0, tau2: E.T0 * E.T0, mu0: null };
+  var res = [], df = 0;
+  keys.forEach(function (k) { var v = items[k].v; if (v.length < 2) return; var m = med_(v.map(function (a) { return a.x; })); df += v.length - 1; v.forEach(function (a) { res.push(Math.abs(a.x - m)); }); });
+  var sigRob = res.length ? 1.4826 * med_(res) : E.S0, sig2 = (E.NU0 * E.S0 * E.S0 + df * sigRob * sigRob) / (E.NU0 + df), c = E.CLIP * Math.sqrt(sig2), st = {}, cand = [];
+  keys.forEach(function (k) { var v = items[k].v, W = sum_(v.map(function (a) { return a.w; })); st[k] = { n: v.length, W: W, mu: huber_(v, c) }; if (W >= E.W_PAIR) cand.push(st[k]); });
+  var tau2 = E.T0 * E.T0;
+  if (cand.length >= 2) {
+    var mus = cand.map(function (s) { return s.mu; }), mm = sum_(mus) / mus.length, variance = sum_(mus.map(function (x) { return (x - mm) * (x - mm); })) / (mus.length - 1), noise = sum_(cand.map(function (s) { return sig2 / s.W; })) / cand.length, t2 = Math.max(variance - noise, 0);
+    tau2 = (E.NUT * E.T0 * E.T0 + cand.length * t2) / (E.NUT + cand.length);
+  }
+  tau2 = Math.max(tau2, E.TAU_MIN * E.TAU_MIN);
+  var wts = cand.map(function (s) { return 1 / (tau2 + sig2 / s.W); }), wsum = sum_(wts), mu0;
+  if (cand.length) { mu0 = 0; cand.forEach(function (s, i) { mu0 += wts[i] * s.mu; }); mu0 /= wsum; } else mu0 = med_(keys.map(function (k) { return med_(items[k].v.map(function (a) { return a.x; })); }));
+  var rows = keys.map(function (k) {
+    var s = st[k], prec = s.W / sig2 + 1 / tau2, xs = items[k].v.map(function (a) { return a.x; });
+    return { ckey: k, key: displayKey_(items[k].raw), n: s.n, W: s.W, mean: s.mu, est: (s.mu * s.W / sig2 + mu0 / tau2) / prec, se: Math.sqrt(1 / prec), sd: xs.length >= 2 ? sd_(xs) : null, partial: keyPartial_(k), fuel: items[k].fuel.length ? med_(items[k].fuel) : null };
   });
-  out.sort(function (a, b) { return (a.rank.length ? 0 : 1) - (b.rank.length ? 0 : 1) || (a.map.toLowerCase() < b.map.toLowerCase() ? -1 : a.map.toLowerCase() > b.map.toLowerCase() ? 1 : 0) || (a.cls < b.cls ? -1 : 1); });
+  rows.sort(function (a, b) { return (a.partial ? 1 : 0) - (b.partial ? 1 : 0) || a.est - b.est || b.n - a.n || (a.ckey < b.ckey ? -1 : a.ckey > b.ckey ? 1 : 0); });
+  return { rows: rows, sig2: sig2, tau2: tau2, mu0: mu0 };
+}
+function engineMap_(facts) {   // the facts of ONE map -> {dry, mixed, wet: {rows, runs, sig2, tau2}}
+  var out = {};
+  SCEN_.forEach(function (s) {
+    var items = {}, runs = 0;
+    facts.forEach(function (f) {
+      if (!f.key || scenarioOf_(f) !== s) return;
+      var a = avgOf_(f); if (!a) return;
+      var ck = canonKey_(f.key), it = items[ck] || (items[ck] = { raw: f.key, v: [], fuel: [] });
+      it.raw = f.key; it.v.push(a); runs++;
+      if (f.fuel !== null && f.fuel !== undefined) it.fuel.push(f.fuel);
+    });
+    var r = rankSetups_(items); r.runs = runs; out[s] = r;
+  });
+  return out;
+}
+function engineAll_(ss, facts) {   // every known map -> {mapKey: {name, scen: engineMap_}}
+  var by = {}; facts.forEach(function (f) { if (f.map) { var k = mapKey_(f.map); (by[k] = by[k] || { name: f.map, rows: [] }).rows.push(f); } });
+  var out = {};
+  knownMaps_(ss, Object.keys(by).map(function (k) { return by[k].name; }), planCounts_(ss)).forEach(function (name) { var k = mapKey_(name); if (!out[k]) out[k] = { name: name, scen: engineMap_((by[k] || { rows: [] }).rows) }; });
+  return out;
+}
+function leaderPool_(rows) {   // who may be called #1: 3 or more runs and a complete setup first, then 3 runs with missing tactics, then 2 runs, then whatever there is (the best of a thin map is still listed)
+  var tiers = [[3, false], [3, true], [2, false], [2, true], [1, false], [1, true]];
+  for (var i = 0; i < tiers.length; i++) { var t = tiers[i], p = rows.filter(function (r) { return r.n >= t[0] && (t[1] || !r.partial); }); if (p.length) return p; }
+  return [];
+}
+function rankClass_(facts, cls) {   // cls "dry", "mixed" or "wet" -> the setups that may lead, best first ({key, n, mean, est, se, ...})
+  return leaderPool_(engineMap_(facts)[cls === "wet" ? "wet" : cls === "mixed" ? "mixed" : "dry"].rows);
+}
+function releaseDecision_(rows, oldKey) {   // the release rule for one map and weather: -> {action: none|first|switch|hold, pick, inc, cand, gain, need, why}
+  var E = ENG_, firm = rows.filter(function (r) { return r.n >= REL_MIN_RUNS; }), full = firm.filter(function (r) { return !r.partial; }), el = full.length ? full : firm, best = el[0] || null;
+  if (!best) return { action: "none", pick: null, inc: null, cand: null };
+  var second = el.filter(function (r) { return r.ckey !== best.ckey; })[0] || null;
+  if (!oldKey) return { action: "first", pick: best, inc: null, cand: null, second: second, why: "First release" };
+  var oc = canonKey_(oldKey), inc = rows.filter(function (r) { return r.ckey === oc; })[0] || null;
+  if (!inc) return { action: "switch", pick: best, inc: null, cand: null, second: second, why: "The previous release has no runs in this weather" };
+  if (inc.ckey === best.ckey) return { action: "hold", pick: inc, inc: inc, cand: null, second: el.filter(function (r) { return r.ckey !== inc.ckey; })[0] || null };
+  if (inc.partial && !best.partial) return { action: "switch", pick: best, inc: inc, cand: null, second: second, why: "The previous release has no recorded car type, strategy, pace mode or defend" };
+  var gain = inc.est - best.est, need = Math.max(E.MIN_GAIN, E.Z * Math.sqrt(inc.se * inc.se + best.se * best.se));
+  if (gain <= 0) return { action: "hold", pick: inc, inc: inc, cand: null, second: best };   // the release is better than every other setup that has enough runs
+  if (gain >= need) return { action: "switch", pick: best, inc: inc, cand: null, second: second, gain: gain, need: need, why: "Faster by " + r3_(gain).toFixed(3) + " s/lap (needed " + r3_(need).toFixed(3) + ")" };
+  return { action: "hold", pick: inc, inc: inc, cand: best, gain: gain, need: need };
+}
+var LEAD_TAB = "Leaders", LOG_TAB = "Leader log", LEAD_W = 21;
+function leaderEntries_(ss, facts, eng) {   // [{map, cls, rank (who may lead, best first), all (every setup), runs}] for each scenario that has runs; a map with none gets one "not tested" line
+  eng = eng || engineAll_(ss, facts); var out = [];
+  Object.keys(eng).forEach(function (k) {
+    var e = eng[k], any = false;
+    SCEN_.forEach(function (s) { var r = e.scen[s], pool = leaderPool_(r.rows); if (pool.length) { any = true; out.push({ map: e.name, cls: s, rank: pool, all: r.rows, runs: r.runs, sig2: r.sig2 }); } });
+    if (!any) out.push({ map: e.name, cls: "dry", rank: [], all: [], runs: 0 });
+  });
+  var ci = function (c) { return SCEN_.indexOf(c); };
+  out.sort(function (a, b) { return (a.rank.length ? 0 : 1) - (b.rank.length ? 0 : 1) || (a.map.toLowerCase() < b.map.toLowerCase() ? -1 : a.map.toLowerCase() > b.map.toLowerCase() ? 1 : 0) || ci(a.cls) - ci(b.cls); });
   return out;
 }
 function leaderLog_(ss, entries, now) {   // one log row whenever the #1 of a map and weather changes (the first time one is seen counts); returns when each current #1 took the lead
   var sh = ss.getSheetByName(LOG_TAB), last = {}, since = {};
-  if (!sh) { sh = ss.insertSheet(LOG_TAB); sh.getRange(1, 1, 1, 8).setValues([["Time (UTC)", "Map", "Weather", "New #1 setup key", "Previous #1 setup key", "Runs", "Median delta (s)", "Margin over #2 (s)"]]); try { sh.setFrozenRows(1); } catch (e) {} houseHead_(sh, 1, 8); houseTab_(sh, "computed"); houseWidths_(sh, [130, 190, 90, 340, 340, 60, 110, 120]); }
-  if (sh.getLastRow() >= 2) sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues().forEach(function (r) { var k = mapKey_(r[1]) + "|" + String(r[2]).toLowerCase(); last[k] = String(r[3]); since[k + "|" + r[3]] = String(r[0]); });
+  if (!sh) { sh = ss.insertSheet(LOG_TAB); sh.getRange(1, 1, 1, 8).setValues([["Time (UTC)", "Map", "Weather", "New #1 setup key", "Previous #1 setup key", "Runs", "Avg lap delta (s/lap)", "Margin over #2 (s/lap)"]]); try { sh.setFrozenRows(1); } catch (e) {} houseHead_(sh, 1, 8); houseTab_(sh, "computed"); houseWidths_(sh, [130, 190, 110, 340, 340, 60, 130, 130]); }
+  if (sh.getLastRow() >= 2) sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues().forEach(function (r) { var k = mapKey_(r[1]) + "|" + String(r[2]).toLowerCase(), c = canonKey_(r[3]); last[k] = c; since[k + "|" + c] = String(r[0]); });
   var add = [];
   entries.forEach(function (e) {
     if (!e.rank.length) return;
-    var k = mapKey_(e.map) + "|" + (e.cls === "wet" ? "wet" : "dry"), top = e.rank[0], second = e.rank[1];
-    if (last[k] === top.key) return;
-    add.push([now, e.map, e.cls === "wet" ? "Wet" : "Dry", top.key, last[k] || "", top.n, top.med, second ? r3_(second.score - top.score) : ""]);
-    since[k + "|" + top.key] = now; last[k] = top.key;
+    var name = SCEN_NAME_[e.cls], k = mapKey_(e.map) + "|" + name.toLowerCase(), top = e.rank[0], second = e.rank[1];
+    if (last[k] === top.ckey) return;
+    add.push([now, e.map, name, top.key, last[k] || "", top.n, r3_(top.est), second ? r3_(second.est - top.est) : ""]);
+    since[k + "|" + top.ckey] = now; last[k] = top.ckey;
   });
   if (add.length) { ensureRows_(sh, sh.getLastRow() + add.length + 5); sh.getRange(sh.getLastRow() + 1, 1, add.length, 8).setNumberFormat("@").setValues(add); }
   return since;
 }
-function writeLeadersTab_(ss, facts) {
-  var sh = ss.getSheetByName(LEAD_TAB) || ss.insertSheet(LEAD_TAB), W = LEAD_W, now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), entries = leaderEntries_(ss, facts), since = leaderLog_(ss, entries, now);
-  var pad = function (a) { a = a.slice(); while (a.length < W) a.push(""); return a.slice(0, W); }, sg = function (x) { return x === null || x === undefined || x === "" ? "" : (x > 0 ? "+" : "") + x; };
+function writeLeadersTab_(ss, facts, eng, rel) {   // rel (optional) {mapKey|scen: text}: what the release rule did with each #1, so a #1 that is not released says why
+  if (!rel) {   // called outside a refresh (the guide's write path): the Release column says what the Release tabs hold now
+    rel = {};
+    try {
+      var st = {}; [REL_TAB, WX_REL_TAB].forEach(function (tb) { var o = releaseState_(ss, tb); Object.keys(o).forEach(function (k) { st[k] = o[k]; }); });
+      eng = eng || engineAll_(ss, facts || readFacts_(ss).rows);
+      Object.keys(eng).forEach(function (mk) { SCEN_.forEach(function (c) { var r = eng[mk] && eng[mk].scen && eng[mk].scen[c], s0 = st[mk + "|" + c], top = r && leaderPool_(r.rows)[0]; if (top && s0 && s0.key) rel[mk + "|" + c] = canonKey_(s0.key) === top.ckey ? "Released (this is the release)" : "Not the release: release " + s0.rel + " is held"; }); });
+    } catch (_) { rel = {}; }
+  }
+  var sh = ss.getSheetByName(LEAD_TAB) || ss.insertSheet(LEAD_TAB), W = LEAD_W, now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), entries = leaderEntries_(ss, facts, eng), since = leaderLog_(ss, entries, now);
+  var pad = function (a) { a = a.slice(); while (a.length < W) a.push(""); return a.slice(0, W); }, sg = function (x) { return x === null || x === undefined || x === "" ? "" : (x > 0 ? "+" : "") + r3_(x); };
   var body = entries.map(function (e) {
-    var wx = e.cls === "wet" ? "Wet" : "Dry";
+    var wx = SCEN_NAME_[e.cls];
     if (!e.rank.length) return pad([e.map, wx, "Not tested yet"]);
-    var t = e.rank[0], s = e.rank[1], p = t.key.split("|"), k = mapKey_(e.map) + "|" + e.cls + "|" + t.key;
-    return pad([e.map, wx, t.n >= PUBLISH_MIN_RUNS ? "Confirmed" : t.n >= GUIDE_MIN_N ? "Provisional" : "Single run", t.n, sg(t.med), s ? sg(r3_(s.score - t.score)) : "", p.slice(0, 4).join(" / "), p.slice(4, 10).join(" / "), p.slice(12, 16).join(" / "),
-      tyreText_(p[10]) || "?", p[11] || "auto", [p[16], p[17], p[18], p[19]].map(function (x) { return String(x || "").trim() || "?"; }).join(" / "), p[20] || "", p[21] || "", s ? describe_(t.key, s.key) : "", t.key, since[k] || now, now]);
+    var t = e.rank[0], s = e.rank[1], p = t.key.split("|"), k = mapKey_(e.map) + "|" + wx.toLowerCase() + "|" + t.ckey, rk = mapKey_(e.map) + "|" + e.cls;
+    return pad([e.map, wx, t.n >= PUBLISH_MIN_RUNS ? "Confirmed" : t.n >= GUIDE_MIN_N ? "Provisional" : "Single run", t.n, sg(t.est), s ? sg(r3_(s.est - t.est)) : "", p.slice(0, 4).join(" / "), p.slice(4, 10).join(" / "), p.slice(12, 16).join(" / "),
+      tyreText_(p[10]) || "?", p[11] || "auto", [p[16], p[17], p[18], p[19]].map(function (x) { return String(x || "").trim() || "?"; }).join(" / "), p[20] || "", p[21] || "", s ? describe_(t.key, s.key) : "", t.key, since[k] || now, now,
+      r3_(t.se), sg(r3_(t.mean)), rel && rel[rk] ? rel[rk] : ""]);
   });
-  var rows = [pad(["Leaders: the setup that is #1 on each map right now, for dry and for wet races, ranked by the median result against the other cars (lower is better). Rebuilt by the sheet script after finished tests; every change of #1 is written to the Leader log tab."]),
-    pad(["Updated (UTC)", now, "Confirmed = 3 or more runs, Provisional = 2, Single run = 1. Margin = how far #2 is behind (its median plus its spread, minus the leader's). Races whose weather changed, or with contact or damage, are not used."]), pad([]),
-    pad(["Map", "Weather", "Status", "Runs", "Median delta (s)", "Margin over #2 (s)", "Car (Engine / Handling / Aero / Reliability)", "Driver (Pace / Focus / Control / Craft / Intel / Nerve)", "Pit crew (Tire / Fuel / Mechanic / Composure)", "Tyre", "Fuel laps", "Chassis / strategy / pace / defend",
-      "Pit plan", "Nitro plan", "#2 differs from #1 by", "Setup key", "#1 since (UTC)", "Updated (UTC)"])].concat(body);
+  var rows = [pad(["Leaders: the setup that is #1 on each map for dry races, for races whose weather changed and for wet races, ranked by average lap delta against the other cars (seconds per lap, lower is better). Rebuilt by the sheet script after finished tests; every change of #1 is written to the Leader log tab."]),
+    pad(["Updated (UTC)", now, "Confirmed = 3 or more runs, Provisional = 2, Single run = 1. Avg lap delta is the expected value: the setup's own runs, with the doubt about a setup that has few runs pulled toward the map's average. Margin = how far #2 is behind. Uncertainty = how far off the value could be. Release says whether #1 is the released build: a #1 that is only slightly better is held back until the gain is bigger than the doubt."]), pad([]),
+    pad(["Map", "Weather", "Status", "Runs", "Avg lap delta (s/lap)", "Margin over #2 (s/lap)", "Car (Engine / Handling / Aero / Reliability)", "Driver (Pace / Focus / Control / Craft / Intel / Nerve)", "Pit crew (Tire / Fuel / Mechanic / Composure)", "Tyre", "Fuel laps", "Chassis / strategy / pace / defend",
+      "Pit plan", "Nitro plan", "#2 differs from #1 by", "Setup key", "#1 since (UTC)", "Updated (UTC)", "Uncertainty (s/lap)", "Raw average (s/lap)", "Release"])].concat(body);
   ensureRows_(sh, rows.length + 5);
   try { if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns()); } catch (e1) {}
   var last = sh.getLastRow(); if (last > 0) { try { sh.getRange(1, 1, last, W).clearContent(); } catch (e0) { sh.getRange(1, 1, last, W).setValues(Array.apply(null, Array(last)).map(function () { return pad([]); })); } }
@@ -1051,6 +1168,7 @@ function backfillWeather_(ss, facts) {
       dry.slice(0, BF_TOP).forEach(function (c, ci) { want(c.key, w, "Backfill: the #" + (ci + 1) + " dry setup has no " + w + " race yet"); });
       var lead = dry[0].key.split("|"); lead[10] = String(lead[10] || "").trim() && String(lead[10]) === String(lead[10]).toLowerCase() ? (w === "heavy" ? "wet" : "inter") : (w === "heavy" ? "Wet" : "Inter");
       want(lead.join("|"), w, "Backfill: the #1 dry setup on " + (w === "heavy" ? "wet" : "inter") + " tyres has no " + w + " race yet");
+      var fl = displayKey_(dry[0].key).split("|"); while (fl.length < 22) fl.push(""); if (!String(fl[20]).trim()) { fl[20] = "follow"; want(fl.join("|"), w, "Backfill: the #1 dry setup with a rain-following pit plan has no " + w + " race yet"); }   // starts on its dry tyre and changes to inter or wet when the rain comes
     });
   });
   if (!add.length) return 0;
@@ -1060,101 +1178,102 @@ function backfillWeather_(ss, facts) {
   return add.length;
 }
 
-// ---------------------------------------------------------------- Release (alpha.75): the setup the app releases for each map
-// One row per map, taken from that map's Findings tab: the row marked Leader. A leader becomes the released setup once it has REL_MIN_RUNS runs; a newer leader with fewer runs is only shown as a candidate,
-// so the app never flips to a lucky single run. Every change is numbered and written to the Release log. The row is the one the app (and the PLLStats Ranked publishing) reads.
-var REL_TAB = "Release", REL_LOG_TAB = "Release log", REL_W = 35, REL_MIN_RUNS = LEAD_MIN;
-var REL_HEAD = ["Map", "Status", "Release #", "Released (UTC)", "Runs", "Median delta (s)", "Margin over #2 (s)", "Noise floor (s)", "Engine", "Handling", "Aero", "Reliability", "Pace", "Focus", "Control", "Craft", "Intel", "Nerve",
-  "Tire", "Fuel", "Mechanic", "Composure", "Tyre", "Fuel laps", "Chassis", "Strategy", "Pace mode", "Defend", "Tyre text for the app", "Pit plan", "Nitro plan", "Setup key", "Previous release", "Candidate (not released yet)", "App feed"];
-function findingsLeaders_(ss) {   // [{map, leader: {key, runs, med, spread, score, status, fuel}|null, second: {score}|null, floor, byKey}] read from the "<map> Findings" tabs; the tabs are the source, nothing is recomputed here
-  var out = [];
-  ss.getSheets().forEach(function (sh) {
-    var name = sh.getName();
-    if (!/ Findings$/.test(name) || name === "Findings template") return;
-    var map = name.replace(/ Findings$/, ""), last = Math.min(sh.getLastRow(), 120), rows = [], byKey = {}, leader = null, second = null, floor = null;
-    if (last >= 4) {
-      var v = sh.getRange(1, 1, last, 10).getValues();
-      floor = num_(v[0][9]);
-      for (var i = 3; i < v.length; i++) {
-        var r = v[i], rank = String(r[0]).trim();
-        if (!/^\d+$/.test(rank) || !String(r[1]).trim()) continue;
-        var row = { rank: parseInt(rank, 10), key: String(r[1]).trim(), runs: num_(r[2]), med: num_(r[3]), spread: num_(r[4]), score: num_(r[5]), status: String(r[6]).trim(), fuel: num_(r[7]) };
-        rows.push(row); byKey[row.key] = row;
-      }
-    }
-    leader = rows.filter(function (x) { return x.status === "Leader"; })[0] || rows.filter(function (x) { return x.rank === 1; })[0] || null;
-    second = leader ? rows.filter(function (x) { return x !== leader && x.score !== null; }).sort(function (a, b) { return a.score - b.score; })[0] || null : null;
-    out.push({ map: map, leader: leader, second: second, floor: floor, byKey: byKey });
-  });
-  return out;
-}
-function releaseState_(ss) {   // what the Release tab said last time: {mapKey: {key, rel, at, runs, med, margin, floor}}
-  var sh = ss.getSheetByName(REL_TAB), out = {};
+// ---------------------------------------------------------------- Release (alpha.80): the setup the app releases for each map, from the one ranking engine
+// "Release" = the dry build (what the Ranked pages show). "Weather release" = the build for races whose weather changed and for wet races, so a driver can pick the build that fits the forecast.
+// A setup is released once it has REL_MIN_RUNS runs. After that the release only changes when another setup is better by more than the doubt about the difference (releaseDecision_), so near-ties do not make it flip.
+// Every change is numbered and written to the Release log. The Release tab is the row the app (and the PLLStats Ranked publishing) reads.
+var REL_TAB = "Release", WX_REL_TAB = "Weather release", REL_LOG_TAB = "Release log", REL_W = 38, REL_MIN_RUNS = LEAD_MIN, REL_LOG_W = 10;
+var REL_HEAD = ["Map", "Status", "Release #", "Released (UTC)", "Runs", "Avg lap delta (s/lap)", "Margin over #2 (s/lap)", "Noise floor (s/lap)", "Engine", "Handling", "Aero", "Reliability", "Pace", "Focus", "Control", "Craft", "Intel", "Nerve",
+  "Tire", "Fuel", "Mechanic", "Composure", "Tyre", "Fuel laps", "Chassis", "Strategy", "Pace mode", "Defend", "Tyre text for the app", "Pit plan", "Nitro plan", "Setup key", "Previous release", "Candidate (not released yet)", "App feed",
+  "Scenario", "Uncertainty (s/lap)", "Decision"];
+var REL_LEGACY_ = { "Median delta (s)": "Avg lap delta (s/lap)", "Margin over #2 (s)": "Margin over #2 (s/lap)", "Noise floor (s)": "Noise floor (s/lap)" };
+function relHeadRow_(v) { for (var i = 0; i < Math.min(v.length, 10); i++) if (String(v[i][0]).trim() === "Map") return i; return -1; }
+function relIdx_(head) { var o = {}; head.forEach(function (h, i) { h = String(h).trim(); h = REL_LEGACY_[h] || h; if (h && !(h in o)) o[h] = i; }); return o; }
+function scenFromName_(t) { t = String(t || "").trim().toLowerCase(); return t === "wet" ? "wet" : /change|mixed/.test(t) ? "mixed" : "dry"; }
+function releaseState_(ss, tab) {   // what a Release tab said last time: {mapKey|scenario: {name, key, rel, at, runs, avg, margin, floor, feed, cand, scen}} (the old header names are read too)
+  var sh = ss.getSheetByName(tab || REL_TAB), out = {};
   if (!sh || sh.getLastRow() < 5) return out;
-  var v = sh.getRange(1, 1, sh.getLastRow(), REL_W).getValues();
-  for (var i = 4; i < v.length; i++) {
-    var r = v[i], k = mapKey_(r[0]), key = String(r[31] || "").trim();
+  var v = sh.getRange(1, 1, sh.getLastRow(), Math.max(REL_W, sh.getLastColumn())).getValues(), h = relHeadRow_(v);
+  if (h < 0) return out;
+  var ix = relIdx_(v[h]), at = function (r, name, d) { var i = ix[name]; return i === undefined ? d : r[i]; };
+  for (var i = h + 1; i < v.length; i++) {
+    var r = v[i], k = mapKey_(r[0]), key = String(at(r, "Setup key", "") || "").trim();
     if (!k || !key) continue;
-    out[k] = { key: key, rel: num_(r[2]) || 1, at: String(r[3] || ""), runs: num_(r[4]), med: num_(r[5]), margin: num_(r[6]), floor: num_(r[7]) };
+    var scen = scenFromName_(at(r, "Scenario", "Dry"));
+    out[k + "|" + scen] = { name: String(r[0]).trim(), scen: scen, key: key, rel: num_(at(r, "Release #", "")) || 1, at: String(at(r, "Released (UTC)", "") || ""), runs: num_(at(r, "Runs", "")), avg: num_(at(r, "Avg lap delta (s/lap)", "")),
+      margin: num_(at(r, "Margin over #2 (s/lap)", "")), floor: num_(at(r, "Noise floor (s/lap)", "")), feed: String(at(r, "App feed", "") || ""), cand: String(at(r, "Candidate (not released yet)", "") || "").trim(), se: num_(at(r, "Uncertainty (s/lap)", "")) };
   }
   return out;
 }
-function releaseRows_(ss, now, leaders, state, log) {   // the table body, and the log rows (pushed to `log`) for every setup that changed this time
-  var props = PropertiesService.getScriptProperties(), feed = props.getProperty("STATS_ID") ? "Published to PLLStats Ranked" : "Not linked (set STATS_ID to publish)";
-  var sg = function (x) { return x === null || x === undefined || x === "" ? "" : (x > 0 ? "+" : "") + r3_(x); };
-  var by = {}; leaders.forEach(function (l) { by[mapKey_(l.map)] = l; });
-  var names = knownMaps_(ss, leaders.map(function (l) { return l.map; }), planCounts_(ss)), body = [];
-  names.forEach(function (name) {
-    var l = by[mapKey_(name)], old = state[mapKey_(name)], lead = l && l.leader, enough = lead && lead.runs !== null && lead.runs >= REL_MIN_RUNS;
-    var rel = null, status = "", cand = "", prevKey = "";
-    if (lead && enough && (!old || old.key !== lead.key)) {   // a new release: the first one for this map, or a leader that took over with enough runs
-      rel = { key: lead.key, rel: old ? old.rel + 1 : 1, at: now, runs: lead.runs, med: lead.med, margin: l.second ? r3_(l.second.score - lead.score) : null, floor: l.floor };
-      prevKey = old ? old.key : "";
-      log.push([now, l.map, rel.rel, lead.key, prevKey, lead.runs, lead.med === null ? "" : lead.med, rel.margin === null ? "" : rel.margin, old ? "New #1 on the Findings page" : "First release"]);
-      status = "Released";
-    } else if (old) {   // keep what was released; refresh its numbers from the Findings tab while it still appears there
-      var cur = l && l.byKey[old.key];
-      rel = { key: old.key, rel: old.rel, at: old.at, runs: cur ? cur.runs : old.runs, med: cur ? cur.med : old.med, margin: lead && lead.key === old.key && l.second ? r3_(l.second.score - lead.score) : old.margin, floor: l && l.floor !== null ? l.floor : old.floor };
-      status = "Released";
-      if (lead && lead.key !== old.key) { cand = lead.key + " (" + (lead.runs === null ? "?" : lead.runs) + " run" + (lead.runs === 1 ? "" : "s") + ", needs " + REL_MIN_RUNS + ")"; status = "Released (a newer #1 is waiting for runs)"; }
-    } else if (lead) {
-      cand = lead.key + " (" + (lead.runs === null ? "?" : lead.runs) + " run" + (lead.runs === 1 ? "" : "s") + ", needs " + REL_MIN_RUNS + ")"; status = "Waiting for runs";
-    } else status = l ? "Not tested yet" : "Not tested yet";
-    var p = rel ? rel.key.split("|") : [], cell = function (i) { return rel && p[i] !== undefined ? String(p[i]).trim() : ""; };
-    var tyreText = rel ? tireText_(rel.key) : "";
-    body.push([name, status, rel ? rel.rel : "", rel ? rel.at : "", rel && rel.runs !== null ? rel.runs : "", rel ? sg(rel.med) : "", rel ? sg(rel.margin) : "", rel && rel.floor !== null ? rel.floor : "",
-      cell(0), cell(1), cell(2), cell(3), cell(4), cell(5), cell(6), cell(7), cell(8), cell(9), cell(12), cell(13), cell(14), cell(15), cell(10), cell(11) || (rel ? "auto" : ""), cell(16), cell(17), cell(18), cell(19), tyreText, cell(20), cell(21),
-      rel ? rel.key : "", prevKey || (old && rel && old.key !== rel.key ? old.key : ""), cand, rel ? feed : ""]);
+function relCand_(d) { var p = d.cand.key.split("|"); return p.slice(0, 4).join("/") + " " + tyreText_(p[10]) + " (" + d.cand.n + " runs, " + r3_(d.gain).toFixed(3) + " s/lap better, needs " + r3_(d.need).toFixed(3) + ")"; }
+function releaseRows_(ss, now, eng, state, scens, log) {   // -> {body (rows in REL_HEAD order), items (the released builds), text ({mapKey|scenario: what happened}, for the Leaders tab)}
+  var props = PropertiesService.getScriptProperties(), linked = !!props.getProperty("STATS_ID"), sg = function (x) { return x === null || x === undefined || x === "" ? "" : (x > 0 ? "+" : "") + r3_(x); };
+  var body = [], text = {}, items = [];
+  Object.keys(eng).sort(function (a, b) { return eng[a].name.toLowerCase() < eng[b].name.toLowerCase() ? -1 : 1; }).forEach(function (mk) {
+    var e = eng[mk];
+    scens.forEach(function (s) {
+      var R = e.scen[s], old = state[mk + "|" + s], d = releaseDecision_(R.rows, old && old.key), rel = null, status = "", cand = "", prev = "", decision = "", se = null;
+      var feedNew = s !== "dry" ? "Read by the app from this tab" : linked ? "Waiting to publish" : "Not linked (set STATS_ID to publish)";
+      if (d.action === "first" || d.action === "switch") {
+        var pk = d.pick;
+        rel = { key: pk.key, rel: old ? old.rel + 1 : 1, at: now, runs: pk.n, avg: pk.est, margin: d.second ? d.second.est - pk.est : null, floor: Math.sqrt(R.sig2), feed: feedNew };
+        se = pk.se; prev = old ? old.key : ""; decision = d.why; status = "Released";
+        log.push([now, e.name, rel.rel, pk.key, prev, pk.n, r3_(pk.est), rel.margin === null ? "" : r3_(rel.margin), d.why, SCEN_NAME_[s]]);
+        text[mk + "|" + s] = "Released now (release " + rel.rel + ")";
+      } else if (old) {
+        var inc = d.inc;
+        rel = { key: old.key, rel: old.rel, at: old.at, runs: inc ? inc.n : old.runs, avg: inc ? inc.est : old.avg, margin: d.cand ? -d.gain : (d.second && inc ? d.second.est - inc.est : old.margin), floor: R.rows.length ? Math.sqrt(R.sig2) : old.floor, feed: old.feed || feedNew };
+        se = inc ? inc.se : old.se; status = "Released";
+        if (d.cand) { cand = relCand_(d); status = "Released (a challenger is being tested)"; decision = "Held: the challenger's gain is smaller than the doubt about it"; text[mk + "|" + s] = "Not released yet: " + d.gain.toFixed(3) + " s/lap better than the release, needs more than " + d.need.toFixed(3); }
+        else { decision = inc ? "Still the best" : "Kept (no new runs in this weather)"; text[mk + "|" + s] = inc ? "Released (this is the release)" : "Release kept"; }
+      } else if (R.rows.length) {
+        var firm = leaderPool_(R.rows)[0];
+        cand = firm ? firm.key.split("|").slice(0, 4).join("/") + " " + tyreText_(firm.key.split("|")[10]) + " (" + firm.n + " run" + (firm.n === 1 ? "" : "s") + ", needs " + REL_MIN_RUNS + ")" : "";
+        status = "Waiting for runs"; text[mk + "|" + s] = "Waiting for runs (a release needs " + REL_MIN_RUNS + ")";
+      } else status = "Not tested yet";
+      var p = rel ? rel.key.split("|") : [], cell = function (i) { return rel && p[i] !== undefined ? String(p[i]).trim() : ""; };
+      if (rel && s === "dry") items.push({ map: e.name, key: rel.key, rel: rel.rel, runs: rel.runs, avg: rel.avg, cand: !!cand });
+      body.push([e.name, status, rel ? rel.rel : "", rel ? rel.at : "", rel && rel.runs !== null ? rel.runs : "", rel ? sg(rel.avg) : "", rel ? sg(rel.margin) : "", rel && rel.floor !== null && rel.floor !== undefined ? r3_(rel.floor) : "",
+        cell(0), cell(1), cell(2), cell(3), cell(4), cell(5), cell(6), cell(7), cell(8), cell(9), cell(12), cell(13), cell(14), cell(15), cell(10), cell(11) || (rel ? "auto" : ""), cell(16), cell(17), cell(18), cell(19), rel ? tireText_(rel.key) : "", cell(20), cell(21),
+        rel ? rel.key : "", prev, cand, rel ? rel.feed : "", SCEN_NAME_[s], se === null || se === undefined ? "" : r3_(se), decision]);
+    });
   });
-  body.sort(function (a, b) { return (a[2] === "" ? 1 : 0) - (b[2] === "" ? 1 : 0) || (String(a[0]).toLowerCase() < String(b[0]).toLowerCase() ? -1 : 1); });
-  return body;
+  body.sort(function (a, b) { return (a[2] === "" ? 1 : 0) - (b[2] === "" ? 1 : 0) || (String(a[0]).toLowerCase() < String(b[0]).toLowerCase() ? -1 : String(a[0]).toLowerCase() > String(b[0]).toLowerCase() ? 1 : 0) || SCEN_.indexOf(scenFromName_(a[35])) - SCEN_.indexOf(scenFromName_(b[35])); });
+  return { body: body, text: text, items: items };
 }
-function writeReleaseTab_(ss) {
-  var now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), leaders = findingsLeaders_(ss), state = releaseState_(ss), log = [];
-  var sh = ss.getSheetByName(REL_TAB) || ss.insertSheet(REL_TAB), W = REL_W;
+function writeRelTab_(ss, tabName, note, body) {
+  var sh = ss.getSheetByName(tabName) || ss.insertSheet(tabName), W = REL_W, now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm");
   var pad = function (a) { a = a.slice(); while (a.length < W) a.push(""); return a.slice(0, W); };
-  var body = releaseRows_(ss, now, leaders, state, log).map(pad);
-  var rows = [pad(["Release: the setup the app releases for each map, taken from that map's Findings tab (the row marked Leader). A setup is released once it has " + REL_MIN_RUNS + " or more runs; a newer leader with fewer runs is shown as a candidate and the released one stays until it has them. Rebuilt by the sheet script; do not type here."]),
-    pad(["Updated (UTC)", now, "Release # counts the changes of a map's released setup (see the Release log tab). Tyre text for the app is the form the Ranked tab uses, like H(Balanced). Pit plan and Nitro plan stay empty unless the released setup carries one."]), pad([]), pad(REL_HEAD)].concat(body);
+  var rows = [pad([note[0]]), pad(["Updated (UTC)", now, note[1]]), pad([]), pad(REL_HEAD)].concat(body.map(pad));
   ensureRows_(sh, rows.length + 5);
   try { if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns()); } catch (e1) {}
-  var last = sh.getLastRow(); if (last > 0) { try { sh.getRange(1, 1, last, W).clearContent(); } catch (e0) { sh.getRange(1, 1, last, W).setValues(Array.apply(null, Array(last)).map(function () { return pad([]); })); } }
+  var last = sh.getLastRow(); if (last > 0) { try { sh.getRange(1, 1, last, Math.max(W, sh.getLastColumn())).clearContent(); } catch (e0) { sh.getRange(1, 1, last, W).setValues(Array.apply(null, Array(last)).map(function () { return pad([]); })); } }
   sh.getRange(1, 1, rows.length, W).setNumberFormat("@").setValues(rows);   // text, so the time stays a time string and nothing turns into a date or a number
   try { sh.setFrozenRows(4); sh.setFrozenColumns(1); } catch (e) {}
   houseHead_(sh, 4, W); houseTab_(sh, "computed");
+}
+function writeReleaseTab_(ss, eng, facts) {   // rebuilds the Release tab (dry) and the Weather release tab (wet, weather changes) and the Release log; returns {count, text, items}
+  var now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), log = [];
+  eng = eng || engineAll_(ss, facts || readFacts_(ss).rows);
+  var dry = releaseRows_(ss, now, eng, releaseState_(ss, REL_TAB), ["dry"], log), wx = releaseRows_(ss, now, eng, releaseState_(ss, WX_REL_TAB), ["mixed", "wet"], log);
+  writeRelTab_(ss, REL_TAB, ["Release: the setup the app releases for each map for dry races, ranked by average lap delta against the other cars (seconds per lap, lower is better). A setup is released once it has " + REL_MIN_RUNS + " or more runs. After that the release only changes when another setup is better by more than the doubt about the difference, so near-ties do not make it flip. Rebuilt by the sheet script; do not type here.",
+    "Release # counts the changes of a map's released setup (see the Release log tab). Avg lap delta is the expected value, with the doubt about a setup that has few runs pulled toward the map's average; Margin = how far #2 is behind (negative = a challenger is ahead but not by enough yet). Tyre text for the app is the form the Ranked tab uses, like H(Balanced). Wet races and races whose weather changes are on the Weather release tab."], dry.body);
+  writeRelTab_(ss, WX_REL_TAB, ["Weather release: the best setup per map for races whose weather changes during the race and for fully wet races, so the build can be picked from the forecast. Same rules and columns as the Release tab (Scenario says which). Rebuilt by the sheet script; do not type here.",
+    "Weather changes = the race started dry and became wet, or the other way round. Wet = every lap wet. A pit plan of 'follow' means the car changes to inter or wet tyres when the rain comes."], wx.body);
   if (log.length) {
     var lg = ss.getSheetByName(REL_LOG_TAB);
-    if (!lg) { lg = ss.insertSheet(REL_LOG_TAB); lg.getRange(1, 1, 1, 9).setValues([["Time (UTC)", "Map", "Release #", "Released setup key", "Previous setup key", "Runs", "Median delta (s)", "Margin over #2 (s)", "Why"]]); try { lg.setFrozenRows(1); } catch (e3) {} houseHead_(lg, 1, 9); houseTab_(lg, "computed"); houseWidths_(lg, [130, 190, 80, 340, 340, 60, 110, 120, 360]); }
+    if (!lg) { lg = ss.insertSheet(REL_LOG_TAB); lg.getRange(1, 1, 1, REL_LOG_W).setValues([["Time (UTC)", "Map", "Release #", "Released setup key", "Previous setup key", "Runs", "Avg lap delta (s/lap)", "Margin over #2 (s/lap)", "Why", "Scenario"]]); try { lg.setFrozenRows(1); } catch (e3) {} houseHead_(lg, 1, REL_LOG_W); houseTab_(lg, "computed"); houseWidths_(lg, [130, 190, 80, 340, 340, 60, 130, 130, 360, 130]); }
+    else { try { if (lg.getMaxColumns() < REL_LOG_W) lg.insertColumnsAfter(lg.getMaxColumns(), REL_LOG_W - lg.getMaxColumns()); lg.getRange(1, 7, 1, 4).setValues([["Avg lap delta (s/lap)", "Margin over #2 (s/lap)", "Why", "Scenario"]]); } catch (e4) {} }
     ensureRows_(lg, lg.getLastRow() + log.length + 5);
-    lg.getRange(lg.getLastRow() + 1, 1, log.length, 9).setNumberFormat("@").setValues(log);
+    lg.getRange(lg.getLastRow() + 1, 1, log.length, REL_LOG_W).setNumberFormat("@").setValues(log);
   }
-  return body.length;
+  var text = {}; Object.keys(dry.text).forEach(function (k) { text[k] = dry.text[k]; }); Object.keys(wx.text).forEach(function (k) { text[k] = wx.text[k]; });
+  return { count: dry.body.length + wx.body.length, text: text, items: dry.items, switched: log.length };
 }
-function releasedBuild_(ss, map) {   // the released setup of a map for the PLLStats Ranked publishing: {key, entry: {n, median, delta}} or null when the Release tab has none yet
-  var st = releaseState_(ss)[mapKey_(map)];
-  return st && st.key ? { key: st.key, entry: { n: st.runs || 0, median: st.med === null || st.med === undefined ? 0 : st.med, delta: true } } : null;
+function releasedBuild_(ss, map) {   // the released dry setup of a map: {key, entry: {n, median, delta}} or null when the Release tab has none yet
+  var st = releaseState_(ss, REL_TAB)[mapKey_(map) + "|dry"];
+  return st && st.key ? { key: st.key, entry: { n: st.runs || 0, median: st.avg === null || st.avg === undefined ? 0 : st.avg, delta: true } } : null;
 }
-
 // ---------------------------------------------------------------- Run facts, the Map guide and the history rebuild (alpha.71)
 // "Run facts" is a hidden tab with one short row per run (race, driver, map, setup key, race length, weather path, paired result against the other cars, tyre wear...), worked out ONCE from the run's own Raw JSON
 // when the run is written, or later by the "rebuild" action for runs that were written before. The Map guide reads only this tab, so it stays quick however many runs the map tabs hold.
@@ -1239,7 +1358,7 @@ function readFacts_(ss) {   // every facts row as an object, plus the lookup of 
     var lw = {}; try { lw = JSON.parse(String(r[FX["Lap delta by weather"]]) || "{}"); } catch (e) {}
     var rd = num_(r[FX["Race delta (s)"]]), cd = num_(r[FX["Clean delta (s)"]]), laps = num_(r[FX["Race laps"]]) || 0;
     out.push({ race: rid, driver: drv, map: String(r[FX["Map"]]), key: String(r[FX["Setup key"]]), laps: laps, weather: String(r[FX["Weather"]]), changed: String(r[FX["Weather changed"]]) === "yes", path: String(r[FX["Weather path"]]),
-      first: num_(r[FX["First change lap"]]), m: rd !== null ? rd : (cd !== null && laps ? r3_(cd * laps) : null), clean: cd, wear: num_(r[FX["Tyre wear end %"]]), pitted: String(r[FX["Pitted"]]) === "yes", pos: num_(r[FX["Finish pos"]]),
+      first: num_(r[FX["First change lap"]]), m: rd !== null ? rd : (cd !== null && laps ? r3_(cd * laps) : null), rd: rd, clean: cd, fuel: num_(r[FX["Fuel per lap"]]), wear: num_(r[FX["Tyre wear end %"]]), pitted: String(r[FX["Pitted"]]) === "yes", pos: num_(r[FX["Finish pos"]]),
       dirty: Number(r[FX["Disturbed"]]) === 1, lapwx: lw, tag: String(r[FX["Tag"]]) });
   });
   return { rows: out, have: have };
@@ -1335,11 +1454,24 @@ function mapListFor_(facts) {   // every recorded map: runs, races, race lengths
   return Object.keys(by).map(function (m) { var g = guideFor_(by[m], m); return { map: m, runs: g.runs, races: g.races, laps: g.laps.map(function (l) { return l.laps; }), weather: g.weather.map(function (w) { return w.state; }), best: g.best ? tyreText_(g.best.tyre) + " " + g.best.key.split("|").slice(0, 4).join("/") : "", g: g }; })
     .sort(function (a, b) { return b.runs - a.runs || (a.map < b.map ? -1 : 1); });
 }
+function scenarioGuide_(ss, facts) {   // per map and weather (dry, mixed = the weather changes, wet): the released build and the current #1, so a runner that has read its lobby's forecast can pick the build that fits it
+  var eng = engineAll_(ss, facts), rel = releaseState_(ss, REL_TAB), wx = releaseState_(ss, WX_REL_TAB), out = {};
+  Object.keys(eng).forEach(function (mk) {
+    var o = {};
+    SCEN_.forEach(function (s) {
+      var R = eng[mk].scen[s], top = leaderPool_(R.rows)[0], st = (s === "dry" ? rel : wx)[mk + "|" + s];
+      o[s] = { runs: R.runs, released: st ? { key: st.key, release: st.rel, runs: st.runs, avg: st.avg } : null, best: top ? { key: top.key, runs: top.n, avg: r3_(top.est), uncertainty: r3_(top.se) } : null };
+    });
+    out[mk] = o;
+  });
+  return out;
+}
 function guideAction_(b) {
   var ss = SpreadsheetApp.getActiveSpreadsheet(), facts = readFacts_(ss).rows, want = String(b.map || "").trim(), list = mapListFor_(facts);
   var pick = want ? list.filter(function (m) { return m.map.toLowerCase() === want.toLowerCase(); })[0] : null;
   if (b.write) { try { writeGuideTab_(ss, list); } catch (e) { return { ok: false, error: "guide tab: " + e }; } try { writeKeysTab_(ss, list); } catch (e9) { return { ok: false, error: "key builds tab: " + e9 }; } try { writeLeadersTab_(ss, facts); } catch (e10) {} }
-  return { ok: true, version: ALPHA_, maps: list.map(function (m) { return { map: m.map, runs: m.runs, races: m.races, laps: m.laps, weather: m.weather, best: m.best, tyres: RANKED_LAPS.map(function (L) { var t = m.g.tyres.filter(function (x) { return x.laps === L; })[0]; return { laps: L, runs: t ? t.runs : 0, best: t && t.best ? t.best : "", verdict: t ? t.verdict : "none" }; }) }; }), guide: pick ? pick.g : (want ? null : (list[0] ? list[0].g : null)), wrote: !!b.write };
+  var scen = {}; try { scen = scenarioGuide_(ss, facts); } catch (e11) {}
+  return { ok: true, version: ALPHA_, maps: list.map(function (m) { return { map: m.map, runs: m.runs, races: m.races, laps: m.laps, weather: m.weather, best: m.best, tyres: RANKED_LAPS.map(function (L) { var t = m.g.tyres.filter(function (x) { return x.laps === L; })[0]; return { laps: L, runs: t ? t.runs : 0, best: t && t.best ? t.best : "", verdict: t ? t.verdict : "none" }; }), forecast: scen[mapKey_(m.map)] || null }; }), guide: pick ? pick.g : (want ? null : (list[0] ? list[0].g : null)), wrote: !!b.write };
 }
 // ---- the "Map guide" tab: an index of every recorded map, then one block per map (setup, tyres per race length, modes, weather)
 function writeGuideTab_(ss, list) {
@@ -1448,7 +1580,7 @@ function rebuildAction_(b) {
   }
   props.setProperty("REBUILD_CURSOR", JSON.stringify(cur));
   sum.remaining = left; sum.done = left === 0; sum.version = ALPHA_;
-  if (sum.done) { try { var fl = readFacts_(ss).rows, ml = mapListFor_(fl); writeGuideTab_(ss, ml); sum.guide = true; try { writeKeysTab_(ss, ml); sum.keys = true; } catch (e5) { sum.errors.push("key builds: " + e5); } try { writeLeadersTab_(ss, fl); sum.leaders = true; } catch (e7) { sum.errors.push("leaders: " + e7); } } catch (e4) { sum.errors.push("guide: " + e4); } try { logChange_(ss, "History rebuilt", sum.rows + " rows read, " + sum.filled + " blank cells filled, " + sum.facts + " facts rows added"); } catch (e5) {} }
+  if (sum.done) { try { var warns = []; refreshViews_(ss, warns); sum.guide = true; sum.keys = true; sum.leaders = true; warns.forEach(function (w) { sum.errors.push(w); }); } catch (e4) { sum.errors.push("views: " + e4); } try { logChange_(ss, "History rebuilt", sum.rows + " rows read, " + sum.filled + " blank cells filled, " + sum.facts + " facts rows added"); } catch (e5) {} }
   return sum;
 }
 function fillIntel_(intelSh, map, a) {   // a map with run rows but no (or a partly blank) Map intel row gets it; existing numbers are only improved (a lower fastest lap, more weather states), never replaced
@@ -1548,14 +1680,124 @@ function writeKeysTab_(ss, list) {
   houseHead_(sh, 4, W); houseTab_(sh, "computed");
   return body.length;
 }
-function refreshViews_(ss, warns) {   // the Map guide, Key builds, Leaders and Release tabs, the Requests tab and the weather backfill from one read of the facts; each one's failure is reported on its own and never blocks the others
-  var facts = readFacts_(ss).rows, list = mapListFor_(facts);
+// ---- the Findings tabs (alpha.80): each "<map> Findings" tab shows the same ranking as Leaders and Release, one block per weather, best setup first. The tab used to be a formula page with its own
+// ranking (median plus spread, every run counted), which is why it could disagree; its A7 table is now written by the script. The weather table (I:K), the noise floor (J1) and the working columns (U:AB) are left as they were.
+var FIND_ROWS = 15, FIND_CLEAR = 60, FIND_HEAD = ["Rank", "Setup key (Engine|Handling|Aero|Reliability|Pace|Focus|Control|Craft|Intel|Nerve|Compound|Fuel Laps|Tire|Fuel|Mechanic|Composure|Car type|Strategy|Pace mode|Defend)", "Runs", "Average lap delta (s/lap)", "Uncertainty (+/- s/lap)", "Expected (s/lap, ranked on this)", "Status", "Fuel per lap"];
+function findingsRows_(e) {   // one map's engine result -> the rows of its Findings table (8 columns each)
+  var rows = [], E = ENG_;
+  SCEN_.forEach(function (s) {
+    var R = e.scen[s]; if (!R.rows.length) return;
+    var pool = leaderPool_(R.rows), rest = R.rows.filter(function (r) { return pool.indexOf(r) < 0; }), all = pool.concat(rest).slice(0, FIND_ROWS), lead = pool[0];
+    rows.push(["", SCEN_NAME_[s].toUpperCase() + " RACES: " + R.runs + " runs, " + R.rows.length + " setups, run noise " + r3_(Math.sqrt(R.sig2)).toFixed(2) + " s/lap", "", "", "", "", "", ""]);
+    all.forEach(function (r, i) {
+      var need = Math.max(E.MIN_GAIN, E.Z * Math.sqrt(r.se * r.se + lead.se * lead.se)), st = r.n < REL_MIN_RUNS ? "Needs runs" : r.partial ? "Missing tactics" : i === 0 ? "Leader" : (r.est - lead.est) < need ? "Within noise of leader" : "Behind";
+      rows.push([i + 1, r.key, r.n, r3_(r.mean), r3_(r.se), r3_(r.est), st, r.fuel === null ? "" : r3_(r.fuel)]);
+    });
+    rows.push(["", "", "", "", "", "", "", ""]);
+  });
+  if (!rows.length) rows.push(["", "No runs with a paired result yet.", "", "", "", "", "", ""]);
+  return rows;
+}
+var FIND_NOTE = "Built by the sheet script from the Run facts, the same ranking as the Leaders and Release tabs: one block per weather, best setup first (lower is better). Do not type in this tab. Avg lap delta = seconds per lap against the other cars on the same race; Expected pulls a setup with few runs toward the map's average. The weather table on the right and the columns from U are the old working formulas and no longer decide anything.";
+function writeFindings_(ss, eng) {
+  var n = 0;
+  ss.getSheets().forEach(function (sh) {
+    var name = sh.getName(); if (!/ Findings$/.test(name) || name === "Findings template") return;
+    var e = eng[mapKey_(name.replace(/ Findings$/, ""))]; if (!e) return;
+    var rows = findingsRows_(e); while (rows.length < FIND_CLEAR) rows.push(["", "", "", "", "", "", "", ""]);
+    rows = rows.slice(0, FIND_CLEAR);
+    ensureRows_(sh, 7 + FIND_CLEAR);
+    var cur = sh.getRange(7, 1, FIND_CLEAR, 8).getValues(), same = cur.length === rows.length && cur.every(function (r, i) { return r.every(function (c, j) { return String(c) === String(rows[i][j]); }); });
+    if (!same) { sh.getRange(7, 1, FIND_CLEAR, 8).clearContent(); sh.getRange(7, 1, FIND_CLEAR, 8).setValues(rows); n++; }
+    var hd = sh.getRange(4, 1, 1, 8).getValues()[0];   // the header and the note are written once, then only when they differ
+    if (hd.some(function (c, j) { return String(c) !== String(FIND_HEAD[j]); })) sh.getRange(4, 1, 1, 8).setValues([FIND_HEAD]);
+    if (String(sh.getRange(2, 1).getValue()) !== FIND_NOTE) sh.getRange(2, 1).setValue(FIND_NOTE);
+  });
+  return n;
+}
+// ---- close calls (alpha.80): when the best two setups of a map and weather are too close for the release rule to call, each gets another run until it has MAX_RUNS, so the rule can decide
+var CC_PER_MAP = 4;
+function closeCalls_(ss, eng) {
+  var planSh = ss.getSheetByName("Plan"); if (!planSh) return 0;
+  var rows = readPlan_(planSh), add = [], rnd = 1, E = ENG_;
+  rows.forEach(function (r) { rnd = Math.max(rnd, num_(r[0]) || 0); });
+  var live = function (r) { var s = String(r[5] || "").trim().toLowerCase(); return s.indexOf("done") !== 0 && s.indexOf("superseded") !== 0 && s.indexOf("skip") !== 0; };
+  Object.keys(eng).forEach(function (mk) {
+    var e = eng[mk], mine = function () { return rows.concat(add).filter(function (r) { return mapKey_(r[6]) === mk && live(r); }); }, queued = mine().filter(function (r) { return /^(RC-)/.test(String(r[1])); }).length;
+    SCEN_.forEach(function (s) {
+      var firm = e.scen[s].rows.filter(function (r) { return r.n >= REL_MIN_RUNS && !r.partial; });
+      if (firm.length < 2) return;
+      var best = firm[0], second = firm[1], need = Math.max(E.MIN_GAIN, E.Z * Math.sqrt(best.se * best.se + second.se * second.se));
+      if (second.est - best.est > 2 * need) return;   // clearly apart: nothing to settle
+      var gate = s === "dry" ? "" : "rain";
+      [best, second].forEach(function (c) {
+        if (c.n >= MAX_RUNS || queued >= CC_PER_MAP) return;
+        if (mine().some(function (r) { return keysMatch_(String(r[2]).trim(), c.key) && gateOf_(r) === gate; })) return;
+        add.push([rnd, "RC-" + (hash_(e.name + "|" + c.ckey + "|" + s) % 1000000) + "-1", c.key, describe_(best.key, c.key) || "none (leader)", "Close call on " + SCEN_NAME_[s].toLowerCase() + " races: " + best.n + " vs " + second.n + " runs, " + r3_(second.est - best.est).toFixed(3) + " s/lap apart", gate ? "Waiting: weather " + gate : "Pending", e.name, "", gate]);
+        queued++;
+      });
+    });
+  });
+  if (!add.length) return 0;
+  var from = Math.max(planSh.getLastRow(), PLAN_FIRST - 1) + 1;
+  ensureRows_(planSh, from + add.length + 5);
+  planSh.getRange(from, 1, add.length, 9).setValues(add);
+  return add.length;
+}
+// ---- the Ladder tab (alpha.80): a summary of the finished ranked ladder races the "PLL Ranked v1" userscript posts into this workbook's Ranked tab (receiver: ranked_v1). Every number is counted from that tab; nothing is estimated.
+var LADDER_TAB = "Ladder", LADDER_W = 11;
+function ladderTime_(t) { return String(t || "").replace("T", " ").slice(0, 16); }
+function ladderMean_(a) { return a.length ? r3_(sum_(a) / a.length) : ""; }
+function writeLadderTab_(ss) {
+  var src = ss.getSheetByName(RANKED_V1_TAB_); if (!src || src.getLastRow() < 2) return 0;
+  var v = src.getRange(2, 1, src.getLastRow() - 1, RANKED_V1_HEADER_.length).getValues().filter(function (r) { return String(r[0]).trim(); });
+  var R = v.map(function (r) { return { at: String(r[1]), drv: String(r[2]).trim(), track: String(r[3]).trim(), laps: num_(r[4]), pos: num_(r[5]), dnf: String(r[6]).toLowerCase() === "yes", wx: String(r[10]).trim().toLowerCase() || "unknown", car: String(r[11]).trim(), tyre: String(r[14]).trim().toLowerCase(), b: num_(r[16]), a: num_(r[17]), d: num_(r[18]) }; });
+  R.sort(function (x, y) { return x.at < y.at ? -1 : x.at > y.at ? 1 : 0; });
+  var W = LADDER_W, now = Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm"), rows = [], titles = [];
+  var pad = function (a) { a = a.slice(); while (a.length < W) a.push(""); return a.slice(0, W); }, put = function (a, title) { if (title) titles.push(rows.length + 1); rows.push(pad(a)); }, sg = function (x) { return x === "" || x === null ? "" : (x > 0 ? "+" : "") + x; };
+  var grp = function (key) { var o = {}; R.forEach(function (r) { var k = key(r); if (k) (o[k] = o[k] || []).push(r); }); return o; };
+  var stat = function (a) { var f = a.filter(function (r) { return r.pos !== null && !r.dnf; }).map(function (r) { return r.pos; }), d = a.filter(function (r) { return r.d !== null; }).map(function (r) { return r.d; });
+    return { n: a.length, win: a.filter(function (r) { return r.pos === 1 && !r.dnf; }).length, pod: a.filter(function (r) { return r.pos !== null && r.pos <= 3 && !r.dnf; }).length, fin: ladderMean_(f), dnf: a.filter(function (r) { return r.dnf; }).length, chg: ladderMean_(d), sumd: d.length ? sum_(d) : "" }; };
+  put(["Ladder: every finished ranked race, counted from the Ranked tab of this workbook."], true);
+  put(["Updated (UTC)", now, "Where the numbers come from: the 'PLL Ranked v1' userscript posts each finished ranked race (finish, laps, weather, setup, and the rating before and after taken from the game's own final data) to this workbook; the script stores it as one row in the Ranked tab. This tab only counts those rows. Nothing here is estimated."]);
+  put([]);
+  put(["BY DRIVER"], true); put(["Driver", "Races", "Wins", "Podiums", "Average finish", "Did not finish", "First rating", "Latest rating", "Net change", "Average change", "Last race (UTC)"], true);
+  var gd = grp(function (r) { return r.drv; });
+  Object.keys(gd).sort().forEach(function (k) { var a = gd[k], s = stat(a), rt = a.filter(function (r) { return r.b !== null && r.a !== null; }); put([k, s.n, s.win, s.pod, s.fin, s.dnf, rt.length ? rt[0].b : "", rt.length ? rt[rt.length - 1].a : "", rt.length ? sg(rt[rt.length - 1].a - rt[0].b) : "", sg(s.chg), ladderTime_(a[a.length - 1].at)]); });
+  put([]); put(["BY TRACK"], true); put(["Track", "Races", "Wins", "Podiums", "Average finish", "Did not finish", "Average rating change", "Total rating change"], true);
+  var gt = grp(function (r) { return r.track; });
+  Object.keys(gt).sort(function (x, y) { return gt[y].length - gt[x].length || (x < y ? -1 : 1); }).forEach(function (k) { var s = stat(gt[k]); put([k, s.n, s.win, s.pod, s.fin, s.dnf, sg(s.chg), sg(s.sumd)]); });
+  put([]); put(["BY WEATHER"], true); put(["Weather", "Races", "Wins", "Podiums", "Average finish", "Did not finish", "Average rating change", "Total rating change"], true);
+  var gw = grp(function (r) { return r.wx; });
+  Object.keys(gw).sort(function (x, y) { return gw[y].length - gw[x].length || (x < y ? -1 : 1); }).forEach(function (k) { var s = stat(gw[k]); put([k, s.n, s.win, s.pod, s.fin, s.dnf, sg(s.chg), sg(s.sumd)]); });
+  put([]); put(["BY CAR SETUP AND START TYRE (2 or more races)"], true); put(["Car setup", "Start tyre", "Races", "Wins", "Podiums", "Average finish", "Average rating change"], true);
+  var gs = grp(function (r) { return r.car ? r.car + "|" + (r.tyre || "?") : ""; });
+  Object.keys(gs).filter(function (k) { return gs[k].length >= 2; }).sort(function (x, y) { return gs[y].length - gs[x].length || (x < y ? -1 : 1); }).forEach(function (k) { var s = stat(gs[k]), p = k.split("|"); put([p[0], p[1], s.n, s.win, s.pod, s.fin, sg(s.chg)]); });
+  put([]); put(["RATING HISTORY (the last 30 races, newest last)"], true); put(["Recorded (UTC)", "Driver", "Track", "Weather", "Finish", "Rating before", "Rating after", "Change"], true);
+  R.slice(-30).forEach(function (r) { put([ladderTime_(r.at), r.drv, r.track, r.wx, r.dnf ? "DNF" : (r.pos === null ? "" : r.pos), r.b === null ? "" : r.b, r.a === null ? "" : r.a, sg(r.d === null ? "" : r.d)]); });
+  var sh = ss.getSheetByName(LADDER_TAB) || ss.insertSheet(LADDER_TAB);
+  ensureRows_(sh, rows.length + 5);
+  try { if (sh.getMaxColumns() < W) sh.insertColumnsAfter(sh.getMaxColumns(), W - sh.getMaxColumns()); } catch (e1) {}
+  var last = sh.getLastRow(); if (last > 0) { try { sh.getRange(1, 1, last, W).clearContent(); } catch (e0) { sh.getRange(1, 1, last, W).setValues(Array.apply(null, Array(last)).map(function () { return pad([]); })); } }
+  sh.getRange(1, 1, rows.length, W).setNumberFormat("@").setValues(rows);
+  titles.forEach(function (r) { try { sh.getRange(r, 1, 1, W).setFontWeight("bold"); } catch (e) {} });
+  houseTab_(sh, "computed"); houseWidths_(sh, [200, 120, 150, 90, 100, 110, 110, 110, 110, 110, 130]);
+  return rows.length;
+}
+function refreshViews_(ss, warns) {   // the Map guide, Key builds, Release tabs, Leaders, Findings tabs, Requests tab, the weather backfill and the Ladder tab from one read of the facts; each one's failure is reported on its own and never blocks the others
+  var facts = readFacts_(ss).rows, list = mapListFor_(facts), eng = null, rel = null;
   try { writeGuideTab_(ss, list); } catch (e1) { warns.push("guide: " + e1); }
   try { writeKeysTab_(ss, list); } catch (e2) { warns.push("key builds: " + e2); }
-  try { writeLeadersTab_(ss, facts); } catch (e3) { warns.push("leaders: " + e3); }
+  try { eng = engineAll_(ss, facts); } catch (e0) { warns.push("engine: " + e0); }
+  if (eng) {
+    try { rel = writeReleaseTab_(ss, eng); } catch (e6) { warns.push("release: " + e6); }
+    try { writeLeadersTab_(ss, facts, eng, rel && rel.text); } catch (e3) { warns.push("leaders: " + e3); }
+    try { writeFindings_(ss, eng); } catch (e7) { warns.push("findings: " + e7); }
+  }
   try { ensureRequestsTab_(ss); } catch (e4) { warns.push("requests: " + e4); }
   try { backfillWeather_(ss, facts); } catch (e5) { warns.push("weather backfill: " + e5); }
-  try { writeReleaseTab_(ss); } catch (e6) { warns.push("release: " + e6); }
+  if (eng) { try { closeCalls_(ss, eng); } catch (e8) { warns.push("close calls: " + e8); } }
+  try { writeLadderTab_(ss); } catch (e9) { warns.push("ladder: " + e9); }
   return list;
 }
 function keysAction_(b) {
@@ -1563,7 +1805,7 @@ function keysAction_(b) {
   try { list = refreshViews_(ss, warns); } catch (e) { return { ok: false, error: "key builds: " + e }; }
   var titles = list.map(function (m) { return m.map; }), published = [];
   try { published = publishMaps_(ss, titles, errors); } catch (e2) { errors.push("publish: " + e2); }
-  return { ok: !errors.length, version: ALPHA_, maps: knownMaps_(ss, titles, planCounts_(ss)).length, published: published, warnings: warns, errors: errors };
+  return { ok: !errors.length, version: ALPHA_, maps: knownMaps_(ss, titles, planCounts_(ss)).length, published: published, linked: !!PropertiesService.getScriptProperties().getProperty("STATS_ID"), warnings: warns, errors: errors };
 }
 function guideDue_() {   // the Map guide and Key builds tabs are rebuilt at most every two minutes by the run writes (a test takes longer than that, so every finished test shows; the rebuild and the recorder's own request refresh them at once)
   var props = PropertiesService.getScriptProperties(), last = Number(props.getProperty("LAST_GUIDE") || 0), now = new Date().getTime();
@@ -1616,5 +1858,16 @@ function rankedV1Append_(body) {
   ensureRows_(sh, sh.getLastRow() + 10);   // a long season never runs out of grid
   sh.getRange(sh.getLastRow() + 1, 1, 1, values.length).setValues([values]);
   if (fresh || sh.getLastRow() <= 2) rankedV1Format_(sh);
+  ladderSoon_(ss);
   return { ok: true, protocol: "pll-ranked-v1", raceId: id, added: true };
+}
+// the Ladder tab follows the Ranked tab: rebuilt after a new race, at most once every 30 s (a burst of races is one rebuild), and never a reason for the race to fail
+var LADDER_EVERY_MS = 30000;
+function ladderSoon_(ss) {
+  try {
+    var props = PropertiesService.getScriptProperties(), last = Number(props.getProperty("LADDER_AT") || 0), now = Date.now();
+    if (now - last < LADDER_EVERY_MS) return false;
+    props.setProperty("LADDER_AT", String(now));
+    writeLadderTab_(ss); return true;
+  } catch (_) { return false; }
 }

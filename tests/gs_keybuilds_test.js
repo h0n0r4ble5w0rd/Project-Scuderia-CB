@@ -122,7 +122,7 @@ const dataRows = (bk) => tab(bk, "Key builds").slice(3);   // the non-blank rows
   const res = S.keysAction_({}); assert.ok(res.ok && !res.errors.length, JSON.stringify(res));
   let rr = rankedRows(rb); assert.deepStrictEqual(rr.map(r => r[0]), ["Map", "Albert Park", "Circuit de Monaco", "Bahrain International Circuit"], JSON.stringify(rr.map(r => r[0])));
   assert.deepStrictEqual(rr[1], human.concat([]).map((x, i) => rr[1][i]), "row shape");
-  assert.strictEqual(rr[1][col("Engine")], 7); assert.strictEqual(rr[1][col("Notes, Comments, Future Testing")], "my own note", "a person's row (same map under a shorter name) is left alone");
+  assert.strictEqual(String(rr[1][col("Engine")]), "7"); assert.strictEqual(rr[1][col("Notes, Comments, Future Testing")], "my own note", "a person's row (same map under a shorter name): the numbers may follow the release, its notes and tyre plans stay"); assert.strictEqual(rr[1][col("4 Lap tires")], "H(Balanced)", "tyre plans untouched"); assert.strictEqual(rr[1][col("6 Lap tires")], "");
   assert.strictEqual(rr[2][col("Notes, Comments, Future Testing")], "Auto: not tested yet (1 of 3 planned tests done)");
   assert.strictEqual(rr[3][col("Notes, Comments, Future Testing")], "Auto: not tested yet");
   assert.strictEqual(rr[2][col("Engine")], "", "a placeholder has no build");
@@ -136,7 +136,7 @@ const dataRows = (bk) => tab(bk, "Key builds").slice(3);   // the non-blank rows
   S2.keysAction_({}); const r2 = rankedRows(rb2);
   assert.strictEqual(r2.length, 2, JSON.stringify(r2.map(r => r[0])));
   assert.strictEqual(r2[1][col("Engine")], "7"); assert.strictEqual(r2[1][col("Handling")], "7"); assert.strictEqual(r2[1][col("Pits")], "6/4/1/1");
-  const note = r2[1][col("Notes, Comments, Future Testing")]; assert.ok(/^keep this \| Auto: best build of 3 runs/.test(note), note);
+  const note = r2[1][col("Notes, Comments, Future Testing")]; assert.ok(/^keep this \| Auto: release 1, 3 runs, avg [+-]\d+\.\d{3} s\/lap vs the other car$/.test(note), note);
   assert.strictEqual(r2[1][col("Priority")], "Aero", "the person's priority stays");
   S2.keysAction_({}); assert.strictEqual(rankedRows(rb2).length, 2);
   console.log("exact-name row gets the build: ok");

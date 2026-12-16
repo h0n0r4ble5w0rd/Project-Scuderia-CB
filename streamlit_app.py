@@ -4951,6 +4951,15 @@ def release_panel():
         st.success(st.session_state.pop("rk_sync_msg"))
     if rel:
         st.caption(f"Builds follow the Release tab ({len(rel['rows'])} maps, updated {rel['updated'] or 'time not shown'} UTC). The notes and Priority are the sheet's own.")
+        wx = REL.weather_rows(rel.get("weather"))
+        if wx:
+            with st.expander(f"Builds for rain and changing weather ({len(wx)})"):
+                st.caption("The best setup found for races that start dry and turn wet, and for fully wet races, so the build can follow the forecast. The Ranked table above is the dry build.")
+                st.dataframe(pd.DataFrame(wx), hide_index=True, width="stretch")
+        if is_admin():
+            fc = REL.feed_counts(rel["rows"])
+            bits = [f"{n} {k}" for k, n in fc.items() if k != "maps" and n]
+            st.caption(f"Feed to the PLLStats Ranked tab: {', '.join(bits) or 'nothing to publish'} (of {fc['maps']} released maps)." + (" Set the script property STATS_ID in the Apps Script project to start the feed." if fc["not linked"] else ""))
     elif is_admin():
         st.caption("The Release tab could not be read, so these are the Ranked tab's own rows.")
     if is_admin() and rel and st.button("Sync releases to the Ranked tab", key="rk_sync_rel", help="Writes every released build into the Ranked tab of PLLStats (one read, one write). New maps get a row; a row you named differently only gets its numbers; notes and Priority are never touched."):
@@ -4976,13 +4985,18 @@ def _ranked_maps(d):
         empty_state("search" if len(rk_all) else "garage", "No maps match." if len(rk_all) else "No ranked maps logged yet.")
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(ttl=120, show_spinner=False)
 def release_data():
-    """The Release tab of the test workbook (one cheap read, shared by every session, at most every 5 minutes). None when it cannot be read, so the Ranked pages fall back to the sheet's own rows."""
+    """The Release tab of the test workbook and its Weather release tab (one cheap read of both, shared by every session, at most every 2 minutes). None when the Release tab cannot be read, so the Ranked pages
+    fall back to the sheet's own rows. The weather builds are optional: 'weather' is [] when that tab is missing or empty."""
     try:
         sh = book_by_id(testloop_id())
-        vals = _with_retry(lambda: _vals(sh, [REL.REL_RANGE])[0])
-        got = REL.parse(vals)
+        try:
+            got_v, wx_v = _with_retry(lambda: _vals(sh, [REL.REL_RANGE, REL.WX_RANGE]))[:2]
+        except Exception:   # a workbook without the Weather release tab: one tab is still read
+            got_v, wx_v = _with_retry(lambda: _vals(sh, [REL.REL_RANGE]))[0], []
+        got = REL.parse(got_v)
+        got["weather"] = REL.parse(wx_v)["rows"] if wx_v else []
         return got if got["rows"] else None
     except Exception:
         return None
