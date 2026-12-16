@@ -127,6 +127,18 @@ function displayKey_ok(k) { return load(book([])).displayKey_(k); }
 assert.strictEqual(rowFor(bk, "Release", MAP)[H("Setup key")], K2, "the dry release did not move for rain results");
 assert.ok(!tab(bk, "Release").slice(4).some(x => x[H("Scenario")] !== "Dry"), "only dry rows on the Release tab");
 const lead = tab(bk, "Leaders").slice(4).filter(x => x[0] === MAP).map(x => x[1]); assert.deepStrictEqual(lead.sort(), ["Dry", "Weather changes", "Wet"]);
+// a wet or changing-weather build that is slower than the other car is not released; it is shown as the best so far
+{
+  const bkw = world(), aw = load(bkw), MON = "Circuit de Monaco";
+  addFacts(bkw, [].concat(many(MON, K1, -1.0, 4), many(MON, K5, 0.6, 4, { path: "rain", weather: "rain" }), many(MON, K6, -0.5, 4, { path: "dry>rain" })));
+  refresh(aw, bkw); const WHw = (n) => col(bkw, "Weather release", n);
+  const wet = rowFor(bkw, "Weather release", MON, "Wet"); assert.strictEqual(wet[WHw("Status")], "No build beats the other car yet"); assert.strictEqual(wet[WHw("Setup key")], ""); assert.strictEqual(wet[WHw("Release #")], ""); assert.match(wet[WHw("Candidate (not released yet)")], /best so far \+0\.\d+ s\/lap, 4 runs/);
+  const mix = rowFor(bkw, "Weather release", MON, "Weather changes"); assert.strictEqual(mix[WHw("Status")], "Released"); assert.strictEqual(mix[WHw("Setup key")], K6);
+  assert.strictEqual(rowFor(bkw, "Release", MON)[col(bkw, "Release", "Setup key")], K1, "the dry release is not gated");
+  // a wet release that the data later turns against the other car is withdrawn
+  addFacts(bkw, many(MON, KEY(4, 4, "inter"), -1.2, 4, { path: "rain", weather: "rain" })); refresh(aw, bkw);
+  assert.strictEqual(rowFor(bkw, "Weather release", MON, "Wet")[WHw("Status")], "Released");
+}
 console.log("weather scenarios: ok");
 
 // 5. the Leaders tab says what happened to its #1; the Findings tab is rewritten from the same ranking

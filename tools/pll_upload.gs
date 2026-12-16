@@ -1212,7 +1212,12 @@ function releaseRows_(ss, now, eng, state, scens, log) {   // -> {body (rows in 
   Object.keys(eng).sort(function (a, b) { return eng[a].name.toLowerCase() < eng[b].name.toLowerCase() ? -1 : 1; }).forEach(function (mk) {
     var e = eng[mk];
     scens.forEach(function (s) {
-      var R = e.scen[s], old = state[mk + "|" + s], d = releaseDecision_(R.rows, old && old.key), rel = null, status = "", cand = "", prev = "", decision = "", se = null;
+      var R = e.scen[s], old = state[mk + "|" + s], rows = R.rows;
+      if (s !== "dry") {   // a wet or changing-weather build is only released when it beats the other car: a "best" setup that still loses by seconds a lap is not a recommendation
+        rows = R.rows.filter(function (r) { return r.est < 0; });
+        if (old && !rows.some(function (r) { return r.ckey === canonKey_(old.key); })) old = null;
+      }
+      var d = releaseDecision_(rows, old && old.key), rel = null, status = "", cand = "", prev = "", decision = "", se = null;
       var feedNew = s !== "dry" ? "Read by the app from this tab" : linked ? "Waiting to publish" : "Not linked (set STATS_ID to publish)";
       if (d.action === "first" || d.action === "switch") {
         var pk = d.pick;
@@ -1230,6 +1235,11 @@ function releaseRows_(ss, now, eng, state, scens, log) {   // -> {body (rows in 
         var firm = leaderPool_(R.rows)[0];
         cand = firm ? firm.key.split("|").slice(0, 4).join("/") + " " + tyreText_(firm.key.split("|")[10]) + " (" + firm.n + " run" + (firm.n === 1 ? "" : "s") + ", needs " + REL_MIN_RUNS + ")" : "";
         status = "Waiting for runs"; text[mk + "|" + s] = "Waiting for runs (a release needs " + REL_MIN_RUNS + ")";
+        if (s !== "dry" && !rows.length) {   // runs exist, none of the setups beats the other car yet
+          var best = leaderPool_(R.rows)[0]; status = "No build beats the other car yet"; decision = "Every setup tried in this weather is slower than the other car";
+          cand = best ? best.key.split("|").slice(0, 4).join("/") + " " + tyreText_(best.key.split("|")[10]) + " (best so far " + sg(best.est) + " s/lap, " + best.n + " run" + (best.n === 1 ? "" : "s") + ")" : "";
+          text[mk + "|" + s] = "No build beats the other car yet";
+        }
       } else status = "Not tested yet";
       var p = rel ? rel.key.split("|") : [], cell = function (i) { return rel && p[i] !== undefined ? String(p[i]).trim() : ""; };
       if (rel && s === "dry") items.push({ map: e.name, key: rel.key, rel: rel.rel, runs: rel.runs, avg: rel.avg, cand: !!cand });

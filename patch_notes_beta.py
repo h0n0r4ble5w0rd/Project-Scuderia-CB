@@ -6,7 +6,7 @@ CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = r
 BETA_PATCHES = [
     dict(v="1.0-alpha.80", tag="ALPHA", date="Dec 15", series="1.0 Alpha", title="Releases that settle on the fastest setup, one ranking everywhere",
          added=["**Releases:** every setup is now ranked by how much faster it is per lap than the other cars in the same race, once, and the Leaders, Findings and Release tabs all read that one ranking, so they no longer disagree.",
-                "**Weather:** races that start dry and turn wet, and fully wet races, get their own builds on a new Weather release tab. The Ranked pages show them under the dry build.",
+                "**Weather:** races that start dry and turn wet, and fully wet races, get their own builds on a new Weather release tab, shown under the dry build on the Ranked pages. A weather build is only released when it beats the other car.",
                 "**Ladder:** a tab that counts every finished ranked race by driver, track, weather and setup, with the rating history.",
                 "**Testing:** when two top setups are too close to call, each gets more runs until one is clearly ahead. A dry leader is also tried with a rain pit plan."],
          fixed=["A release no longer flips each time another setup edges ahead. It changes only when a setup is better by more than the doubt about it, so there are far fewer changes.",
