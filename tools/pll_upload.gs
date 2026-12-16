@@ -8,7 +8,7 @@
  *  4. Copy the Web app URL. In the Tampermonkey script, set UPLOAD_URL to it and UPLOAD_KEY to the same password.
  * The script only ever appends rows to one tab, and only when the key matches. In the PLLRanked workbook it can also write finished test runs into the map tabs (action "runs").
  */
-var ALPHA_ = "1.0-alpha.80";
+var ALPHA_ = "1.0-alpha.81";
 var TAB = "PLL Race Uploads";
 var HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data", "Short ID"];   // Short ID (R0001, R0002, ...) is the number people use; Race ID stays as the internal key
 var CHUNK = 45000;
@@ -512,13 +512,13 @@ function leader_(st) {   // the best score among setups with LEAD_MIN or more ru
   pool.forEach(function (k) { if (best === null || st[k].score < st[best].score) best = k; });
   return best;
 }
-function neighbours_(key) {
-  var p = key.split("|"), out = [], comps = ["Soft", "Medium", "Hard"];
+function neighbours_(key, noPit) {   // noPit: a map with no pit lane never changes the start tyre or the fuel
+  var p = key.split("|"), out = [], comps = noPit ? [] : ["Soft", "Medium", "Hard"];
   if (p.length < 16 || (p.length > 16 && p.length < 20)) return out;
   comps.forEach(function (c) {
     if (c.toLowerCase() !== p[10].toLowerCase()) { var q = p.slice(); q[10] = p[10] && p[10] === p[10].toLowerCase() ? c.toLowerCase() : c; out.push([q.join("|"), "Tire Compound " + (p[10] || "?") + " to " + c]); }
   });
-  var f = num_(p[11]);
+  var f = noPit ? null : num_(p[11]);
   if (f !== null) [-2, 2].forEach(function (d) { if (f + d > 0) { var q = p.slice(); q[11] = String(f + d); out.push([q.join("|"), "Fuel Laps " + p[11] + " to " + q[11]]); } });
   [[0, 4], [4, 10], [12, 16]].forEach(function (g) {   // car, driver, pit crew: one point from one input to another
     for (var a = g[0]; a < g[1]; a++) for (var b = g[0]; b < g[1]; b++) {
@@ -540,7 +540,7 @@ function describe_(a, b) {   // what differs between two setup keys, in the Plan
   for (var i = 0; i < n; i++) { var da = String(pa[i] || "").trim(), db = String(pb[i] || "").trim(); if (da !== db) out.push(NAMES_[i] + " " + (da || "?") + " to " + (db || "?")); }
   return out.join(", ");
 }
-function explore_(key) {   // bigger steps than one input: two points moved at once inside a group (car, driver, pit crew), or strategy and pace mode both changed
+function explore_(key, noPit) {   // bigger steps than one input: two points moved at once inside a group (car, driver, pit crew), or strategy and pace mode both changed
   var p = key.split("|"), out = [];
   if (p.length < 16 || (p.length > 16 && p.length < 20)) return out;
   [[0, 4], [4, 10], [12, 16]].forEach(function (g) {
@@ -563,7 +563,8 @@ function kind_(what) {
   return "driver";
 }
 // The next round of tests (port of pll_testloop.plan_round; read its docstring). A "Waiting: weather" row never holds a round up.
-function planRound_(runs, planRows, mapName) {
+function planRound_(runs, planRows, mapName, opts) {
+  var noPit = !!(opts && opts.noPit);   // the map has no pit lane
   var rows = planRows.filter(function (r) { return r.some(function (c) { return String(c).trim() !== ""; }); }).filter(function (r) { var m = String(r[6] || "").trim(); return m === "" || m === mapName; });
   var pending = rows.filter(function (r) { var s = String(r[5]).toLowerCase(); return s.indexOf("pending") === 0 || s.indexOf("running") === 0; });
   if (pending.length) return [];
@@ -584,7 +585,7 @@ function planRound_(runs, planRows, mapName) {
   fol.forEach(function (f) { used[f[1]] = 1; });
   var groupsF = fol.map(function (f) { var k = f[1], d = describe_(lead, k); return [k, d, "Follow-up: " + d + " (" + st[k].n + " run(s) so far, close to the leader)", Math.min(REPS, MAX_RUNS - st[k].n)]; });
   var pool = [];
-  neighbours_(lead).forEach(function (kw) { var s = st[kw[0]]; if (!used[kw[0]] && !(s && behind(s))) pool.push([s ? s.n : 0, kw[0], kw[1]]); });
+  neighbours_(lead, noPit).forEach(function (kw) { var s = st[kw[0]]; if (!used[kw[0]] && !(s && behind(s))) pool.push([s ? s.n : 0, kw[0], kw[1]]); });
   var pri = function (w) { var f = w.split(" ")[0]; return ["Engine", "Handling", "Aero", "Reliability"].indexOf(f) >= 0 ? 0 : /^(Tire|Fuel)/.test(w) ? 1 : ["Pace", "Focus", "Control", "Craft", "Intel", "Nerve"].indexOf(f) >= 0 ? 3 : 2; };
   var byKind = {};
   KINDS_.forEach(function (kd) { byKind[kd] = pool.filter(function (c) { return kind_(c[2]) === kd; }).sort(function (x, y) { return x[0] - y[0] || pri(x[2]) - pri(y[2]) || cmpKey(x[2], y[2]); }); });   // least tested first inside a kind
@@ -593,7 +594,7 @@ function planRound_(runs, planRows, mapName) {
   picked.forEach(function (c) { used[c[1]] = 1; });
   var groupsN = picked.map(function (c) { return [c[1], c[2], "Challenger: " + c[2] + (c[0] ? " (" + c[0] + " run(s) so far)" : " (untested)"), REPS]; });
   var ex = [];
-  explore_(lead).forEach(function (kw) { var s = st[kw[0]]; if (!used[kw[0]] && !(s && behind(s))) ex.push([s ? s.n : 0, hash_(rnd + "|" + kw[0]), kw[0], kw[1]]); });
+  explore_(lead, noPit).forEach(function (kw) { var s = st[kw[0]]; if (!used[kw[0]] && !(s && behind(s))) ex.push([s ? s.n : 0, hash_(rnd + "|" + kw[0]), kw[0], kw[1]]); });
   ex.sort(function (x, y) { return x[0] - y[0] || x[1] - y[1] || cmpKey(x[2], y[2]) || cmpKey(x[3], y[3]); });
   var groupsE = ex.slice(0, EXPLORE).map(function (e) { return [e[2], e[3], "Experiment: " + e[3] + (e[0] ? " (" + e[0] + " run(s) so far)" : " (untested)"), REPS]; });
   var groups = [[lead, "none (leader)", "Repeat the leader (" + (ls.delta ? "median delta" : "median") + " " + ls.median.toFixed(3) + " s" + (ls.delta ? " vs the other car" : "") + ", " + ls.n + " run(s))", nl]], left = BUDGET - nl;
@@ -615,12 +616,13 @@ function planRound_(runs, planRows, mapName) {
 }
 function planMaps_(ss, titles) {   // plan the next round for the given maps and append it under the Plan tab's table
   var planSh = ss.getSheetByName("Plan"), notes = [], total = 0;
+  var nps = noPitSet_(ss);
   titles.forEach(function (t) {
     var ws = ss.getSheetByName(t);
     if (!ws || ws.getLastRow() < 2) return;
     var runs = runsFromSheet_(ws.getRange(1, 1, Math.min(ws.getLastRow(), 2000), 47).getValues());
     var last = planSh.getLastRow(), raw = last >= PLAN_FIRST ? planSh.getRange(PLAN_FIRST, 1, last - PLAN_FIRST + 1, 8).getValues() : [];
-    var rows = planRound_(runs, raw, t).map(function (r) { return r.length >= 8 ? r : r.concat([""]); });   // column H: the race length a row is planned for (blank = the map's usual one)
+    var rows = planRound_(runs, raw, t, { noPit: !!nps[mapKey_(t)] }).map(function (r) { return r.length >= 8 ? r : r.concat([""]); });   // column H: the race length a row is planned for (blank = the map's usual one)
     if (!rows.length) return;
     try { rows = rows.concat(coverRows_(ss, runs, rows, t)); } catch (ec) {}
     if (String(planSh.getRange(PLAN_FIRST - 1, 8).getValue()).trim() === "") planSh.getRange(PLAN_FIRST - 1, 8).setValue("Laps");
@@ -663,11 +665,47 @@ function releaseAction_(b) {
   return { ok: true, released: b.dry ? 0 : releaseClaims_(planSh, whoOf_(b.who), String(b.map || "").trim()) };
 }
 // Points a setup key gives the room to spend (stats start at 1): 0 means every stat is 1 and the lobby would show no buttons; null = not a usable key.
-function keyPoints_(key) {
+// A map with no pit lane (its track data has no pit fields and no run on it ever recorded a pit crew): the game gives no pit crew, start tyre or fuel plan there, so a setup key leaves fields 11 to 16 blank, tests never change them and a race of any length runs without a pit crew.
+function noPitSet_(ss) {   // { mapKey: true } for every such map
+  var out = {}, intel = ss.getSheetByName("Map intel");
+  if (!intel || intel.getLastRow() < 2) return out;
+  intel.getRange(2, 1, intel.getLastRow() - 1, 11).getValues().forEach(function (r) {
+    var td = String(r[10] || ""), name = String(r[0] || "").trim();
+    if (!name || td.indexOf('"startIdx"') < 0 || td.indexOf('"pit.') >= 0) return;   // no track data yet (unknown, treated as having a pit lane) or a pit lane is there
+    var ws = ss.getSheetByName(mapTabName_(name)), crewSeen = false;
+    if (ws && ws.getLastRow() >= 2) ws.getRange(2, 14, Math.min(ws.getLastRow() - 1, 2000), 4).getValues().forEach(function (v) { if (v.some(function (c) { return String(c).trim() !== ""; })) crewSeen = true; });
+    if (!crewSeen) out[mapKey_(name)] = true;
+  });
+  return out;
+}
+function editDist_(a, b) {
+  var prev = [], i, j;
+  for (j = 0; j <= b.length; j++) prev.push(j);
+  for (i = 1; i <= a.length; i++) { var cur = [i]; for (j = 1; j <= b.length; j++) cur.push(Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1))); prev = cur; }
+  return prev[b.length];
+}
+// A map name one or two letters away from a map the workbook knows is a typo in the runner's Map setting: nothing is queued for it. "" when the name is known, or is not close to any known map (a genuinely new map).
+function nearMap_(ss, map) {
+  var k = mapKey_(map); if (k.length < 6) return "";
+  var limit = k.length >= 9 ? 2 : 1, best = "", bd = limit + 1;
+  knownMaps_(ss, [], planCounts_(ss)).forEach(function (name) {
+    var kk = mapKey_(name); if (kk === k) { bd = -1; return; }
+    var d = editDist_(k, kk); if (bd >= 0 && d < bd) { bd = d; best = name; }
+  });
+  return bd < 0 ? "" : best;
+}
+function noCrew_(p) { return p.slice(12, 16).every(function (v) { return String(v).trim() === ""; }); }
+function crewTxt_(c) { return c.every(function (v) { return String(v).trim() === ""; }) ? "No pit crew" : c.join(" / "); }
+var BADKEY_ = "Skipped: not a usable setup key";
+function unrunnable_(r) {   // a plan row (not a request, not a "(your usual setup)" placeholder) whose key no runner can set up; a key with no pit crew is fine (a four-lap race, or a map with no pit lane)
+  var k = String(r[2] || "").trim();
+  return k.charAt(0) !== "(" && String(r[1] || "").indexOf("REQ-") !== 0 && keyPoints_(k, true) === null;
+}
+function keyPoints_(key, noPit) {   // noPit: a key with no pit crew at all is usable (car and driver points only)
   var p = String(key || "").split("|"); if (p.length < 16) return null;
-  var car = p.slice(0, 4), drv = p.slice(4, 10), crew = p.slice(12, 16), all = car.concat(drv, crew), bad = false, s = function (a) { return a.reduce(function (x, y) { return x + Number(y); }, 0); };
+  var nc = !!noPit && noCrew_(p), car = p.slice(0, 4), drv = p.slice(4, 10), crew = nc ? [] : p.slice(12, 16), all = car.concat(drv, crew), bad = false, s = function (a) { return a.reduce(function (x, y) { return x + Number(y); }, 0); };
   all.forEach(function (v) { var n = parseInt(String(v).trim(), 10); if (isNaN(n) || n < 1 || n > 10) bad = true; });
-  return bad ? null : (s(car) - 4) + (s(drv) - 6) + (s(crew) - 4);
+  return bad ? null : (s(car) - 4) + (s(drv) - 6) + (nc ? 0 : s(crew) - 4);
 }
 // The standard setup points a test room gives: car / driver / pit crew. The runner sends its own (Settings); a plan row is fitted to them so the room has exactly enough points for the setup.
 var STD_POINTS = [12, 18, 8];
@@ -675,10 +713,12 @@ function pointsOf_(x) { var m = /^\s*(\d+)\s*\/\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(S
 // Each group: the key field it starts at, the order extra points are added in (Handling, Engine, Aero, Reliability / Pace, Nerve, Control, Focus, Racecraft, Intellect / Tyre gun, Fuel rig, Mechanics, Calm; points are taken away in the reverse order), and the standard build used when a group has no points at all.
 var FIT_GROUPS = [{ from: 0, n: 4, order: [1, 0, 2, 3], std: [7, 7, 1, 1] }, { from: 4, n: 6, order: [0, 5, 2, 1, 3, 4], std: [10, 1, 1, 1, 1, 10] }, { from: 12, n: 4, order: [0, 1, 2, 3], std: [6, 4, 1, 1] }];
 // Fits a setup key to the points the room gives. A group with the right number of points is left alone; an all-ones group becomes the standard build; otherwise points are added (each stat up to 10) or taken away (down to 1) in the order above. Fields after the 16th (chassis, tactics) are kept as they are.
-function fitKey_(key, pts) {
+function fitKey_(key, pts, noPit) {
   var p = String(key || "").split("|"), changed = false;
-  if (keyPoints_(key) === null) return { key: String(key || ""), changed: false };
+  if (keyPoints_(key, noPit) === null) return { key: String(key || ""), changed: false };
+  var nc = !!noPit && noCrew_(p);   // a map with no pit lane: the pit crew group is left blank
   FIT_GROUPS.forEach(function (g, gi) {
+    if (gi === 2 && nc) return;
     var v = [], base = 0, i;
     for (i = 0; i < g.n; i++) { v.push(parseInt(p[g.from + i], 10)); base += v[i]; }
     var have = base - g.n, want = pts[gi], sum = function (a) { return a.reduce(function (x, y) { return x + y; }, 0); };
@@ -845,9 +885,9 @@ function applyChanges_(base, text) {
   while (p.length > 20 && !String(p[p.length - 1]).trim()) p.pop();
   return { key: p.join("|") };
 }
-function pointsErr_(key, pts) {
-  var p = key.split("|"), errs = [];
-  [[0, 4, "car"], [4, 10, "driver"], [12, 16, "pit crew"]].forEach(function (x, i) { var s = 0; for (var k = x[0]; k < x[1]; k++) s += parseInt(p[k], 10) - 1; if (s !== pts[i]) errs.push(x[2] + " points " + s + " (the room gives " + pts[i] + ")"); });
+function pointsErr_(key, pts, noPit) {
+  var p = key.split("|"), errs = [], nc = !!noPit && noCrew_(p);
+  [[0, 4, "car"], [4, 10, "driver"], [12, 16, "pit crew"]].forEach(function (x, i) { if (i === 2 && nc) return; var s = 0; for (var k = x[0]; k < x[1]; k++) s += parseInt(p[k], 10) - 1; if (s !== pts[i]) errs.push(x[2] + " points " + s + " (the room gives " + pts[i] + ")"); });
   return errs.length ? errs.join("; ") + ". Move a point instead of adding one (for example engine=+1; aero=-1)" : "";
 }
 function reqGateOf_(text, key, typed) {   // the weather a request needs: what was typed, else rain when it uses rain tyres or a rain-following pit plan
@@ -889,10 +929,10 @@ function expandRequests_(ss, planSh, b) {   // rows typed into the Requests tab 
       base = rk.length ? rk[0].key : String((b && b.startKey) || "");
       if (!base) return fail("no base setup: this map has no #1 yet, type a setup key in the third column");
     }
-    if (keyPoints_(base) === null) return fail("the base setup key is not usable (16 or more fields, every stat 1 to 10)");
+    if (keyPoints_(base, noPitSet_(ss)[mapKey_(map)]) === null) return fail("the base setup key is not usable (16 or more fields, every stat 1 to 10)");
     var ch = applyChanges_(base, r[1]);
     if (ch.err) return fail(ch.err);
-    var pe = pointsErr_(ch.key, pts); if (pe) return fail(pe);
+    var pe = pointsErr_(ch.key, pts, noPitSet_(ss)[mapKey_(map)]); if (pe) return fail(pe);
     var gate = reqGateOf_(r[1], ch.key, gateTyped);
     if (gate === null) return fail("Weather needed is not any, dry, rain or heavy");
     var reps = String(r[5]).trim() === "" ? 5 : parseInt(r[5], 10);
@@ -942,36 +982,43 @@ function nextItem_(b) {
   var sw = stopped_(planSh);   // the remote stop switch: type STOP in Plan!B4 and every runner stops at its next ask
   if (sw) return { ok: true, none: true, reason: "the Runner switch on the Plan tab (B4) is set to " + sw };
   if (b.recheck) return recheckItem_(b, ss, planSh, map, who);
-  var read = function () { return readPlan_(planSh); };
+  var skipRows = {};   // plan rows this ask found unrunnable
+  var read = function () { var rows = readPlan_(planSh); rows.forEach(function (r, i) { if (skipRows[PLAN_FIRST + i]) r[5] = BADKEY_; }); return rows; };
   var freed = 0; if (!b.dry) { try { freed = releaseClaims_(planSh, who, map); } catch (e00) {} }
   var reconciled = 0; try { reconciled = reconcilePlan_(ss, planSh, read()); } catch (e0) {}
   try { expandRequests_(ss, planSh, b); } catch (e01) {}   // requests typed since the last ask
-  var usual = usualLaps_(ss, map), ctx = wxCtx_(b);
+  var usual = usualLaps_(ss, map), ctx = wxCtx_(b), NP = !!noPitSet_(ss)[mapKey_(map)];   // NP: the map has no pit lane (no pit crew to set up, no tyre or fuel plan)
   var roomLaps = Number(b.roomLaps) || 0;   // the race length of the room the runner is sitting in: a test for that length goes first, so the room is not rebuilt for nothing
   var find = function (rows) { return pickRow_(rows, map, ctx, { roomLaps: roomLaps, usual: usual }); };
-  var hit = find(read());
-  if (!hit) { try { planMaps_(ss, [mapTabName_(map)]); } catch (e) {} hit = find(read()); }
+  var pick = function () {   // the next free row whose setup key can be run: one with a stat outside 1 to 10 or fewer than 16 fields would stop every runner on this map, so it is marked and the next row is taken
+    var h = find(read()), n = 0;
+    while (h && n++ < 40 && unrunnable_(h.r)) { skipRows[h.row] = true; if (!b.dry) planSh.getRange(h.row, 6).setValue(BADKEY_); h = find(read()); }
+    return h;
+  };
+  var hit = pick();
+  if (!hit) { try { planMaps_(ss, [mapTabName_(map)]); } catch (e) {} hit = pick(); }
   if (!hit) {   // the map has rows but none is free: say who holds them. A brand-new map has no runs to plan from: start with calibration on the key the runner was given
     var cur = read().filter(function (r) { return String(r[6] || "").trim().toLowerCase() === map.toLowerCase(); });
     if (cur.length) {
       var running = cur.some(function (r) { return /^Running since /.test(String(r[5] || "").trim()); }), waits = cur.some(function (r) { return /^waiting/i.test(String(r[5] || "").trim()); });
       return { ok: true, none: true, retry: running || waits, weather: waits && !running, reason: noneReason_(read(), map) };   // retry: another runner holds the last open test (or only weather tests are left), so ask again soon instead of stopping
     }
+    var typo = nearMap_(ss, map); if (typo) return { ok: true, none: true, reason: "no map called \"" + map + "\" is known. Did you mean \"" + typo + "\"? Fix the Map setting in the runner (nothing was queued)" };
     var start = String(b.startKey || "");
     if (!start || start.split("|").length < 16) return { ok: true, none: true, reason: "nothing pending (other runners may hold the open tests) and no runs to plan from" };
-    if (keyPoints_(start) === null) return { ok: true, none: true, reason: "the Start setup key in the runner's Settings is not a usable setup key (16 or more fields, every stat 1 to 10)" };
-    var sfit = fitKey_(start, pointsOf_(b.points)).key;   // an all-ones start key becomes the standard build: a room with no points to spend has no stat buttons to set up
+    if (keyPoints_(start, NP) === null) return { ok: true, none: true, reason: "the Start setup key in the runner's Settings is not a usable setup key (16 or more fields, every stat 1 to 10)" };
+    var sfit = fitKey_(start, pointsOf_(b.points), NP).key;   // an all-ones start key becomes the standard build: a room with no points to spend has no stat buttons to set up
     var rows0 = []; for (var k = 0; k < CAL_NEEDED; k++) rows0.push([1, "CAL", sfit, "none", "Calibration: the same setup in both cars measures the noise floor", "Pending", map]);
     planSh.getRange(Math.max(planSh.getLastRow(), PLAN_FIRST - 1) + 1, 1, rows0.length, 7).setValues(rows0);
-    hit = find(read());
+    hit = pick();
   }
   if (!b.dry) claimRow_(planSh, hit, who);
   var isReq = String(hit.r[1]).indexOf("REQ-") === 0, laps = num_(hit.r[7]) || (usual || "");   // a row planned for a race length (column H) wins over the map's usual one
   var rowKey = String(hit.r[2]), key = rowKey, pts = pointsOf_(b.points);
   if (key.indexOf("(") === 0) key = String(b.startKey || key);   // calibration with no leader yet
-  var fit = key.indexOf("(") === 0 || isReq ? { key: key, changed: false } : fitKey_(key, pts);   // a request was checked against the points when it was queued: never fitted again
+  var fit = key.indexOf("(") === 0 || isReq ? { key: key, changed: false }   : fitKey_(key, pts, NP);   // a request was checked against the points when it was queued: never fitted again
   if (fit.changed && !b.dry && rowKey.indexOf("(") !== 0) planSh.getRange(hit.row, 3).setValue(fit.key);   // the row carries the key that is really run, so the finished race ticks it
-  return { ok: true, item: { round: hit.r[0], planId: String(hit.r[1]), key: fit.key, why: String(hit.r[4]), map: map }, laps: laps, requeued: reconciled, released: freed, weather: hit.gate, request: isReq, fitted: fit.changed ? "was fitted to the standard " + pts.join("/") + " setup points (was " + key.split("|").slice(0, 16).join("|") + ")" : "" };
+  return { ok: true, item: { round: hit.r[0], planId: String(hit.r[1]), key: fit.key, why: String(hit.r[4]), map: map }, noPit: NP, laps: laps, requeued: reconciled, released: freed, weather: hit.gate, request: isReq, fitted: fit.changed ? "was fitted to the standard " + pts.join("/") + " setup points (was " + key.split("|").slice(0, 16).join("|") + ")" : "" };
 }
 
 // ---- who is #1: ONE ranking engine (alpha.80) behind the Leaders tab, the Release tabs, the Findings tabs, the Requests tab and the publishing, so they can never disagree.
@@ -1122,7 +1169,7 @@ function writeLeadersTab_(ss, facts, eng, rel) {   // rel (optional) {mapKey|sce
     var wx = SCEN_NAME_[e.cls];
     if (!e.rank.length) return pad([e.map, wx, "Not tested yet"]);
     var t = e.rank[0], s = e.rank[1], p = t.key.split("|"), k = mapKey_(e.map) + "|" + wx.toLowerCase() + "|" + t.ckey, rk = mapKey_(e.map) + "|" + e.cls;
-    return pad([e.map, wx, t.n >= PUBLISH_MIN_RUNS ? "Confirmed" : t.n >= GUIDE_MIN_N ? "Provisional" : "Single run", t.n, sg(t.est), s ? sg(r3_(s.est - t.est)) : "", p.slice(0, 4).join(" / "), p.slice(4, 10).join(" / "), p.slice(12, 16).join(" / "),
+    return pad([e.map, wx, t.n >= PUBLISH_MIN_RUNS ? "Confirmed" : t.n >= GUIDE_MIN_N ? "Provisional" : "Single run", t.n, sg(t.est), s ? sg(r3_(s.est - t.est)) : "", p.slice(0, 4).join(" / "), p.slice(4, 10).join(" / "), crewTxt_(p.slice(12, 16)),
       tyreText_(p[10]) || "?", p[11] || "auto", [p[16], p[17], p[18], p[19]].map(function (x) { return String(x || "").trim() || "?"; }).join(" / "), p[20] || "", p[21] || "", s ? describe_(t.key, s.key) : "", t.key, since[k] || now, now,
       r3_(t.se), sg(r3_(t.mean)), rel && rel[rk] ? rel[rk] : ""]);
   });
@@ -1146,7 +1193,9 @@ function backfillWeather_(ss, facts) {
   rows.forEach(function (r) { rnd = Math.max(rnd, num_(r[0]) || 0); });
   facts.forEach(function (f) { if (f.map) (by[f.map] = by[f.map] || []).push(f); });
   var live = function (r) { var s = String(r[5] || "").trim().toLowerCase(); return s.indexOf("done") !== 0 && s.indexOf("superseded") !== 0 && s.indexOf("skip") !== 0; };
+  var nps = noPitSet_(ss);
   Object.keys(by).forEach(function (map) {
+    if (nps[mapKey_(map)]) return;   // no pit lane: no tyre or pit plan to back-fill
     var fs = by[map], seen = {};
     fs.forEach(function (f) { if (f.weather && f.weather !== "unknown") seen[wxWord_(f.weather)] = 1; Object.keys(f.lapwx || {}).forEach(function (w) { if (w && w !== "unknown") seen[wxWord_(w)] = 1; }); });
     var wet = ["rain", "heavy"].filter(function (w) { return seen[w]; });
@@ -1498,7 +1547,7 @@ function writeGuideTab_(ss, list) {
     put(pad([])); put(pad([g.map.toUpperCase(), g.runs + " runs", g.races + " races"]), true);
     if (g.best) {
       put(pad(["Best build", "n=" + g.best.n + (g.best.thin ? " (few runs)" : ""), "median " + sg(g.best.median) + " s"]), true);
-      put(pad(["Car (Engine / Handling / Aero / Reliability)", g.best.car.join(" / ")])); put(pad(["Driver (Pace / Focus / Control / Craft / Intel / Nerve)", g.best.driver.join(" / ")])); put(pad(["Pit crew (Tire / Fuel / Mechanic / Composure)", g.best.crew.join(" / ")]));
+      put(pad(["Car (Engine / Handling / Aero / Reliability)", g.best.car.join(" / ")])); put(pad(["Driver (Pace / Focus / Control / Craft / Intel / Nerve)", g.best.driver.join(" / ")])); put(pad(["Pit crew (Tire / Fuel / Mechanic / Composure)", crewTxt_(g.best.crew)]));
       put(pad(["Tyre / fuel laps", (g.best.tyre || "?") + " / " + (g.best.fuelLaps || "auto")])); put(pad(["Chassis / strategy / pace / defend", [g.best.chassis, g.best.strategy, g.best.pace, g.best.defend].map(function (x) { return x || "?"; }).join(" / ")]));
       put(pad(["Setup key", g.best.key]));
     } else put(pad(["Best build", "not enough runs yet"]));
@@ -1668,7 +1717,7 @@ function keyBuildRows_(ss, list) {
     var tyre = function (L) { var t = g && g.tyres.filter(function (x) { return x.laps === L; })[0]; return t && t.best ? t.best + (t.verdict === "clear" ? "" : " (" + t.verdict + ")") : (g && g.runs ? "?" : ""); };
     var wx = g ? g.lapWeather.filter(function (w) { return w.best; }).map(function (w) { return w.state + ": " + w.best; }).concat(g.changes.filter(function (c) { return c.best; }).map(function (c) { return c.path.replace(/>/g, " then ") + ": " + c.best; })).join("; ").slice(0, 240) : "";
     return { rank: KEY_ORDER_[status], name: name, cells: [name, status, g ? g.runs + " runs / " + g.races + " races" : "", pc ? pc.done + " done, " + pc.waiting + " waiting" : "",
-      best ? best.car.join(" / ") : "", best ? best.driver.join(" / ") : "", best ? best.crew.join(" / ") : "", best ? best.tyre || "?" : "", best ? best.fuelLaps || "auto" : "",
+      best ? best.car.join(" / ") : "", best ? best.driver.join(" / ") : "", best ? crewTxt_(best.crew) : "", best ? best.tyre || "?" : "", best ? best.fuelLaps || "auto" : "",
       best ? [best.chassis, best.strategy, best.pace, best.defend].map(function (x) { return x || "?"; }).join(" / ") : "", tyre(4), tyre(6), tyre(8), tyre(10), wx,
       best ? "n=" + best.n + ", median " + sg(best.median) + " s" : "", best ? best.key : "", Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm")] };
   });

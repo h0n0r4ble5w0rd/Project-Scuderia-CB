@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PLL Telemetry Recorder and Advisory
 // @namespace    pll-assistant
-// @version      5.10
+// @version      5.90
 // @description  Records race telemetry, sends each finished race to your PLL Assistant sheet, and shows read-only observations with league history read from your sheet. It only listens while you race. The optional test runner (off by default) can set the lobby and send strategy, pace and defend changes during its own test races.
 // @match        https://racing.mdesigns.dk/*
 // @run-at       document-start
@@ -461,7 +461,7 @@ var RUN = (function () {
   }
  async function applyLobby(plan, doc, pause, keepGoing, laps) { // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
     doc = doc || document; pause = pause === undefined ? 40 : pause;
- if (plan.crewSpecified === false && Number(laps) !== 4) return "a pit crew setup is required for races other than four laps";
+ if (plan.crewSpecified === false && Number(laps) !== 4 && !plan.noPitLane) return "a pit crew setup is required for races other than four laps";   // noPitLane: the sheet says the map has no pit lane, so there is no pit crew to set up at any race length
     if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.comp) {
       var wantC = plan.comp, wetC = wantC === "INTER" || wantC === "WET";
@@ -1690,7 +1690,7 @@ function insightSuggestions(groups) {
     return !!norm(actual) && !!norm(expected) && norm(actual) === norm(expected);
   }
  function compareActual(plan, you, laps) {
- var skipCrew = plan && plan.crewSpecified === false && Number(laps) === 4;
+ var skipCrew = plan && plan.crewSpecified === false && (Number(laps) === 4 || !!plan.noPitLane);
  if (plan && plan.crewSpecified === false && !skipCrew) return "a pit crew setup is required for races other than four laps";
  if (!plan || !you || !you.stats || !you.driver || (!skipCrew && !you.crew)) return "the game's starting setup was unavailable";
     var actual = [you.stats.engine,you.stats.handling,you.stats.aero,you.stats.reliability,
@@ -1798,7 +1798,7 @@ function insightSuggestions(groups) {
       setCampaignItem(r, it, index, filler);
     }
     r.plan = RUN.parseKey(it.key); r.laps = isEngine ? (r.compare.actualLaps || r.compare.roomLaps || RUNNER_ROOM_LAPS) : it.laps; r.item.laps = r.laps;
- if (r.plan.crewSpecified === false && Number(r.laps) !== 4) { rstop("a pit crew setup is required for races other than four laps"); return; }
+ if (r.plan.crewSpecified === false && Number(r.laps) !== 4 && !r.plan.noPitLane) { rstop("a pit crew setup is required for races other than four laps"); return; }
     if (r.item.request) runnerStatus = "request from the sheet: " + r.item.planId;
     r.back = false; r.t = Date.now();
     if (st === "lobby") {
@@ -2053,9 +2053,9 @@ function openCampaignPreview() {
           rstop(got.reason); return;
         }
         r.waits = 0; r.nextAsk = 0;
-        r.item = got.item; r.laps = Number(got.laps) || 0; r.plan = RUN.parseKey(got.item.key); rput(r);   // saved at once: if anything stops the runner now, rstop gives the claimed test back
+        r.item = got.item; r.laps = Number(got.laps) || 0; r.plan = RUN.parseKey(got.item.key); if (r.plan) r.plan.noPitLane = !!got.noPit; rput(r);   // saved at once: if anything stops the runner now, rstop gives the claimed test back
         if (!r.plan) { stageFail(r, "badrow", "the plan row has no usable setup: " + got.item.key, 3, false); return; }
- if (r.plan.crewSpecified === false && Number(r.laps) !== 4) { rstop("a pit crew setup is required for races other than four laps"); return; }
+ if (r.plan.crewSpecified === false && Number(r.laps) !== 4 && !r.plan.noPitLane) { rstop("a pit crew setup is required for races other than four laps"); return; }
         var std = stdPoints(), bud = r.plan.budgets, over = [];   // the room is built with the standard points; the sheet has already fitted the row to them
         if (std.car > 20) over.push("car " + std.car + " (the form allows 20)"); if (std.driver > 40) over.push("driver " + std.driver + " (the form allows 40)"); if (std.crew > 36) over.push("crew " + std.crew + " (the form allows 36)");
         if (over.length) { rstop("the standard setup points in Settings are more than the room form allows: " + over.join(", ")); return; }
@@ -2102,7 +2102,7 @@ function openCampaignPreview() {
           } else if (!r.compare) {
             var chk = await new Promise(function (res) { nextItem(function (x) { res(x || null); }, false, r.laps, fc2, { recheck: true, current: r.item && r.item.planId }); });
             if (!stillRunning(r)) return; r = rget();
-            if (chk && chk.item && chk.item.key && !chk.same && Number(chk.laps) === Number(r.laps) && RUN.parseKey(chk.item.key)) { r.item = chk.item; r.plan = RUN.parseKey(chk.item.key); rput(r); runnerStatus = "weather " + (fc2.state || "none") + ": switching to " + r.item.planId; }
+            if (chk && chk.item && chk.item.key && !chk.same && Number(chk.laps) === Number(r.laps) && RUN.parseKey(chk.item.key)) { var np2 = !!(r.plan && r.plan.noPitLane); r.item = chk.item; r.plan = RUN.parseKey(chk.item.key); if (np2) r.plan.noPitLane = true; rput(r); runnerStatus = "weather " + (fc2.state || "none") + ": switching to " + r.item.planId; }
           }
         }
         runnerStatus = "setting up " + r.item.planId + " (" + r.item.key.split("|").slice(0, 16).join("|") + ")";

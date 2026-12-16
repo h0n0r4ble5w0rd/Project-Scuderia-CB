@@ -1,9 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.80"
+BETA_VERSION = "1.0-alpha.81"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.81", tag="ALPHA", date="Dec 15", series="1.0 Alpha", title="Maps with no pit lane can be tested",
+         added=["**Testing:** a map with no pit lane (no pit crew upgrades, no tyre or fuel plan) is now tested at any race length. The runner no longer refuses it for having no pit crew, and the sheet plans only car, driver and tactics changes there."],
+         fixed=["Test rows for maps with no pit lane stayed untested because the runner refused any race that was not four laps. They run now.",
+                "A mistyped map name in the runner no longer queues a set of calibration tests for a map that does not exist; the runner is told which known map was probably meant.",
+                "A key with no pit crew no longer shows as blank cells: the Release, Findings and Key builds tabs say \"No pit crew\"."],
+         improved=["The sheet fits the car and driver points of such a map's setups to the room without a pit crew."]),
     dict(v="1.0-alpha.80", tag="ALPHA", date="Dec 15", series="1.0 Alpha", title="Releases that settle on the fastest setup, one ranking everywhere",
          added=["**Releases:** every setup is now ranked by how much faster it is per lap than the other cars in the same race, once, and the Leaders, Findings and Release tabs all read that one ranking, so they no longer disagree.",
                 "**Weather:** races that start dry and turn wet, and fully wet races, get their own builds on a new Weather release tab, shown under the dry build on the Ranked pages. A weather build is only released when it beats the other car.",

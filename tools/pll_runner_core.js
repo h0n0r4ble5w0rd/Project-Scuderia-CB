@@ -405,7 +405,7 @@ var RUN = (function () {
   }
  async function applyLobby(plan, doc, pause, keepGoing, laps) { // tyre, fuel, then every stat reset to 1 and every stat raised to the target. Returns "" when all three budgets end at 0 left.
     doc = doc || document; pause = pause === undefined ? 40 : pause;
- if (plan.crewSpecified === false && Number(laps) !== 4) return "a pit crew setup is required for races other than four laps";
+ if (plan.crewSpecified === false && Number(laps) !== 4 && !plan.noPitLane) return "a pit crew setup is required for races other than four laps";   // noPitLane: the sheet says the map has no pit lane, so there is no pit crew to set up at any race length
     if (keepGoing && !keepGoing()) return "cancelled";
     if (plan.comp) {
       var wantC = plan.comp, wetC = wantC === "INTER" || wantC === "WET";
