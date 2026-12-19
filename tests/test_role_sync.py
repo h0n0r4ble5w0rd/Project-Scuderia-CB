@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 import role_sync as RS
 
 ROLES = {"Admin": "1", "Driver": "10", "Edge": "11", "BMW": "12", "Carbon": "13", "Ferrari": "14", "Snow": "15", "App Tester": "16"}
+LEAD = {"Edge Leadership": "21", "BMW Leadership": "22", "Carbon Leadership": "23", "Ferrari Leadership": "24", "Snow Leadership": "25"}
 ROSTER = {"Ayrton": "Edge", "Lewis": "BMW", "Max": "Ferrari", "Fernando": "Carbon", "Kimi": "Snow"}
 
 
@@ -172,7 +173,8 @@ def test_main_needs_its_settings_and_never_prints_the_token(capsys=None):
     assert "not set" in buf.getvalue()
     real_read, real_sync = RS.read_sheets, RS.sync
     RS.read_sheets = lambda env: (ROSTER, [])
-    RS.sync = lambda api, roster, aliases=(), dry=False, force=False: {"matched": 5, "unmatched": 9, "ambiguous": [], "unknown_team": [], "missing_roles": [], "stopped": "", "added": 2, "removed": 1, "failed": 0, "deferred": 0, "changes": [("Max", "+Driver")]}
+    real_leaders, RS.read_leaders = RS.read_leaders, lambda roster, env: None
+    RS.sync = lambda api, roster, aliases=(), dry=False, force=False, leaders=None: {"matched": 5, "unmatched": 9, "ambiguous": [], "unknown_team": [], "missing_roles": [], "stopped": "", "added": 2, "removed": 1, "failed": 0, "deferred": 0, "changes": [("Max", "+Driver")]}
     try:
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -180,7 +182,44 @@ def test_main_needs_its_settings_and_never_prints_the_token(capsys=None):
         out = buf.getvalue()
         assert code == 0 and "SECRET-TOKEN" not in out and "Max: +Driver" in out and out.startswith("DRY RUN"), out
     finally:
-        RS.read_sheets, RS.sync = real_read, real_sync
+        RS.read_sheets, RS.sync, RS.read_leaders = real_read, real_sync, real_leaders
+
+
+def handles(*rows):
+    return [[t, "In-game", "/teams/x", "h", role, "50", drv, "Saved"] for t, role, drv in rows]
+
+
+def test_parse_leaders_counts_only_own_team_principals_and_engineers():
+    rows = handles(("Edge", "Principal", "Ayrton"), ("BMW", "Engineer", "lewis"), ("BMW", "Driver", "Max"), ("Snow", "Engineer", "Ayrton"), ("Carbon", "Principal", ""))
+    teams, lead = RS.parse_leaders(rows, ROSTER)
+    assert teams == {"Edge", "BMW", "Snow", "Carbon"}                       # teams with at least one row
+    assert lead == {"Ayrton": "Edge", "Lewis": "BMW"}                       # Max is a plain driver; Ayrton's Snow row is not his roster team; a blank driver is skipped
+
+
+def test_leadership_is_added_kept_and_removed_only_for_known_teams():
+    roles = dict(ROLES, **LEAD)
+    teams, lead = RS.parse_leaders(handles(("Edge", "Principal", "Ayrton"), ("BMW", "Driver", "Lewis")), ROSTER)
+    members = [mem(1, nick="Ayrton", roles=["10", "11"]), mem(2, nick="Lewis", roles=["10", "12", "22"]), mem(3, nick="Max", roles=["10", "14", "24"])]
+    p = RS.plan(ROSTER, members, roles, leaders=(teams, lead))
+    assert ("1", "Ayrton", "Edge Leadership") in p["add"]                   # Principal: gets it
+    assert ("2", "Lewis", "BMW Leadership") in p["remove"]                  # BMW is on the tab and Lewis is not a leader there: removed
+    assert not [x for x in p["remove"] + p["add"] if x[1] == "Max"]         # Ferrari is not on the tab: Max's role is left alone
+    assert RS.plan(ROSTER, members, roles)["remove"] == []                  # no leader data at all: nothing touched
+
+
+def test_leadership_role_missing_on_the_server_is_reported_not_fatal():
+    p = RS.plan(ROSTER, [mem(1, nick="Ayrton", roles=["10", "11"])], ROLES, leaders=({"Edge"}, {"Ayrton": "Edge"}))
+    assert p["missing_roles"] == ["Edge Leadership"] and p["add"] == []
+    api = Fake([mem(1, nick="Ayrton", roles=["10", "11"])], roles=dict(ROLES, **LEAD))
+    s = RS.sync(api, ROSTER, leaders=({"Edge"}, {"Ayrton": "Edge"}))
+    assert s["added"] == 1 and api.calls == [("PUT", "1", "21")]
+
+
+def test_transfer_moves_the_leadership_role_too():
+    roles = dict(ROLES, **LEAD)
+    members = [mem(1, nick="Ayrton", roles=["10", "12", "22"])]              # was BMW leadership, roster now says Edge
+    p = RS.plan({"Ayrton": "Edge", "Lewis": "BMW", "Max": "Ferrari"}, members, roles, leaders=({"Edge", "BMW"}, {"Ayrton": "Edge"}))
+    assert ("1", "Ayrton", "BMW Leadership") in p["remove"] and ("1", "Ayrton", "Edge Leadership") in p["add"] and ("1", "Ayrton", "BMW") in p["remove"]
 
 
 if __name__ == "__main__":

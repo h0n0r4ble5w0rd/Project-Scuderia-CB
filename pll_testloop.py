@@ -17,7 +17,8 @@ CAL_NEEDED = 6
 BUDGET = 16        # runs in a round, at most
 REPS = 2           # runs a challenger gets each time it is planned: a setup is never judged on one lap time
 LEAD_MIN = 3       # runs a setup needs before it can be the leader (a lucky single run must not take over the repeats)
-MAX_RUNS = 10      # a challenger that is still close to the leader is followed up until it has this many runs
+MAX_RUNS = 10      # a challenger that is still close to the leader is followed up until it has this many runs; a setup with this many runs is not picked as a challenger or experiment again
+LEAD_CAP = 16      # the leader stops being repeated once it has this many runs (alpha.82)
 FOLLOW, NEIGH, EXPLORE = 2, 3, 2   # setups per round: promising ones that need more runs, untested one-input changes, bigger experiments
 STABLE_MIN = 8     # rank on runs from steady weather once there are this many; before that every run counts
 WET_WORDS = ("rain", "heavy", "drizzle", "storm", "wet", "shower")
@@ -709,7 +710,7 @@ def plan_round(runs, plan_rows, budget=BUDGET, reps=REPS, compounds=("Soft", "Me
         return []
     ls = st[lead]
     behind = lambda s: s["n"] >= 3 and noise is not None and s["score"] - ls["score"] > noise
-    nl = min(3 if ls["n"] < 6 else 2 if ls["n"] < 12 else 1, budget)
+    nl = 0 if ls["n"] >= LEAD_CAP else min(3 if ls["n"] < 6 else 2 if ls["n"] < 12 else 1, budget)
     used = {lead}
     fol = sorted((s["score"] - ls["score"], k) for k, s in st.items() if k != lead and 1 <= s["n"] < MAX_RUNS and not behind(s) and (noise is None or s["score"] - ls["score"] <= noise))[:FOLLOW]
     used |= {k for _, k in fol}
@@ -717,7 +718,7 @@ def plan_round(runs, plan_rows, budget=BUDGET, reps=REPS, compounds=("Soft", "Me
     pool = []
     for k, what in neighbours(lead, compounds, fuel_step):
         s = st.get(k)
-        if k not in used and not (s and behind(s)):
+        if k not in used and not (s and (behind(s) or s["n"] >= MAX_RUNS)):
             pool.append((s["n"] if s else 0, k, what))
     pri = lambda what: 0 if what.split(" ")[0] in ("Engine", "Handling", "Aero", "Reliability") else 1 if what.startswith(("Tire", "Fuel")) else 3 if what.split(" ")[0] in ("Pace", "Focus", "Control", "Craft", "Intel", "Nerve") else 2
     by_kind = {kd: sorted((c for c in pool if _kind(c[2]) == kd), key=lambda c: (c[0], pri(c[2]), c[2])) for kd in KINDS}   # least tested first inside a kind
@@ -735,7 +736,7 @@ def plan_round(runs, plan_rows, budget=BUDGET, reps=REPS, compounds=("Soft", "Me
     ex = []
     for k, what in explore(lead):
         s = st.get(k)
-        if k not in used and not (s and behind(s)):
+        if k not in used and not (s and (behind(s) or s["n"] >= MAX_RUNS)):
             ex.append((s["n"] if s else 0, _hash(f"{rnd}|{k}"), k, what))
     ex.sort()
     groups_e = [(k, what, f"Experiment: {what}" + (f" ({n} run(s) so far)" if n else " (untested)"), reps) for n, _, k, what in ex[:EXPLORE]]

@@ -8,7 +8,7 @@
  *  4. Copy the Web app URL. In the Tampermonkey script, set UPLOAD_URL to it and UPLOAD_KEY to the same password.
  * The script only ever appends rows to one tab, and only when the key matches. In the PLLRanked workbook it can also write finished test runs into the map tabs (action "runs").
  */
-var ALPHA_ = "1.0-alpha.81";
+var ALPHA_ = "1.0-alpha.82";
 var TAB = "PLL Race Uploads";
 var HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data", "Short ID"];   // Short ID (R0001, R0002, ...) is the number people use; Race ID stays as the internal key
 var CHUNK = 45000;
@@ -453,7 +453,8 @@ var CAL_NEEDED = 6;
 var BUDGET = 16;       // runs in a round, at most
 var REPS = 2;          // runs a challenger gets each time it is planned: a setup is never judged on one lap time
 var LEAD_MIN = 3;      // runs a setup needs before it can be the leader (a lucky single run must not take over the repeats)
-var MAX_RUNS = 10;     // a challenger that is still close to the leader is followed up until it has this many runs
+var MAX_RUNS = 10;     // a challenger that is still close to the leader is followed up until it has this many runs; a setup with this many runs is not picked as a challenger or experiment again
+var LEAD_CAP = 16;     // the leader stops being repeated once it has this many runs (alpha.82): more repeats of the same setup tell the ranking nothing new
 var FOLLOW = 2, NEIGH = 3, EXPLORE = 2;   // setups per round: promising ones that need more runs, untested one-input changes, bigger experiments
 var STABLE_MIN = 8;    // rank on runs from steady weather once there are this many; before that every run counts
 var WET_WORDS = ["rain", "heavy", "drizzle", "storm", "wet", "shower"];
@@ -578,14 +579,14 @@ function planRound_(runs, planRows, mapName, opts) {
   }
   if (lead === null) return [];
   var ls = st[lead], behind = function (s) { return s.n >= 3 && noise !== null && s.score - ls.score > noise; };
-  var nl = Math.min(ls.n < 6 ? 3 : ls.n < 12 ? 2 : 1, BUDGET), used = {}; used[lead] = 1;
+  var nl = ls.n >= LEAD_CAP ? 0 : Math.min(ls.n < 6 ? 3 : ls.n < 12 ? 2 : 1, BUDGET), used = {}; used[lead] = 1;
   var cmpKey = function (x, y) { return x < y ? -1 : x > y ? 1 : 0; };
   var fol = Object.keys(st).filter(function (k) { var s = st[k]; return k !== lead && s.n >= 1 && s.n < MAX_RUNS && !behind(s) && (noise === null || s.score - ls.score <= noise); })
     .map(function (k) { return [st[k].score - ls.score, k]; }).sort(function (x, y) { return x[0] - y[0] || cmpKey(x[1], y[1]); }).slice(0, FOLLOW);
   fol.forEach(function (f) { used[f[1]] = 1; });
   var groupsF = fol.map(function (f) { var k = f[1], d = describe_(lead, k); return [k, d, "Follow-up: " + d + " (" + st[k].n + " run(s) so far, close to the leader)", Math.min(REPS, MAX_RUNS - st[k].n)]; });
   var pool = [];
-  neighbours_(lead, noPit).forEach(function (kw) { var s = st[kw[0]]; if (!used[kw[0]] && !(s && behind(s))) pool.push([s ? s.n : 0, kw[0], kw[1]]); });
+  neighbours_(lead, noPit).forEach(function (kw) { var s = st[kw[0]]; if (!used[kw[0]] && !(s && (behind(s) || s.n >= MAX_RUNS))) pool.push([s ? s.n : 0, kw[0], kw[1]]); });
   var pri = function (w) { var f = w.split(" ")[0]; return ["Engine", "Handling", "Aero", "Reliability"].indexOf(f) >= 0 ? 0 : /^(Tire|Fuel)/.test(w) ? 1 : ["Pace", "Focus", "Control", "Craft", "Intel", "Nerve"].indexOf(f) >= 0 ? 3 : 2; };
   var byKind = {};
   KINDS_.forEach(function (kd) { byKind[kd] = pool.filter(function (c) { return kind_(c[2]) === kd; }).sort(function (x, y) { return x[0] - y[0] || pri(x[2]) - pri(y[2]) || cmpKey(x[2], y[2]); }); });   // least tested first inside a kind
@@ -594,7 +595,7 @@ function planRound_(runs, planRows, mapName, opts) {
   picked.forEach(function (c) { used[c[1]] = 1; });
   var groupsN = picked.map(function (c) { return [c[1], c[2], "Challenger: " + c[2] + (c[0] ? " (" + c[0] + " run(s) so far)" : " (untested)"), REPS]; });
   var ex = [];
-  explore_(lead, noPit).forEach(function (kw) { var s = st[kw[0]]; if (!used[kw[0]] && !(s && behind(s))) ex.push([s ? s.n : 0, hash_(rnd + "|" + kw[0]), kw[0], kw[1]]); });
+  explore_(lead, noPit).forEach(function (kw) { var s = st[kw[0]]; if (!used[kw[0]] && !(s && (behind(s) || s.n >= MAX_RUNS))) ex.push([s ? s.n : 0, hash_(rnd + "|" + kw[0]), kw[0], kw[1]]); });
   ex.sort(function (x, y) { return x[0] - y[0] || x[1] - y[1] || cmpKey(x[2], y[2]) || cmpKey(x[3], y[3]); });
   var groupsE = ex.slice(0, EXPLORE).map(function (e) { return [e[2], e[3], "Experiment: " + e[3] + (e[0] ? " (" + e[0] + " run(s) so far)" : " (untested)"), REPS]; });
   var groups = [[lead, "none (leader)", "Repeat the leader (" + (ls.delta ? "median delta" : "median") + " " + ls.median.toFixed(3) + " s" + (ls.delta ? " vs the other car" : "") + ", " + ls.n + " run(s))", nl]], left = BUDGET - nl;
@@ -1342,15 +1343,20 @@ var FX = {}; FACTS_HEADER.forEach(function (h, i) { FX[h] = i; });
 function sum_(a) { return a.reduce(function (x, y) { return x + y; }, 0); }
 function r3_(x) { return Math.round(x * 1000) / 1000; }
 function isTime_(t) { return t !== null && t !== undefined && t !== "" && isFinite(Number(t)) && Number(t) > 0; }
+var IMPOSSIBLE_LAP_ = 0.5;   // a lap shorter than this share of the car's median lap cannot be driven
+function impossible_(times) {   // true when any lap is shorter than IMPOSSIBLE_LAP_ of the median: the race total cannot be trusted
+  var v = times.filter(function (t) { return isTime_(t); }).map(Number); if (v.length < 3) return false;
+  var m = med_(v); return v.some(function (x) { return x < IMPOSSIBLE_LAP_ * m; });
+}
 function clean_(times) {   // port of clean() in pll_ranked_core.js: lap 1 (standing start) and laps much slower than the stint (a pit lap, being held up) are left out
   var pts = [], dropped = [];
   times.forEach(function (t, i) { if (i > 0 && isTime_(t)) pts.push([i + 1, Number(t)]); });
   if (times.length && times[0] !== null && times[0] !== undefined && times[0] !== "") dropped.push(1);
   if (pts.length >= 3) {
     for (var rep = 0; rep < 2; rep++) {
-      var vs = pts.map(function (p) { return p[1]; }), m = med_(vs), mad = med_(vs.map(function (x) { return Math.abs(x - m); })), lim = m + Math.max(3 * 1.4826 * mad, 0.03 * m);
-      var keep = pts.filter(function (p) { return p[1] <= lim; });
-      pts.forEach(function (p) { if (p[1] > lim) dropped.push(p[0]); });
+      var vs = pts.map(function (p) { return p[1]; }), m = med_(vs), mad = med_(vs.map(function (x) { return Math.abs(x - m); })), lim = m + Math.max(3 * 1.4826 * mad, 0.03 * m), lo = IMPOSSIBLE_LAP_ * m;
+      var keep = pts.filter(function (p) { return p[1] <= lim && p[1] >= lo; });   // alpha.82: a lap under half the usual time is a recording glitch, not a fast lap
+      pts.forEach(function (p) { if (p[1] > lim || p[1] < lo) dropped.push(p[0]); });
       if (keep.length === pts.length) break;
       pts = keep;
     }
@@ -1373,7 +1379,7 @@ function factsOf_(raw, key, tail, map) {
   var j = typeof raw === "string" ? JSON.parse(raw) : raw; tail = tail || [];
   var mine = (j.times || []).map(function (x) { return isTime_(x) ? Number(x) : null; }), cm = clean_(mine), others = j.others || {};
   var oc = Object.keys(others).map(function (n) { var t = (others[n] || []).map(function (x) { return isTime_(x) ? Number(x) : null; }); return { t: t, c: clean_(t) }; });
-  var laps = Number(j.laps) || mine.length, total = function (t) { var v = t.filter(function (x) { return x; }); return laps > 0 && v.length === laps ? sum_(v) : null; };
+  var laps = Number(j.laps) || mine.length, total = function (t) { var v = t.filter(function (x) { return x; }); return laps > 0 && v.length === laps && !impossible_(v) ? sum_(v) : null; };   // alpha.82: a race with an impossible lap has no usable total
   var myTot = total(mine), otTot = oc.map(function (o) { return total(o.t); }).filter(function (x) { return x !== null; });
   var oMed = oc.map(function (o) { return o.c.median; }).filter(function (x) { return x !== null; });
   var raceDelta = myTot !== null && otTot.length ? r3_(myTot - med_(otTot)) : "", cleanDelta = cm.median !== null && oMed.length ? r3_(cm.median - med_(oMed)) : "";
@@ -1708,18 +1714,24 @@ function knownMaps_(ss, recorded, plan) {   // every map name the workbook has h
   if (intel && intel.getLastRow() >= 2) intel.getRange(2, 1, intel.getLastRow() - 1, 1).getValues().forEach(function (r) { add(r[0]); });
   return out;
 }
+function releasedBest_(st) {   // a Release row (alpha.82: the Key builds tab follows it) -> the same shape as the Map guide's best build
+  var p = String(st.key || "").split("|");
+  return { key: st.key, n: st.runs || 0, median: st.avg === null || st.avg === undefined ? null : st.avg, thin: false, released: st.rel || 1, car: p.slice(0, 4), driver: p.slice(4, 10), crew: p.slice(12, 16), tyre: tyreText_(p[10]), fuelLaps: p[11] || "", chassis: p[16] || "", strategy: p[17] || "", pace: p[18] || "", defend: p[19] || "" };
+}
 function keyBuildRows_(ss, list) {
-  var plan = planCounts_(ss), byMap = {}, sg = function (x) { return x === null || x === undefined ? "" : (x > 0 ? "+" : "") + x; };
+  var plan = planCounts_(ss), byMap = {}, sg = function (x) { return x === null || x === undefined ? "" : (x > 0 ? "+" : "") + x; }, relState = {};
+  try { relState = releaseState_(ss, REL_TAB) || {}; } catch (eR) {}   // the dry release is the one ranking the app and the Ranked tab use; this tab shows the same build
   list.forEach(function (m) { byMap[mapKey_(m.map)] = m; });
   var rows = knownMaps_(ss, list.map(function (m) { return m.map; }), plan).map(function (name) {
-    var m = byMap[mapKey_(name)], g = m && m.g, pc = plan[mapKey_(name)], best = g && g.best;
-    var status = best ? (best.thin ? "Provisional" : "Key build ready") : (g && g.runs ? "Testing" : (pc && pc.done + pc.waiting ? "Planned" : "Not tested yet"));
+    var m = byMap[mapKey_(name)], g = m && m.g, pc = plan[mapKey_(name)], best = g && g.best, rs = relState[mapKey_(name) + "|dry"], released = !!(rs && rs.key);
+    if (released) best = releasedBest_(rs);   // the released dry build, not the older Map guide ranking
+    var status = best ? (released ? "Key build ready" : "Provisional") : (g && g.runs ? "Testing" : (pc && pc.done + pc.waiting ? "Planned" : "Not tested yet"));
     var tyre = function (L) { var t = g && g.tyres.filter(function (x) { return x.laps === L; })[0]; return t && t.best ? t.best + (t.verdict === "clear" ? "" : " (" + t.verdict + ")") : (g && g.runs ? "?" : ""); };
     var wx = g ? g.lapWeather.filter(function (w) { return w.best; }).map(function (w) { return w.state + ": " + w.best; }).concat(g.changes.filter(function (c) { return c.best; }).map(function (c) { return c.path.replace(/>/g, " then ") + ": " + c.best; })).join("; ").slice(0, 240) : "";
     return { rank: KEY_ORDER_[status], name: name, cells: [name, status, g ? g.runs + " runs / " + g.races + " races" : "", pc ? pc.done + " done, " + pc.waiting + " waiting" : "",
       best ? best.car.join(" / ") : "", best ? best.driver.join(" / ") : "", best ? crewTxt_(best.crew) : "", best ? best.tyre || "?" : "", best ? best.fuelLaps || "auto" : "",
       best ? [best.chassis, best.strategy, best.pace, best.defend].map(function (x) { return x || "?"; }).join(" / ") : "", tyre(4), tyre(6), tyre(8), tyre(10), wx,
-      best ? "n=" + best.n + ", median " + sg(best.median) + " s" : "", best ? best.key : "", Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm")] };
+      best ? (released ? "Release " + best.released + ": n=" + best.n + ", " + sg(best.median === null ? null : r3_(best.median)) + " s/lap vs the other car" : "Not released yet: n=" + best.n + ", median " + sg(best.median) + " s") : "", best ? best.key : "", Utilities.formatDate(new Date(), "UTC", "yyyy-MM-dd HH:mm")] };
   });
   rows.sort(function (a, b) { return a.rank - b.rank || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1); });
   return rows.map(function (r) { return r.cells; });
@@ -1846,13 +1858,14 @@ function writeLadderTab_(ss) {
 function refreshViews_(ss, warns) {   // the Map guide, Key builds, Release tabs, Leaders, Findings tabs, Requests tab, the weather backfill and the Ladder tab from one read of the facts; each one's failure is reported on its own and never blocks the others
   var facts = readFacts_(ss).rows, list = mapListFor_(facts), eng = null, rel = null;
   try { writeGuideTab_(ss, list); } catch (e1) { warns.push("guide: " + e1); }
-  try { writeKeysTab_(ss, list); } catch (e2) { warns.push("key builds: " + e2); }
   try { eng = engineAll_(ss, facts); } catch (e0) { warns.push("engine: " + e0); }
   if (eng) {
     try { rel = writeReleaseTab_(ss, eng); } catch (e6) { warns.push("release: " + e6); }
+    try { writeKeysTab_(ss, list); } catch (e2) { warns.push("key builds: " + e2); }   // after the Release tab, so it shows the build just released
     try { writeLeadersTab_(ss, facts, eng, rel && rel.text); } catch (e3) { warns.push("leaders: " + e3); }
     try { writeFindings_(ss, eng); } catch (e7) { warns.push("findings: " + e7); }
   }
+  if (!eng) { try { writeKeysTab_(ss, list); } catch (e2b) { warns.push("key builds: " + e2b); } }
   try { ensureRequestsTab_(ss); } catch (e4) { warns.push("requests: " + e4); }
   try { backfillWeather_(ss, facts); } catch (e5) { warns.push("weather backfill: " + e5); }
   if (eng) { try { closeCalls_(ss, eng); } catch (e8) { warns.push("close calls: " + e8); } }

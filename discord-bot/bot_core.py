@@ -121,6 +121,91 @@ def cmd_next_race(opts, data):
     return reply(embeds=[{"title": "Next races", "description": "\n".join(lines), "color": COLORS["warn"]}])
 
 
+def _find_driver(name, rows):
+    """One OVR row for a typed name: an exact match (any capitals), else the only name that starts with it. None when there is none or it is not unique."""
+    n = str(name or "").strip().lower()
+    if not n:
+        return None
+    exact = [r for r in rows if str(r["Driver"]).strip().lower() == n]
+    if exact:
+        return exact[0]
+    part = [r for r in rows if str(r["Driver"]).strip().lower().startswith(n)]
+    return part[0] if len(part) == 1 else None
+
+
+def _f(x):
+    try:
+        return float(x)
+    except (TypeError, ValueError):
+        return None
+
+
+# what the head-to-head scores: lower is better for all three (a better rank is a smaller number, a better composite and daily average are smaller too)
+CHALLENGE_STATS = (("Rank", "Rank"), ("Composite", "Composite"), ("Daily AVG", "Daily average place"))
+
+
+def cmd_challenge(opts, data):
+    rows = ovr_rows(data.ovr())
+    a, b = _find_driver(opts.get("driver1"), rows), _find_driver(opts.get("driver2"), rows)
+    if not a or not b:
+        which = opts.get("driver1") if not a else opts.get("driver2")
+        return reply(f"I could not find one driver called **{which}**. Use the name from the league tables.", private=True)
+    if a is b:
+        return reply("Pick two different drivers for a head-to-head.", private=True)
+    wins = {"a": 0, "b": 0}
+    lines = []
+    for key, label in CHALLENGE_STATS:
+        x, y = _f(a.get(key)), _f(b.get(key))
+        if x is None or y is None:
+            continue
+        digits = 0 if key == "Rank" else 2
+        mark = "🤝"
+        if x < y:
+            wins["a"] += 1
+            mark = "◀"
+        elif y < x:
+            wins["b"] += 1
+            mark = "▶"
+        lines.append(f"{mark} **{label}**: {_num(x, digits)} vs {_num(y, digits)}")
+    if not lines:
+        return reply("There is not enough data on those two drivers to compare yet.", private=True)
+    na, nb = a["Driver"], b["Driver"]
+    verdict = f"**{na}** takes it {wins['a']}-{wins['b']}!" if wins["a"] > wins["b"] else f"**{nb}** takes it {wins['b']}-{wins['a']}!" if wins["b"] > wins["a"] else "Dead level. A rematch is needed."
+    return reply(embeds=[{"title": f"{na} vs {nb}", "description": "\n".join(lines) + "\n\n" + verdict + "\nA smaller number is better in each row.",
+                          "color": COLORS["brand"], "footer": {"text": f"{a.get('Team', '')} vs {b.get('Team', '')}"}}])
+
+
+def comeback_rows(grid, kind="Ladder", n=5):
+    """The n biggest saved comebacks of one kind from the Comebacks tab (header row first), without a hidden team."""
+    if not grid:
+        return []
+    head = [str(c).strip() for c in grid[0]]
+    hid = {t.lower() for t in hidden_teams()}
+    out = []
+    for r in grid[1:]:
+        row = dict(zip(head, list(r) + [""] * (len(head) - len(r))))
+        gain = _f(row.get("Places gained"))
+        if gain is None or str(row.get("Kind", "")).strip().lower() != kind.lower() or not str(row.get("Driver", "")).strip() or str(row.get("Team", "")).strip().lower() in hid:
+            continue
+        row["gain"] = int(gain)
+        out.append(row)
+    out.sort(key=lambda x: -x["gain"])
+    return out[:n]
+
+
+def cmd_comeback(opts, data):
+    kind = str(opts.get("category") or "ladder").lower()
+    if kind == "daily":
+        return reply("Daily comebacks are not tracked yet: the daily results carry finishing places but no starting position. Ladder comebacks are.", private=True)
+    top = comeback_rows(data.comebacks(), "Ladder")
+    if not top:
+        return reply("No ladder comebacks saved yet. They appear after drivers sync in the app.", private=True)
+    medals = ["🥇", "🥈", "🥉"]
+    lines = [f"{medals[i] if i < 3 else '`' + str(i + 1) + '`'} **{r['Driver']}** ({r.get('Team', '')}) · +{r['gain']} places · P{int(_f(r.get('From')) or 0)} to P{int(_f(r.get('To')) or 0)}" + (f" · {r['Track']}" if str(r.get("Track", "")).strip() else "")
+             for i, r in enumerate(top)]
+    return reply(embeds=[{"title": "Best ladder comebacks", "description": "\n".join(lines), "color": COLORS["good"], "footer": {"text": "Places gained in one round: qualifying place minus finishing place"}}])
+
+
 # ------------------------------------------------------------ claim codes (/link)
 def new_code():
     return "".join(secrets.choice(ALPHABET) for _ in range(8))
@@ -166,6 +251,10 @@ def handle(interaction, data):
             return cmd_next_race(opts, data)
         if name == "link":
             return cmd_link(interaction, data)
+        if name == "challenge":
+            return cmd_challenge(opts, data)
+        if name == "comeback":
+            return cmd_comeback(opts, data)
     return reply("I do not know that command.", private=True)
 
 
@@ -175,4 +264,8 @@ COMMANDS = [
     {"name": "rank", "description": "Look up one driver", "options": [{"type": 3, "name": "driver", "description": "Driver name as in the league tables", "required": True}]},
     {"name": "next-race", "description": "When the next daily race opens"},
     {"name": "link", "description": "Get a one-time code to claim your driver profile in the PLL Assistant app"},
+    {"name": "challenge", "description": "Head-to-head: two drivers, scored on rank, composite and daily average", "options": [
+        {"type": 3, "name": "driver1", "description": "First driver", "required": True}, {"type": 3, "name": "driver2", "description": "Second driver", "required": True}]},
+    {"name": "comeback", "description": "The biggest places gained in one round", "options": [{"type": 3, "name": "category", "description": "Ladder (default) or Daily", "required": False,
+        "choices": [{"name": "Ladder", "value": "ladder"}, {"name": "Daily", "value": "daily"}]}]},
 ]

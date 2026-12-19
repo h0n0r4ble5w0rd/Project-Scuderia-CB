@@ -21,6 +21,7 @@ import urllib.request
 API = "https://discord.com/api/v10"
 DRIVER_ROLE = "Driver"
 TEAM_ROLES = ("Edge", "BMW", "Carbon", "Ferrari", "Snow")
+LEAD_ROLES = ("Principal", "Engineer")   # the game roles that count as leadership
 MIN_DRIVERS = 3          # a roster smaller than this is a failed sheet read, not a league: nothing is changed
 MAX_CHANGES = 250        # role changes in one run, at most (the next run carries on)
 MAX_REMOVE_SHARE = 0.5   # more than this share of the matched drivers losing a team role at once looks like a broken roster: stop unless --force
@@ -42,10 +43,34 @@ def member_names(m):
     return {n for n in (norm(m.get("nick")), norm(u.get("global_name")), norm(u.get("username"))) if n}
 
 
-def plan(roster, members, role_ids, aliases=()):
+def lead_role(team):
+    """'Edge' -> 'Edge Leadership'."""
+    return f"{team} Leadership"
+
+
+def parse_leaders(rows, roster):
+    """Rows of the Team Handles tab (Our team | In-game team | Team page | Handle | Team role | Level | Roster driver | Handle status) -> (teams, {driver: team}).
+    teams: every team that has at least one row, so its leadership roles may be changed. The dict holds each roster driver who is Principal or Engineer of the team
+    the roster puts them in (a Principal row filed under another team does not count)."""
+    by_name = {norm(d): d for d in roster}
+    teams, leaders = set(), {}
+    for r in rows or []:
+        r = list(r) + [""] * (8 - len(r))
+        team = team_role(r[0])
+        if not team:
+            continue
+        teams.add(team)
+        d = by_name.get(norm(r[6]))
+        if d and str(r[4]).strip().title() in LEAD_ROLES and team_role(roster[d]) == team:
+            leaders[d] = team
+    return teams, leaders
+
+
+def plan(roster, members, role_ids, aliases=(), leaders=None):
     """What to change. roster: {driver: team}. members: Discord guild member objects. role_ids: {role name: id} for the server.
     aliases: rows (driver, Discord ID or name). Returns {add: [(user_id, driver, role)], remove: [...], matched, unmatched, ambiguous, unknown_team, missing_roles}.
-    Nothing is decided for a member that fits two drivers, or a driver that two members claim (unless exactly one of them is named by Discord ID in the aliases)."""
+    Nothing is decided for a member that fits two drivers, or a driver that two members claim (unless exactly one of them is named by Discord ID in the aliases).
+    leaders: None (leadership roles are left alone) or (teams, {driver: team}) from parse_leaders."""
     out = {"add": [], "remove": [], "matched": 0, "unmatched": 0, "ambiguous": [], "unknown_team": [], "missing_roles": []}
     by_name = {}
     for d in roster:
@@ -96,6 +121,19 @@ def plan(roster, members, role_ids, aliases=()):
         for role in TEAM_ROLES:
             if role != want_team and role in role_ids and role_ids[role] in have:
                 out["remove"].append((uid, d, role))
+        if leaders is not None:
+            lead_teams, lead_of = leaders
+            want_lead = lead_role(want_team) if lead_of.get(d) == want_team and want_team in lead_teams else None
+            if want_lead:
+                if want_lead not in role_ids:
+                    if want_lead not in out["missing_roles"]:
+                        out["missing_roles"].append(want_lead)
+                elif role_ids[want_lead] not in have:
+                    out["add"].append((uid, d, want_lead))
+            for t in TEAM_ROLES:
+                lr = lead_role(t)
+                if lr != want_lead and t in lead_teams and lr in role_ids and role_ids[lr] in have:
+                    out["remove"].append((uid, d, lr))
     return out
 
 
@@ -169,10 +207,10 @@ def check_safe(roster, result, force=False):
     return ""
 
 
-def sync(api, roster, aliases=(), dry_run=False, force=False):
+def sync(api, roster, aliases=(), dry_run=False, force=False, leaders=None):
     """One full pass. Returns a summary dict (no Discord ids, no tokens)."""
     role_ids = api.roles()
-    result = plan(roster, api.members(), role_ids, aliases)
+    result = plan(roster, api.members(), role_ids, aliases, leaders)
     why = check_safe(roster, result, force)
     summary = {"matched": result["matched"], "unmatched": result["unmatched"], "ambiguous": result["ambiguous"], "unknown_team": result["unknown_team"],
                "missing_roles": result["missing_roles"], "to_add": len(result["add"]), "to_remove": len(result["remove"]), "stopped": why, "dry_run": dry_run,
@@ -198,6 +236,18 @@ def read_sheets(env=os.environ):
     return roster, aliases
 
 
+def read_leaders(roster, env=os.environ):
+    """(teams, {driver: team}) from the Team Handles tab of PLLStats, or None when the tab cannot be read (leadership roles are then left alone)."""
+    try:
+        import gspread
+        gc = gspread.service_account_from_dict(json.loads(env["GCP_SERVICE_ACCOUNT_JSON"]))
+        rows = gc.open_by_key(env["PLLSTATS_ID"]).values_batch_get(["'Team Handles'!A2:H400"])["valueRanges"][0].get("values", [])
+    except Exception:
+        return None
+    teams, leaders = parse_leaders(rows, roster)
+    return (teams, leaders) if teams else None
+
+
 def main(argv, env=os.environ):
     dry, force = "--dry-run" in argv, "--force" in argv
     for k in ("DISCORD_BOT_TOKEN", "DISCORD_GUILD_ID", "GCP_SERVICE_ACCOUNT_JSON", "PLLSTATS_ID"):
@@ -206,7 +256,7 @@ def main(argv, env=os.environ):
             return 0
     try:
         roster, aliases = read_sheets(env)
-        s = sync(Discord(env["DISCORD_BOT_TOKEN"], env["DISCORD_GUILD_ID"]), roster, aliases, dry, force)
+        s = sync(Discord(env["DISCORD_BOT_TOKEN"], env["DISCORD_GUILD_ID"]), roster, aliases, dry, force, read_leaders(roster, env))
     except urllib.error.HTTPError as e:
         hint = {401: "the bot token was refused", 403: "the bot may not read the member list: switch on the Server Members Intent in the Developer Portal"}.get(e.code, f"Discord answered {e.code}")
         print(f"Role sync failed: {hint}.")

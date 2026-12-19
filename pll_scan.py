@@ -194,10 +194,23 @@ def _row_of(rows, driver):
     return next((i + 1 for i, row in enumerate(rows) if i > 0 and row and str(row[0]).strip().lower() == driver.strip().lower()), None)
 
 
-def plan_ballast(rows, driver, today, new=None, old=None):
+def ballast_applies(next_race, now):
+    """The day a ballast reading taken from the garage page counts for. The garage shows the ballast the NEXT race will carry, so it counts for today while
+    that race is still ahead (a reading taken before the Daily counts for the same day) and for tomorrow once it has gone. now = a UTC datetime.
+    When the race time is missing or unreadable, the same rule as a hand-typed reading applies: it goes in tomorrow's column."""
+    today = now.date()
+    m = re.match(r"^\s*(\d{1,2}):(\d{2})", str((next_race or {}).get("time_utc") or ""))
+    if m and int(m[1]) < 24 and int(m[2]) < 60 and (int(m[1]), int(m[2])) > (now.hour, now.minute):
+        return today
+    return today + dt.timedelta(days=1)
+
+
+def plan_ballast(rows, driver, today, new=None, old=None, auto=False):
     """Cells to write on the Ballast tab. rows = the tab as read; new/old = (value, applies_on date) records.
     A new reading goes in the column of its applies_on date (the day after the day it was read). Later blank days up to tomorrow get the eased value,
     or 0 when there is no reading. Cells that hold something other than the old easing chain are never touched.
+    auto=True (a reading taken from the game's garage page): the new cell is only written when it is blank, equals the value already, or holds the easing
+    chain of the old reading. A number someone typed by hand is never replaced.
     Returns (writes, notes) with writes = [{row, col, value}]."""
     if not rows:
         return [], ["The Ballast tab could not be read."]
@@ -205,14 +218,20 @@ def plan_ballast(rows, driver, today, new=None, old=None):
     if r is None:
         return [], [f"{driver} is not on the Ballast tab."]
     cols = {_hdr_date(h): i + 1 for i, h in enumerate(rows[0]) if _hdr_date(h)}
-    rec = new or old
     writes, notes = [], []
     cur = lambda c: (str(rows[r - 1][c - 1]).strip() if len(rows[r - 1]) >= c else "")
     if new:
         c = cols.get((new[1].month, new[1].day))
         if c is None:
             return [], [f"No {new[1].month}-{new[1].day} column on the Ballast tab yet."]
-        writes.append({"row": r, "col": c, "value": new[0]})
+        have = cur(c)
+        chain = old and (new[1] - old[1]).days >= 1 and _same(have, ease(old[0], (new[1] - old[1]).days))
+        if auto and have != "" and not _same(have, new[0]) and not chain:
+            notes.append("Left the number already typed in for that day.")
+            new = None   # the rest of the chain follows the old reading
+        elif not (auto and _same(have, new[0])):
+            writes.append({"row": r, "col": c, "value": new[0]})
+    rec = new or old
     end = today + dt.timedelta(days=1)
     for (m, d_), c in sorted(cols.items(), key=lambda kv: kv[1]):
         try:

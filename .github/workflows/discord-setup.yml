@@ -1,0 +1,54 @@
+name: Discord setup
+# Run by hand from the Actions tab. Every box left alone is a dry run that only prints what it WOULD do.
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Really do it (leave off for a dry run that only prints the plan)"
+        type: boolean
+        default: false
+      recolor:
+        description: "Also recolour the existing roles to the team palette"
+        type: boolean
+        default: false
+      prune:
+        description: "Only list the channels renamed to zxy (and delete the ids below, if you typed any and ticked Really do it)"
+        type: boolean
+        default: false
+      delete_ids:
+        description: "Channel ids to delete, comma separated, copied from the zxy list. Only ids on that list are ever deleted."
+        type: string
+        default: ""
+      delete_team_lead:
+        description: "Delete the retired Team Lead role (needs Really do it)"
+        type: boolean
+        default: false
+concurrency:
+  group: discord-setup
+  cancel-in-progress: false
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Run the setup script
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_GUILD_ID: ${{ secrets.DISCORD_GUILD_ID }}
+          APPLY: ${{ inputs.apply }}
+          RECOLOR: ${{ inputs.recolor }}
+          PRUNE: ${{ inputs.prune }}
+          DELETE_IDS: ${{ inputs.delete_ids }}
+          DELETE_TEAM_LEAD: ${{ inputs.delete_team_lead }}
+        run: |
+          if ! [[ "$DELETE_IDS" =~ ^[0-9,\ ]*$ ]]; then echo "delete_ids may only hold numbers, commas and spaces"; exit 1; fi
+          args=()
+          [ "$APPLY" = "true" ] && args+=(--apply)
+          [ "$RECOLOR" = "true" ] && args+=(--recolor)
+          [ "$PRUNE" = "true" ] && args+=(--prune)
+          [ -n "$DELETE_IDS" ] && args+=(--delete-ids "$DELETE_IDS")
+          [ "$DELETE_TEAM_LEAD" = "true" ] && args+=(--delete-team-lead)
+          python tools/discord_setup.py "${args[@]}"

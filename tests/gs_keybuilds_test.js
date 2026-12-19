@@ -160,4 +160,20 @@ const dataRows = (bk) => tab(bk, "Key builds").slice(3);   // the non-blank rows
   assert.strictEqual(dataRows(bk).length, 1);
   console.log("unreachable PLLStats: ok");
 })();
+(() => {
+  // 9. (alpha.82) the Key builds tab shows the build the Release tab released, not the older Map guide ranking
+  const bk = world(), S = load(bk);
+  ["R1", "R2", "R3"].forEach((r, i) => S.writeRuns_(runBody({ race: r, c: "soft" }, i + 1)));
+  S.keysAction_({});
+  const rel = bk.getSheetByName("Release"), hr = rel.rows.findIndex(r => r[0] === "Map"), kc = rel.rows[hr].indexOf("Setup key"); assert.ok(kc > 0, "Release has a Setup key column");
+  const relKey = rel.rows[hr + 1][kc], kb = dataRows(bk).filter(r => /Albert/.test(r[0]))[0];
+  assert.ok(relKey, "a build was released"); assert.strictEqual(kb[16], relKey, "same build as Release"); assert.strictEqual(kb[1], "Key build ready"); assert.ok(/^Release 1: n=3, /.test(kb[15]), kb[15]);
+  const other = relKey.split("|"); other[0] = "9"; other[1] = "5"; rel.rows[hr + 1][kc] = other.join("|");   // the Release tab now names another setup
+  S.writeKeysTab_(bk, S.mapListFor_(S.readFacts_(bk).rows));
+  const kb2 = dataRows(bk).filter(r => /Albert/.test(r[0]))[0]; assert.strictEqual(kb2[16], other.join("|"), "Key builds follows the Release row"); assert.strictEqual(kb2[4], "9 / 5 / 1 / 1");
+  // a map with runs but no release yet shows its guide build as Provisional, never as ready
+  const bk3 = world(), S3 = load(bk3); S3.writeRuns_(runBody({ race: "R1", c: "soft" }, 1)); S3.writeRuns_(runBody({ race: "R2", c: "soft" }, 2));
+  S3.writeKeysTab_(bk3, S3.mapListFor_(S3.readFacts_(bk3).rows)); const kb3 = dataRows(bk3).filter(r => /Albert/.test(r[0]))[0]; assert.strictEqual(kb3[1], "Provisional"); assert.ok(/^Not released yet/.test(kb3[15]), kb3[15]);
+  console.log("key builds follow the release: ok");
+})();
 console.log("KEYBUILDS ALL OK");

@@ -1,9 +1,17 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.81"
+BETA_VERSION = "1.0-alpha.82"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.82", tag="ALPHA", date="Dec 19", series="1.0 Alpha", title="My garage, a first-login guide, and steadier testing",
+         added=["**My garage:** one page under Build that takes you through car, driver, cards, then daily and ballast, with your next upgrade and a rough time until you can afford it.",
+                "**First-login guide:** a short walk-through the first time you sign in. Open it again any time from the account menu.",
+                "**Ballast and Group A:** a sync now fills in your ballast by itself and works out from your recent ladder rounds whether pit upgrades are worth suggesting. You can still decide this yourself.",
+                "**Comebacks:** the biggest places gained in one ladder round are kept for each driver.",
+                "**Driver skills:** the page shows which skill to raise next."],
+         fixed=["A setup that already has plenty of runs is no longer repeated again and again in testing, and impossible lap times are ignored."],
+         improved=["Key builds follow the released dry build.", "Planner: pit upgrades are left out for drivers who rarely reach the main group."]),
     dict(v="1.0-alpha.81", tag="ALPHA", date="Dec 15", series="1.0 Alpha", title="Maps with no pit lane can be tested",
          added=["**Testing:** a map with no pit lane (no pit crew upgrades, no tyre or fuel plan) is now tested at any race length. The runner no longer refuses it for having no pit crew, and the sheet plans only car, driver and tactics changes there."],
          fixed=["Test rows for maps with no pit lane stayed untested because the runner refused any race that was not four laps. They run now.",

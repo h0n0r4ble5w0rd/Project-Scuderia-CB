@@ -44,6 +44,9 @@ class Data:
     def teams(self):
         return cached("teams", 60, lambda: _gc().open_by_key(os.environ["PLLTRACK_ID"]).values_batch_get(["Teams!A4:I9"])["valueRanges"][0].get("values", []))
 
+    def comebacks(self):
+        return cached("comebacks", 120, lambda: _gc().open_by_key(os.environ["PLLSTATS_ID"]).values_batch_get(["Comebacks!A1:I400"])["valueRanges"][0].get("values", []))
+
     def daily_time(self):
         def get():
             try:

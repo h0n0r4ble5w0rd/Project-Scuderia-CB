@@ -380,7 +380,7 @@ def test_testloop_plan_scope():
     assert len(T.stable(short)) == 4                                                                   # too few steady runs: every run counts
     plan = T.plan_round(runs, [], map_name="M")
     rows = [r for r in plan if not str(r[5]).startswith("Waiting")]
-    assert len(rows) <= T.BUDGET and [r[2] for r in rows].count(base) == 1                             # 20 runs on the leader: it is repeated once
+    assert len(rows) <= T.BUDGET and [r[2] for r in rows].count(base) == 0                             # 20 runs on the leader: past LEAD_CAP (16) it is not repeated at all, the budget goes to the others
     assert [r[2] for r in rows].count(alt) == 2 and any(r[4].startswith("Follow-up") and r[3] == "Engine 7 to 6, Aero 1 to 2" for r in rows)   # the promising setup (two runs) is run again, twice
     counts = {}
     for r in rows:
@@ -388,7 +388,7 @@ def test_testloop_plan_scope():
     assert all(c == 2 for k, c in counts.items() if k != base) and len(counts) >= 6                    # every other setup gets 2 runs, and there are many of them
     whys = " ".join(r[4] for r in rows)
     assert "Challenger:" in whys and "Experiment:" in whys                                             # one-input changes and bigger experiments
-    assert rows[0][2] == base and len({r[2] for r in rows[:len(counts)]}) == len(counts)               # the first pass runs each setup once before any is repeated
+    assert len({r[2] for r in rows[:len(counts)]}) == len(counts)                                      # the first pass runs each setup once before any is repeated
     kinds = {T._kind(r[3]) for r in rows if r[3] != "none (leader)" and r[4].startswith("Challenger")}
     assert len(kinds) >= 3                                                                            # car, tactics, tyres, pit crew, driver: not one kind only
     ex = T.explore(base)

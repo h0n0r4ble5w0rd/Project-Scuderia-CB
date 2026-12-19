@@ -70,6 +70,11 @@ import pll_garage as PLG
 import pll_sync as PSY
 import pll_driver_page as DP
 import pll_advice as AD
+import pll_income as INC
+import pll_comeback as CB
+import pll_group as GR
+import pll_guide as GD
+import pll_upgrade as UPG
 import pll_charts as CH
 import pll_embed as EMB
 if not (hasattr(L, "parse_effect_map") and hasattr(L, "want_level")):  # a running app can keep an older cached copy of pll_logic after an update
@@ -1089,7 +1094,7 @@ def _load_once():
     ovr_g = _vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0]
     teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I9", "Pairs!F1:O58", "Synergy!A4:E100"])
     core = ["Driver!A1:I400", "Car!A1:Z400", "Car!AA1:AJ100", "Skills!A1:AN400", "Sponsors!A1:AN200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
-    opt = ["Stash!A1:G3000", "Settings!A1:P400"]
+    opt = ["Stash!A1:G3000", "Settings!A1:R400"]
     try:
         got = _vals(stats, core + opt)
     except gspread.exceptions.APIError as e:
@@ -1126,7 +1131,7 @@ def _load_once():
         stash = stash[stash["Driver"].astype(str).str.strip() != ""]
     else:
         stash = pd.DataFrame(columns=["Team", "Driver", "Type", "Name", "Rarity", "Uses", "Updated"])
-    pick = lambda lo, hi: [(list(r) + [""] * 16)[lo:hi] for r in cfg]
+    pick = lambda lo, hi: [(list(r) + [""] * 18)[lo:hi] for r in cfg]
     assign = {r[0].strip(): "".join(ch for ch in r[1].upper() if ch in "EHAR") for r in pick(0, 2)[1:] if r[0].strip()}
     try:  # which car area each card effect helps (editable in the sheet)
         emap = L.parse_effect_map(to_df(pick(6, 9)).to_dict("records"))
@@ -1147,9 +1152,17 @@ def _load_once():
                 ballast_rec[r[0].strip()] = (float(str(r[4]).replace(",", ".")), dt.date.fromisoformat(str(r[5]).strip()))
         except ValueError:
             pass
+    group_rec = {}  # driver -> (rounds in Group A, rounds that showed a group, the day it was saved), written by a sync
+    for i, r in enumerate(pick(10, 18)):
+        try:
+            gs = GR.stored(r[6]) if i and r[0].strip() else None
+            if gs:
+                group_rec[r[0].strip()] = (gs[0], gs[1], dt.date.fromisoformat(str(r[7]).strip()))
+        except ValueError:
+            pass
     ratings = {"Skill": L.card_ratings(skills.to_dict("records")), "Sponsor": L.card_ratings(sponsors.to_dict("records"))}
     scores = CS.score_cards(skills.to_dict("records"), sponsors.to_dict("records"))   # one 0-100 score and rank per card and rarity (pll_cardscore)
-    return OFF.strip(dict(stamp=_stamp(ovr_g), ballast_rec=ballast_rec, handles=handles, sells=sells, emap=emap, ratings=ratings, scores=scores, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
+    return OFF.strip(dict(stamp=_stamp(ovr_g), ballast_rec=ballast_rec, group_rec=group_rec, handles=handles, sells=sells, emap=emap, ratings=ratings, scores=scores, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
                           skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign, stash=stash), HIDDEN_TEAMS)
 
 
@@ -1803,6 +1816,115 @@ def plan_html(steps, stages, group_a):
     st.markdown(card + '<div class="pstages">' + "".join(chips) + "</div>", unsafe_allow_html=True)
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def _inv_rows():
+    """The PLL Inventory tab (one row per change of a synced game account), read at most every 5 minutes. [] when it cannot be read."""
+    try:
+        return book("PLLSTATS_ID").worksheet("PLL Inventory").get_values("A2:R4000")
+    except Exception:
+        return []
+
+
+def upgrade_eta_block(d, name, steps):
+    """Under the planner's list: when each of the next upgrades becomes affordable, from the balance history of this driver's synced game account.
+    Hidden until there are enough clean readings; a change of more than 500 coins in a day (a purchase or a chest) is never counted as income."""
+    if not steps:
+        return
+    pts, last = INC.for_driver(_inv_rows(), name)
+    est = INC.income(pts)
+    with st.container(border=True):
+        st.markdown("**How long until you can afford them**")
+        if not last:
+            st.caption("Sync this driver's game account (Profile, Account) and the app will start keeping a balance history to estimate this.")
+            return
+        st.caption(f"You had {last[1]:,} coins at the last sync ({last[0]:%-m-%-d}). " + UPG.eta_line(est, len(pts)))
+        if est:
+            rows = UPG.eta_rows(steps, last[1], est, 5)
+            st.dataframe(pd.DataFrame([{"Upgrade": r["Upgrade"], "Cost": f"{r['Coins']:,.0f}", "All of the list up to here": f"{r['Running total']:,.0f}", "Affordable": r["When"]} for r in rows]),
+                         hide_index=True, width="stretch")
+            st.caption("Assumes you buy in the order of the list and your income stays about the same. It is an estimate, not a promise.")
+
+
+def driver_focus_card(d, name):
+    """Which driver stat to raise next: one category at a time, in the league's order."""
+    stats, _ = driver_stats(d, name)
+    f = UPG.focus(stats, UPG.DRIVER_ORDER)
+    with st.container(border=True):
+        if not stats:
+            st.caption("No driver stats on file yet. Sync your game account and they fill in.")
+        elif not f:
+            st.markdown("**Driver stats: every category is at 10.**")
+        else:
+            st.markdown(f"**Work on {f['name']} next** ({f['level']} of {UPG.CAP}, {f['left']} to go)")
+            st.caption("One category at a time, in this order: " + ", ".join(UPG.DRIVER_ORDER) + "." + (f" Then {f['next']}." if f["next"] else ""))
+
+
+def garage_strip(d, name):
+    """The four steps of My garage with where this driver stands in each."""
+    cur = car_levels(d, name) or {}
+    mf = UPG.focus(cur, UPG.MAIN_ORDER)
+    stats, _ = driver_stats(d, name)
+    df = UPG.focus(stats, UPG.DRIVER_ORDER)
+    rec = d.get("ballast_rec", {}).get(name)
+    cols = st.columns(4)
+    cols[0].metric("1 · Build", "Mains at 10" if (cur and not mf) else (f"{mf['name']} {mf['level']}/10" if mf else "No car data"))
+    cols[1].metric("2 · Driver", "All at 10" if (stats and not df) else (f"{df['name']} {df['level']}/10" if df else "No stats"))
+    cols[2].metric("3 · Cards", "Loadout and stash")
+    cols[3].metric("4 · Daily and ballast", f"{rec[0]:g}" if rec else "No reading", f"for {rec[1]:%-m-%-d}" if rec else None, delta_color="off")
+
+
+GARAGE_STEPS = ["1 · Build", "2 · Driver", "3 · Cards", "4 · Daily and ballast"]
+
+
+def my_garage(d, name, pairs, mine_drivers, view_only):
+    """One guided page for everything a driver keeps up to date, in the order the league settled on: build, driver, cards, then daily and ballast.
+    Each step is the same editor as before (so it writes to the same sheets); this page only puts them in order and says what to do next."""
+    st.caption("Everything here is filled in by Sync now (Profile, Account). Use these pages only to correct something or to plan the next upgrade.")
+    garage_strip(d, name)
+    step = st.radio("Step", GARAGE_STEPS, horizontal=True, key=f"garage_step_{name}", label_visibility="collapsed")
+    if step == GARAGE_STEPS[0]:
+        _profile_section("Car Planner", d, name, pairs, mine_drivers, view_only)
+    elif step == GARAGE_STEPS[1]:
+        _profile_section("Driver Skills", d, name, pairs, mine_drivers, view_only)
+    elif step == GARAGE_STEPS[2]:
+        which = st.radio("Cards", ["Loadout", "Stash"], horizontal=True, key=f"garage_cards_{name}", label_visibility="collapsed")
+        _profile_section(which, d, name, pairs, mine_drivers, view_only)
+    else:
+        rec = d.get("ballast_rec", {}).get(name)
+        st.markdown("**Ballast**")
+        st.caption("Ballast only matters in the Daily. Sync reads it from the game and writes it for you; you only need the box below if the number looks wrong." +
+                   (f" Last reading {rec[0]:g}, counted from {rec[1]:%-m-%-d}." if rec else ""))
+        if view_only:
+            st.caption("🔒 View only for a claimed driver.")
+        else:
+            ballast_panel(d, [name], name)
+        st.markdown("**Daily and ladder results**")
+        st.caption("Your Daily, Vej and ladder finishes are filled in by Sync now as well. Use Profile, Race data to scan them by hand.")
+
+
+def pit_choice(d, name):
+    """Whether the planner includes pit upgrades. Worked out from the driver's last synced ladder rounds (Group A in half of them, a quarter for Edge); a driver can
+    still decide by hand, and one who races garage-car ranked rounds can include them anyway, since those use the garage pit levels too. -> True / False."""
+    rec = d.get("group_rec", {}).get(name)
+    auto = GR.from_stored(rec[0], rec[1], team_of(d, name)) if rec else None
+    with st.container(border=True):
+        st.markdown("**Pit upgrades**")
+        if auto and auto["qualifies"] is not None:
+            st.caption(f"{GR.sentence(auto)} Worked out from your last sync ({rec[2]:%-m-%-d}).")
+            if not st.checkbox("Decide this myself instead", key=f"grpa_ov_{name}"):
+                if auto["qualifies"]:
+                    return True
+                return st.checkbox("I race garage-car ranked rounds (they use my pit levels too)", key=f"grpa_rk_{name}")
+        else:
+            st.caption((GR.sentence(auto) + " " if auto else "") + "Sync your game account and the app works this out by itself. Until then, one quick question:")
+        grp = st.radio("Are you in Group A consistently?", ["Yes", "No"], index=0 if (auto and auto["qualifies"]) else 1, horizontal=True, key=f"grpa_{name}",
+                       help="Pit upgrades only pay off for a player who races in the top group round after round, or in garage-car ranked rounds.")
+        if grp == "No":
+            st.caption("Then the Pit upgrades are left out of the list below.")
+            return st.checkbox("I race garage-car ranked rounds (they use my pit levels too)", key=f"grpa_rk_{name}")
+        return True
+
+
 def tab_planner(d, name):
     st.caption("Edit Current to match the real car: changes are written to the sheet automatically. Edit Target to plan and price upgrades. Mains can go to 20; levels above 10 are dev upgrades.")
     sheet_cur = car_levels(d, name)
@@ -1811,14 +1933,9 @@ def tab_planner(d, name):
         sheet_cur = {p: 0 for p in car_parts(d)}
     parts = list(sheet_cur)
     costs_, combos_ = d["costs"], d["costs"]["combos"]
-    with st.container(border=True):   # the one question the list needs: pit upgrades only pay off for a player who is in the top group every round
-        st.markdown("**Pit upgrades: one quick question**")
-        grp = st.radio("Are you in Group A consistently?", ["Yes", "No"], index=1, horizontal=True, key=f"grpa_{name}",
-                       help="Pit upgrades only pay off for a player who races in the top group round after round.")
-        if grp == "No":
-            st.caption("Then ignore the Pit upgrades for now. They are left out of the list below; switch to Yes once you are in Group A round after round.")
-    steps, stages = AD.priority_plan(costs_, sheet_cur, combos_, d.get("assign"), group_a=grp == "Yes")
-    plan_html(steps, stages, grp == "Yes")
+    grp = pit_choice(d, name)
+    steps, stages = AD.priority_plan(costs_, sheet_cur, combos_, d.get("assign"), group_a=grp)
+    plan_html(steps, stages, grp)
     if steps:
         total_left = steps[-1]["Running total"]
         st.caption(f"{len(steps)} single upgrades left in this list, {total_left:,.0f} coins in all. The first one is the next thing to buy.")
@@ -1827,6 +1944,7 @@ def tab_planner(d, name):
             "Coins": st.column_config.NumberColumn("Coins", format="%d"), "Running total": st.column_config.NumberColumn("Running total", format="%d")})
     else:
         st.success("Nothing left in the list for this car.")
+    upgrade_eta_block(d, name, steps)
     stats_block(d, name)
 
     plans = plans_for(name)
@@ -2563,15 +2681,16 @@ def ballast_catchup(d, drivers):
     return len(ups)
 
 
-def ballast_save(d, driver, value, read_on, before_daily=False):
-    """A reading taken after the Daily goes in the next day's column; one taken before the Daily counts for the same day. Later blank days are eased or zeroed."""
+def ballast_save(d, driver, value, read_on, before_daily=False, applies=None, auto=False):
+    """A reading taken after the Daily goes in the next day's column; one taken before the Daily counts for the same day. Later blank days are eased or zeroed.
+    applies = the column day, when the caller already knows it; auto = a reading copied from the game's garage page: a number typed by hand for that day is kept."""
     need_edit(driver)
     from gspread.utils import rowcol_to_a1
     sh = book("PLLTRACK_ID")
     ws = sh.worksheet("Ballast")
     rows = ws.get_values("A1:BZ400")
-    applies = read_on if before_daily else read_on + dt.timedelta(days=1)
-    w, notes = SC.plan_ballast(rows, driver, dt.date.today(), new=(value, applies), old=d.get("ballast_rec", {}).get(driver))
+    applies = applies or (read_on if before_daily else read_on + dt.timedelta(days=1))
+    w, notes = SC.plan_ballast(rows, driver, dt.date.today(), new=(value, applies), old=d.get("ballast_rec", {}).get(driver), auto=auto)
     if not w:
         return notes or ["Nothing to write."], False
     ws.batch_update([{"range": rowcol_to_a1(x["row"], x["col"]), "values": [[x["value"]]]} for x in w], value_input_option="RAW")
@@ -2583,6 +2702,63 @@ def ballast_save(d, driver, value, read_on, before_daily=False):
         cfg.append_row([""] * 10 + [driver, "", "", "", value, str(applies)], value_input_option="RAW")
     load.clear()
     return notes, True
+
+
+def group_save(d, drv, rounds):
+    """After a sync: how often this driver was in Group A over their latest ladder rounds goes on the Settings tab (columns Q and R), so the planner can leave pit
+    upgrades out by itself. Nothing is written when the league page showed no groups, or when the count has not changed. -> one line for the sync report."""
+    res = GR.assess(rounds, team_of(d, drv))
+    if not res["known"]:
+        return "Group A: the league page showed no groups, nothing saved."
+    rec = d.get("group_rec", {}).get(drv)
+    if rec and (rec[0], rec[1]) == (res["a"], res["known"]):
+        return GR.sentence(res)
+    need_edit(drv)
+    cfg = book("PLLSTATS_ID").worksheet("Settings")
+    if cfg.col_count < 18:   # columns Q and R may not exist yet on a trimmed sheet
+        cfg.add_cols(18 - cfg.col_count)
+    info = d["handles"].get(drv)
+    vals = [f"{res['a']}/{res['known']}", str(dt.date.today())]
+    if info:
+        cfg.batch_update([{"range": "Q1:R1", "values": [["Group A rounds", "Group A saved"]]}, {"range": f"Q{info['row']}:R{info['row']}", "values": [vals]}], value_input_option="RAW")
+    else:
+        cfg.append_row([""] * 10 + [drv, "", "", "", "", ""] + vals, value_input_option="RAW")
+    return GR.sentence(res)
+
+
+def comeback_save(d, drv, rounds):
+    """After a sync: the biggest places gained in one ladder round (qualifying place minus finishing place) go on the Comebacks tab, so the Discord bot can show them.
+    A saved comeback is only replaced by a bigger one. -> one line for the sync report."""
+    cand = CB.best(rounds)
+    if not cand:
+        return "Comeback: no ladder round gained places yet."
+    ws = _tab("Comebacks", CB.HEADER, rows=400)
+    hit = CB.find(ws.get_values("A1:I400"), drv)
+    if hit and cand["gain"] <= hit[1]:
+        return f"Best comeback stays at {hit[1]} places."
+    need_edit(drv)
+    row = CB.row_for(drv, team_of(d, drv), cand, dt.date.today())
+    if hit:
+        ws.update(range_name=f"A{hit[0]}:I{hit[0]}", values=[row], value_input_option="RAW")
+    else:
+        ws.append_row(row, value_input_option="RAW")
+    return f"New best comeback: {cand['gain']} places (P{cand['from']} to P{cand['to']})."
+
+
+def ballast_auto(d, drv, g, now=None):
+    """After a sync: the ballast the garage page shows goes on the Ballast tab, so nobody has to type it. A number someone typed by hand for that day stays.
+    Skipped when the reading is the same one already on record. -> one line for the sync report."""
+    b = g.get("ballast")
+    if not b or b.get("pct") is None:
+        return "Ballast: the game showed none, nothing written."
+    now = now or dt.datetime.now(dt.timezone.utc)
+    applies = SC.ballast_applies(g.get("next_race"), now)
+    val = round(float(b["pct"]), 2)
+    rec = d.get("ballast_rec", {}).get(drv)
+    if rec and abs(rec[0] - val) < 0.005 and rec[1] == applies:
+        return f"Ballast {val:g} was already on record."
+    notes, ok = ballast_save(d, drv, val, applies, True, applies=applies, auto=True)
+    return f"Ballast {val:g} written for {applies:%-m-%-d} from the garage page." if ok else "Ballast: " + (" ".join(notes) or "nothing to write.")
 
 
 def ballast_panel(d, drivers, default):
@@ -2933,14 +3109,17 @@ def reco_loadout(d, name):
 
 def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
     """One profile section (menu layout). A claimed driver is view-only: only Overview, Loadout and Stash open."""
-    if view_only and sec not in ("Overview", "Loadout", "Stash"):
+    if view_only and sec not in ("Overview", "Loadout", "Stash", "My garage"):
         st.caption("🔒 View only for a claimed driver. Overview, Loadout and Stash are open to look at.")
         return
-    if sec == "Overview":
+    if sec == "My garage":
+        my_garage(d, name, pairs, mine_drivers, view_only)
+    elif sec == "Overview":
         profile_overview(d, name, pairs)
     elif sec == "Car Planner":
         tab_planner(d, name)
     elif sec == "Driver Skills":
+        driver_focus_card(d, name)
         if menu_on():
             reco_skills(d, name)
         else:
@@ -3022,7 +3201,7 @@ def nav_icons(key, names):
     st.session_state.setdefault("_ico_rules", []).append(ART.icon_css(f'.st-key-{key}', names, color=acc))
 
 
-SUBS = {"Home": ["Standings", "Teams"], "Build": ["Car Planner", "Driver Skills", "Loadout", "Stash"], "Profile": ["Overview", "Race data", "Account"],
+SUBS = {"Home": ["Standings", "Teams"], "Build": ["My garage", "Car Planner", "Driver Skills", "Loadout", "Stash"], "Profile": ["Overview", "Race data", "Account"],
         "Knowledge": ["Cards", "Combos", "Prices"], "Ranked": ["Maps", "Strategy"], "Trends": ["Vej", "Ladder", "Builds vs results"]}
 def nav_menu(main_pages, admin_pages, hidden=()):
     """Sidebar page picker. The picked page opens its sections right underneath it (no separate box), and both are kept in the address
@@ -3976,6 +4155,18 @@ def apply_sync(d, drv, g, inv, cards, eq_cards, left, rounds=None):
         out.append(apply_results(d, drv, g, rounds or []))
     except Exception as e:
         out.append(f"Results not written: {why(e, 160)}")
+    try:
+        out.append(ballast_auto(d, drv, g))
+    except Exception as e:
+        out.append(f"Ballast not written: {why(e, 160)}")
+    try:
+        out.append(group_save(d, drv, rounds or []))
+    except Exception as e:
+        out.append(f"Group A not saved: {why(e, 160)}")
+    try:
+        out.append(comeback_save(d, drv, rounds or []))
+    except Exception as e:
+        out.append(f"Comeback not saved: {why(e, 160)}")
     load.clear()
     return out
 
@@ -5637,6 +5828,60 @@ def main():
         pov_exit()
 
 
+@st.cache_data(ttl=120, show_spinner=False)
+def _guide_rows():
+    """The 'PLL Guide' tab (Username, Guide seen). None when it could not be read: the guide is then not shown, so a read failure never nags anyone."""
+    try:
+        return _tab(GD.TAB, GD.HEADER, rows=500).get_values("A1:B2000")
+    except Exception:
+        return None
+
+
+def _guide_open(i=0):
+    st.session_state["guide_open"] = True
+    st.session_state["guide_i"] = i
+
+
+def first_login_guide():
+    """A short, dismissible guide card for a personal login that has not seen it yet. It can be reopened from the account menu. 'Got it' records it on the PLL Guide tab
+    so it is not shown again; 'Not now' hides it for this visit only."""
+    user = st.session_state.get("user")
+    if not st.session_state.get("guide_open"):
+        if not user or st.session_state.get("guide_hide") == user:
+            return
+        rows = _guide_rows()
+        if rows is None or GD.has_seen(rows, user):
+            return
+    S = GD.steps(True)
+    i = min(max(int(st.session_state.get("guide_i", 0)), 0), len(S) - 1)
+    with st.container(border=True, key="guide_card"):
+        st.markdown(f"**{S[i]['title']}** · {i + 1} of {len(S)}")
+        st.write(S[i]["body"])
+        c = st.columns([1, 1, 1.4, 1.2])
+        if c[0].button("Back", key="guide_back", disabled=i == 0):
+            st.session_state["guide_i"] = i - 1
+            st.rerun()
+        if i < len(S) - 1:
+            if c[1].button("Next", key="guide_next", type="primary"):
+                st.session_state["guide_i"] = i + 1
+                st.rerun()
+        elif c[1].button("Got it", key="guide_done", type="primary"):
+            try:
+                if user and not GD.has_seen(_guide_rows() or [], user):
+                    _tab(GD.TAB, GD.HEADER, rows=500).append_row([user, str(dt.date.today())], value_input_option="RAW")
+                    _guide_rows.clear()
+            except Exception:
+                pass   # not saving only means it may show once more
+            st.session_state["guide_open"] = False
+            st.session_state["guide_hide"] = user
+            st.session_state["guide_i"] = 0
+            st.rerun()
+        if c[3].button("Not now", key="guide_skip"):
+            st.session_state["guide_open"] = False
+            st.session_state["guide_hide"] = user or "-"
+            st.rerun()
+
+
 def _main(pov=None):
     role = st.session_state["role"]
     admin = role == "admin"
@@ -5675,6 +5920,7 @@ def _main(pov=None):
                     st.button(lbl("👤", "My profile"), key="pill_profile", width="stretch", on_click=_open_profile, args=("Overview",))
                     if st.session_state.get("user") or (beta_on() and is_admin()):
                         st.button(lbl("⚙️", "Account settings"), key="pill_account", width="stretch", on_click=_open_profile, args=("Account",))
+                    st.button(lbl("❔", "How it works"), key="pill_guide", width="stretch", on_click=_guide_open)
                     if st.button("Log out", key="pill_logout", width="stretch"):
                         forget()
                         st.rerun()
@@ -5703,6 +5949,8 @@ def _main(pov=None):
         if st.button("Refresh data"):
             load.clear()
             st.rerun()
+        if not menu_layout:
+            st.button("How it works", key="side_guide", on_click=_guide_open)
         if not menu_layout and st.button("Log out"):
             forget()
             st.rerun()
@@ -5740,6 +5988,7 @@ def _main(pov=None):
     if beta_on():
         announcement_banner()
         rounds_banner(role)
+    first_login_guide()
     if menu_layout:
         page_body(page, sub, d, pairs, role, admin, mine_drivers)
         st.markdown('<div class="foot">PLL Assistant · a fan-made helper for Pit Lane Legends</div>', unsafe_allow_html=True)

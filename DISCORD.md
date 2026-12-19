@@ -1,26 +1,30 @@
 # Discord: server plan and app link
 
-I could not open the server link (Discord needs a login), so this is a **blueprint**, plus a script that adds it without touching anything that already exists.
-Nothing here deletes, renames or moves your current channels. Compare the plan with what you have, then run the script.
+A blueprint, plus a script that adds it without touching anything that already exists.
+A normal run never deletes, renames or moves your current channels. The only things that change or remove anything are the explicit options of the **Discord setup** action
+(recolour the roles, delete channels you list by id, delete the old Team Lead role), and each one is a dry run until you tick *Really do it*.
 
 ## Server layout
 | Category | Channels | Who sees it |
 |---|---|---|
-| **START HERE** | #welcome, #rules, #announcements (read only), #get-verified, #links-and-faq | everyone |
-| **LEAGUE** | #daily-results, #vej-and-ladder, #ranked-chat, #race-alerts (read only), #standings | members |
+| **START HERE** | #rules, #announcements (read only), #links-and-faq | everyone |
+| **LEAGUE** | #ranked-chat, #race-alerts (read only), #standings | members |
 | **GARAGE** | #car-builds, #cards-and-stash, #screenshots | members |
 | **COMMUNITY** | #general, #off-topic, voice: Pit Lounge, Race Lobby | members |
 | **PLL ASSISTANT** | #app-updates (read only), #app-help, #bugs-and-ideas, #beta-testers | members (testers: App Tester role) |
-| **STAFF** | #admin-chat, #mod-log, #app-feedback-inbox | Admin, Team Lead |
-| **TEAM EDGE / BMW / CARBON / FERRARI / SNOW** | text and voice each | that team's role (plus staff) |
+| **STAFF** | #admin-chat, #app-feedback-inbox | Admin and every team's leadership |
+| **TEAM EDGE / BMW / CARBON / FERRARI / SNOW** | chat and voice; `<team>-updates` (the team reads, its leadership posts); `<team>-leadership` (leadership only) | that team's role (plus Admin) |
 
-Why this shape: new people land in four channels (welcome, rules, verify, links) and cannot be overwhelmed. Race talk is split by activity (Daily, Vej and Ladder, Ranked). Anything about
+Why this shape: new people see only the rules, the news and the links, and cannot be overwhelmed. Race talk lives in #ranked-chat and #standings. Anything about
 the tool has its own category, so app questions do not bury race chat. Team areas are private and match the app's five teams.
 
 ## Roles
-`Admin` · `Team Lead` · `Driver` (verified league member) · `App Tester` · one role per team (`Edge`, `BMW`, `Carbon`, `Ferrari`, `Snow`, in the team colours).
-New members have no role until someone verifies them in #get-verified. By default the script leaves member channels open to everyone; run it with `--gate` once people have the
-Driver role and member channels become members-only.
+`Admin` · `Driver` (league member) · `App Tester` · one role per team (`Edge`, `BMW`, `Carbon`, `Ferrari`, `Snow`) · one **`<Team> Leadership`** role per team.
+Team colours follow the emblems: Edge platinum, BMW blue, Carbon red, Ferrari yellow, Snow ice blue. Admin is orange, which no team uses.
+Nobody hands roles out: the role sync gives every driver `Driver` and their team role from the roster, and gives a driver who is **Principal or Engineer** of their own team in the game
+`<Team> Leadership` too (read from the Team Handles tab, which the app's handle sync keeps). It only changes leadership for a team that has rows on that tab, so a missing tab never strips anyone.
+`Team Lead` is retired: the script no longer creates it, and it can be deleted with the setup action once you are happy.
+By default the script leaves member channels open to everyone; run it with `--gate` once people have the Driver role and member channels become members-only.
 
 ## How the app talks to Discord
 | Direction | What | How it is set up |
