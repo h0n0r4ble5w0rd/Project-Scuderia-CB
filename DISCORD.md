@@ -8,10 +8,10 @@ A normal run never deletes, renames or moves your current channels. The only thi
 | Category | Channels | Who sees it |
 |---|---|---|
 | **START HERE** | #rules, #announcements (read only), #links-and-faq | everyone |
-| **LEAGUE** | #ranked-chat, #race-alerts (read only), #standings | members |
+| **LEAGUE** | #ranked-chat, #standings | members |
 | **GARAGE** | #car-builds, #cards-and-stash, #screenshots | members |
 | **COMMUNITY** | #general, #off-topic, voice: Pit Lounge, Race Lobby | members |
-| **PLL ASSISTANT** | #app-updates (read only), #app-help, #bugs-and-ideas, #beta-testers | members (testers: App Tester role) |
+| **PLL ASSISTANT** | #app-help, #bugs-and-ideas, #beta-testers | members (testers: App Tester role) |
 | **STAFF** | #admin-chat, #app-feedback-inbox | Admin and every team's leadership |
 | **TEAM EDGE / BMW / CARBON / FERRARI / SNOW** | chat and voice; `<team>-updates` (the team reads, its leadership posts); `<team>-leadership` (leadership only) | that team's role (plus Admin) |
 
@@ -30,10 +30,10 @@ By default the script leaves member channels open to everyone; run it with `--ga
 | Direction | What | How it is set up |
 |---|---|---|
 | App → Discord | **Announcements** an admin writes (Announce page) | `announce_webhook` for #announcements |
-| App → Discord | **Patch notes** (button on the Patch notes page) | `updates_webhook` for #app-updates (falls back to the announce one) |
+| App → Discord | **Patch notes** (button on the Patch notes page) | `updates_webhook` if you set one, otherwise (or if it stops working) the announcements channel |
 | App → Discord | **Player feedback** (Send feedback form) | `feedback_webhook` for #app-feedback-inbox |
 | Discord → App users | **Join button** in the side menu | `invite_url` (a permanent invite, never expiring) |
-| Scheduled | **Daily race reminder** 5 to 15 minutes before it opens | GitHub Action + `DISCORD_ALERTS_WEBHOOK` for #race-alerts |
+| Scheduled | **Daily race reminder**: switched off (its channel was removed). The Action can still be run by hand | GitHub Action + `DISCORD_ALERTS_WEBHOOK` |
 
 Webhooks only let the app *post* into one channel. They cannot read messages or see members. Treat each URL like a password: anyone holding it can post as the app.
 Mentions are switched off on everything the app sends, so a typed `@everyone` never pings.

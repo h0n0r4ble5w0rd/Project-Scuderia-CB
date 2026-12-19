@@ -1,7 +1,7 @@
 name: Discord race alerts
+# The #race-alerts channel was removed, so the every-10-minutes schedule is switched off. To bring the reminders back: create a channel and a webhook for it,
+# store it as the DISCORD_ALERTS_WEBHOOK secret, and restore this block:  schedule: [{cron: "*/10 * * * *"}]  (the script only posts when the race is 5-15 minutes away).
 on:
-  schedule:
-    - cron: "*/10 * * * *"   # every 10 minutes; the script only posts when the daily race is 5-15 minutes away
   workflow_dispatch:
     inputs:
       what:

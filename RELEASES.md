@@ -40,7 +40,7 @@ Check these off before moving from Alpha to Public beta:
 4. Phone check: login, Home, Build, Combos, Ranked.
 5. Patch notes entry written; version bumped in `patch_notes_beta.py` (alpha) or `patch_notes.py` (after merge).
 6. Merge to `main` in pieces, never one 3,000-line merge.
-7. Announce in Discord `#app-updates` (the app can do this for you from the Announcements page).
+7. Announce in Discord `#announcements` (the app can do this for you from the Announcements page).
 
 ## Before the Public beta (open items from the review)
 - Decide how a driver proves they own a profile beyond the shared team password (per-driver code or admin approval).

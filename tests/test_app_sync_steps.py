@@ -162,3 +162,26 @@ def test_comeback_top_list_hides_a_team_and_sorts():
     grid = [CB.HEADER, ["A", "BMW", "Ladder", 4, 8, 4, "T", 1, "x"], ["B", "Ferrari", "Ladder", 30, 40, 10, "T", 1, "x"],
             ["C", "Edge", "Ladder", 9, 12, 3, "T", 2, "x"], ["D", "Snow", "Daily", 50, 60, 10, "", "", "x"], ["E", "Snow", "Ladder", "n/a", 1, 1, "", "", "x"]]
     assert [r["Driver"] for r in CB.top(grid, hidden={"Ferrari"})] == ["C", "A"]
+
+
+def test_patch_note_post_falls_back_to_the_announcements_channel_when_the_updates_one_is_gone():
+    sent = []
+
+    class PD:
+        @staticmethod
+        def post(url, embeds=None):
+            sent.append(url)
+            return (url != "https://hooks.example/updates", "That webhook no longer exists." if url == "https://hooks.example/updates" else "Sent.")
+
+    cfg = {"announce_webhook": "https://hooks.example/announce", "updates_webhook": "https://hooks.example/updates"}
+    ns = {"PD": PD, "dcfg": lambda name: cfg.get(name, "")}
+    exec(compile(ast.Module(body=pull("discord_send"), type_ignores=[]), "app", "exec"), ns)
+    assert ns["discord_send"]("updates", [{}]) == (True, "Sent.") and sent == ["https://hooks.example/updates", "https://hooks.example/announce"]
+    sent.clear()
+    cfg["updates_webhook"] = ""                                               # never set up: straight to announcements, one post
+    assert ns["discord_send"]("updates", [{}])[0] and sent == ["https://hooks.example/announce"]
+    sent.clear()
+    cfg["announce_webhook"] = ""                                              # nothing set up at all: quiet no-op
+    assert ns["discord_send"]("updates", [{}]) == (False, "") and sent == []
+    cfg.update(feedback_webhook="https://hooks.example/updates")
+    assert ns["discord_send"]("feedback", [{}])[0] is False                    # only the updates kind falls back; a feedback failure is reported as is

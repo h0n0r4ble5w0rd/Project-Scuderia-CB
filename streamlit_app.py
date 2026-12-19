@@ -4822,7 +4822,11 @@ def discord_send(kind, embeds):
     url = dcfg(kind + "_webhook") or (dcfg("announce_webhook") if kind == "updates" else "")
     if not url:
         return False, ""
-    return PD.post(url, embeds=embeds)
+    ok, msg = PD.post(url, embeds=embeds)
+    fallback = dcfg("announce_webhook")
+    if not ok and kind == "updates" and fallback and fallback != url:   # the updates channel was removed: use the announcements channel instead
+        return PD.post(fallback, embeds=embeds)
+    return ok, msg
 
 
 ANN_HEADER = ["Time", "Author", "Title", "Message", "Until", "Discord"]

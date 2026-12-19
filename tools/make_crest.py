@@ -3,7 +3,8 @@
 The crest borrows one idea from each team's emblem (Ferrari's is left out on purpose):
   Edge   - the platinum shield and its crown of spikes, with a small green gem (the green of its glyph)
   BMW    - the blue-and-black quartered octagon with a gold rim, in the front
-  Carbon - red wings, one on each side of the octagon (the winged horse, simplified to feathers)
+  Carbon - two large swept-up red wings that frame the whole shield (the winged horse, reduced to its wings), and a carbon-fibre weave in the octagon's dark quarters
+           with a thin red keyline inside the gold rim
   Snow   - the ice-blue six-armed snowflake in the centre
 
   python tools/make_crest.py                # writes the SVG
@@ -42,12 +43,29 @@ def snowflake(r):
     return "".join(parts)
 
 
+def feather(angle, length, width, fill, stroke):
+    """One tapered feather from the shoulder (0,0), pointing along `angle` degrees, with a lighter centre vein."""
+    L, w = length, width
+    body = f"M0,0 C{L * 0.22:.1f},{-w:.1f} {L * 0.66:.1f},{-w * 0.95:.1f} {L},0 C{L * 0.68:.1f},{w * 0.55:.1f} {L * 0.24:.1f},{w * 0.62:.1f} 0,{w * 0.25:.1f} Z"
+    vein = f"M{L * 0.10:.1f},{-w * 0.05:.1f} Q{L * 0.55:.1f},{-w * 0.22:.1f} {L * 0.93:.1f},-0.5"
+    return (f'<g transform="rotate({angle})"><path d="{body}" fill="{fill}" stroke="{stroke}" stroke-width="3" stroke-linejoin="round"/>'
+            f'<path d="{vein}" fill="none" stroke="#FFB0A8" stroke-opacity="0.55" stroke-width="2.2" stroke-linecap="round"/></g>')
+
+
 def wing(side):
-    """Four feathers fanning up and out from behind the shield's side, like supporters. side = 1 (right) or -1 (left)."""
-    feathers = []
-    for ang, ln in ((-78, 112), (-56, 138), (-34, 142), (-12, 124), (10, 96)):
-        feathers.append(f'<g transform="rotate({ang})"><path d="M0,0 C{ln * 0.30:.0f},-23 {ln * 0.78:.0f},-21 {ln},-3 C{ln * 0.78:.0f},15 {ln * 0.30:.0f},19 0,12 Z" fill="url(#wing)" stroke="{RED_DK}" stroke-width="2.5" stroke-linejoin="round"/></g>')
-    return f'<g transform="translate({CX + side * 158} {CY - 2}) scale({side * 0.66:.2f} 0.66)">' + "".join(feathers) + "</g>"
+    """A big swept-up wing in two rows of feathers (darker row behind, brighter row in front), rising from behind the shield's shoulder.
+    side = 1 (right) or -1 (left). Coordinates are the canvas's own; the shoulder sits at the shield's edge."""
+    back = [(-84, 176, 30), (-66, 188, 32), (-48, 176, 31), (-30, 156, 29), (-12, 132, 27), (6, 108, 25)]
+    front = [(-76, 146, 29), (-56, 150, 30), (-37, 138, 28), (-19, 118, 26), (-2, 96, 24), (15, 74, 22)]
+    inner = "".join(feather(a, l, w, "url(#wingdark)", RED_DK) for a, l, w in back) + "".join(feather(a, l, w, "url(#wing)", RED_DK) for a, l, w in front)
+    return f'<g transform="translate({256 + side * 132} 240) scale({side * 0.86:.2f} 0.86)">{inner}</g>'
+
+
+def weave():
+    """Twill carbon-fibre fill for the octagon's dark quarters: dark base, two offset lighter squares per cell, drawn diagonally."""
+    return (f'<pattern id="weave" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
+            f'<rect width="14" height="14" fill="#0C1016"/><rect x="0" y="0" width="7" height="7" fill="#232C3A"/><rect x="7" y="7" width="7" height="7" fill="#1A2230"/>'
+            f'<rect x="0" y="0" width="7" height="2.2" fill="#3A465A" opacity="0.7"/><rect x="7" y="7" width="7" height="2.2" fill="#2E394B" opacity="0.7"/></pattern>')
 
 
 def svg():
@@ -55,7 +73,9 @@ def svg():
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024" role="img" aria-label="Alliance crest">
 <defs>
 <linearGradient id="plat" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{PLAT_HI}"/><stop offset="0.5" stop-color="{PLAT_MID}"/><stop offset="1" stop-color="{PLAT_LO}"/></linearGradient>
-<linearGradient id="wing" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="{RED_DK}"/><stop offset="1" stop-color="{RED}"/></linearGradient>
+<linearGradient id="wing" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="{RED_DK}"/><stop offset="0.55" stop-color="{RED}"/><stop offset="1" stop-color="#FF5A4F"/></linearGradient>
+<linearGradient id="wingdark" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#5E0E13"/><stop offset="1" stop-color="{RED_DK}"/></linearGradient>
+{weave()}
 <linearGradient id="blue" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{BLUE}"/><stop offset="1" stop-color="{BLUE_HI}"/></linearGradient>
 <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="{GOLD_HI}"/><stop offset="1" stop-color="{GOLD}"/></linearGradient>
 <linearGradient id="gem" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{GREEN_HI}"/><stop offset="1" stop-color="{GREEN}"/></linearGradient>
@@ -63,20 +83,23 @@ def svg():
 <clipPath id="oct"><polygon points="{octagon(122)}"/></clipPath>
 </defs>
 {wing(1)}{wing(-1)}
+<g transform="translate(38 36) scale(0.85)">
 <path d="{shield}" fill="url(#plat)" stroke="{PLAT_EDGE}" stroke-width="6" stroke-linejoin="round"/>
 <path d="M104,138 L146,92 L188,140 L256,58 L324,140 L366,92 L408,138 L408,298 C408,380 338,436 256,466 C174,436 104,380 104,298 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.7" stroke-width="3"/>
 <polygon points="{octagon(136)}" fill="{INK}" stroke="{PLAT_EDGE}" stroke-width="4" stroke-linejoin="round"/>
 <g clip-path="url(#oct)">
 <rect x="{CX - 140}" y="{CY - 140}" width="140" height="140" fill="url(#blue)"/>
 <rect x="{CX}" y="{CY}" width="140" height="140" fill="url(#blue)"/>
-<rect x="{CX}" y="{CY - 140}" width="140" height="140" fill="{INK}"/>
-<rect x="{CX - 140}" y="{CY}" width="140" height="140" fill="{INK}"/>
+<rect x="{CX}" y="{CY - 140}" width="140" height="140" fill="url(#weave)"/>
+<rect x="{CX - 140}" y="{CY}" width="140" height="140" fill="url(#weave)"/>
 </g>
+<polygon points="{octagon(114)}" fill="none" stroke="{RED}" stroke-width="3.5" stroke-linejoin="round"/>
 <polygon points="{octagon(122)}" fill="none" stroke="url(#gold)" stroke-width="9" stroke-linejoin="round"/>
 <g stroke="{ICE_DK}" stroke-width="11" stroke-linecap="round" opacity="0.9">{snowflake(66)}</g>
 <g stroke="{ICE}" stroke-width="6" stroke-linecap="round">{snowflake(66)}</g>
 <circle cx="{CX}" cy="{CY}" r="11" fill="{ICE}" stroke="{ICE_DK}" stroke-width="4"/>
 <path d="M256,64 L272,90 L256,116 L240,90 Z" fill="url(#gem)" stroke="#0E7A49" stroke-width="3" stroke-linejoin="round"/>
+</g>
 </svg>
 """
 

@@ -44,7 +44,6 @@ CATEGORIES = [
         ("links-and-faq", "t", "The app, the game leaderboard, the sheets, and answers to common questions.", "ro")]),
     ("LEAGUE", "member", [
         ("ranked-chat", "t", "Ranked rounds: maps, modes, strategy.", "rw"),
-        ("race-alerts", "t", "Automatic reminders for the daily race and ranked rounds. Read only.", "ro"),
         ("standings", "t", "Standings and rank updates.", "rw")]),
     ("GARAGE", "member", [
         ("car-builds", "t", "Car planner questions, dev points, part levels and combos.", "rw"),
@@ -56,7 +55,6 @@ CATEGORIES = [
         ("Pit Lounge", "v", "", "rw"),
         ("Race Lobby", "v", "", "rw")]),
     ("PLL ASSISTANT", "member", [
-        ("app-updates", "t", "What changed in the app. Read only; the app posts here.", "ro"),
         ("app-help", "t", "Stuck in the app? Ask here.", "rw"),
         ("bugs-and-ideas", "t", "Bug reports and ideas. The in-app Send feedback form lands here too.", "rw"),
         ("beta-testers", "t", "Testing the next version. App Tester role only.", "tester")]),
@@ -67,8 +65,7 @@ CATEGORIES = [
                                       (f"{t.lower()}-updates", "t", f"News for the {t} team. Everyone on the team reads; the team's Principal and Engineers post.", "updates"),
                                       (f"{t.lower()}-leadership", "t", f"{t} Principal and Engineers only.", "lead")]) for t in TEAMS]
 
-WEBHOOK_CHANNELS = {"announcements": "announce_webhook", "app-updates": "updates_webhook", "app-feedback-inbox": "feedback_webhook",
-                    "race-alerts": "DISCORD_ALERTS_WEBHOOK (GitHub secret)"}
+WEBHOOK_CHANNELS = {"announcements": "announce_webhook", "app-feedback-inbox": "feedback_webhook"}
 
 POSTS = {
     "rules": """**The 3 house rules** (yep, only three)
@@ -89,7 +86,7 @@ That's it. Have fun out there! 🏁""",
 **How do I log in to the app?** Use your team login, or tap *New here? Claim your profile* with your Discord name, game name and team password. Ask a team lead for the password.
 **The app says too many attempts.** Wait about 15 minutes and try again.
 **I found a bug / have an idea.** Use *Send feedback* in the app menu, or post in <#bugs-and-ideas>.
-**Where do I see daily race reminders?** <#race-alerts>.""",
+""",
 }
 
 

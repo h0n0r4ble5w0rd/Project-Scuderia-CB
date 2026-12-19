@@ -15,13 +15,14 @@ def perms(overs):
 
 def test_removed_channels_are_not_recreated_and_every_team_gets_two_new_ones():
     names = {n for _, _, chs in DS.CATEGORIES for n, _, _, _ in chs}
-    for gone in ("welcome", "get-verified", "daily-results", "vej-and-ladder", "mod-log"):
+    for gone in ("welcome", "get-verified", "daily-results", "vej-and-ladder", "mod-log", "race-alerts", "app-updates"):
         assert gone not in names
     for t in DS.TEAMS:
         assert {f"{t.lower()}-updates", f"{t.lower()}-leadership"} <= names
-    assert {"app-updates", "announcements", "race-alerts", "app-feedback-inbox"} <= names     # webhook channels stay
+    assert {"announcements", "app-feedback-inbox"} <= names and "race-alerts" not in names and "app-updates" not in names   # the two removed with the zxy cleanup
     assert all(w in names for w in DS.WEBHOOK_CHANNELS)                                       # every webhook target still exists in the list
     assert "welcome" not in DS.POSTS and "get-verified" not in DS.POSTS
+    assert "race-alerts" not in " ".join(DS.POSTS.values())                                  # no post points at a channel that is gone
 
 
 def test_updates_channel_is_read_only_for_the_team_and_writable_for_leadership():
