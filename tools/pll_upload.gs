@@ -8,7 +8,7 @@
  *  4. Copy the Web app URL. In the Tampermonkey script, set UPLOAD_URL to it and UPLOAD_KEY to the same password.
  * The script only ever appends rows to one tab, and only when the key matches. In the PLLRanked workbook it can also write finished test runs into the map tabs (action "runs").
  */
-var ALPHA_ = "1.0-alpha.82";
+var ALPHA_ = "1.0-alpha.83";
 var TAB = "PLL Race Uploads";
 var HEADER = ["Race ID", "Part", "Parts", "Uploaded (UTC)", "Label", "Data", "Short ID"];   // Short ID (R0001, R0002, ...) is the number people use; Race ID stays as the internal key
 var CHUNK = 45000;
@@ -36,6 +36,7 @@ function doPost(e) {
     if (body.action === "mapguide") { if (body.write && !lockFor_(lock, LOCK_POLL_MS)) return out_(busy_(LOCK_POLL_MS)); return out_(guideAction_(body)); }   // read-only summaries for the recorder's Map guide (write: true also refreshes the Map guide tab)
     if (body.action === "keybuilds") { if (!lockFor_(lock, LOCK_BULK_MS)) return out_(busy_(LOCK_BULK_MS)); return out_(keysAction_(body)); }   // PLLRanked only: rebuild the Key builds tab now and publish to PLLStats' Ranked tab (when STATS_ID is set)
     if (body.action === "rebuild") { if (!lockFor_(lock, LOCK_BULK_MS)) return out_(busy_(LOCK_BULK_MS)); return out_(rebuildAction_(body)); }   // PLLRanked only: rework the stored history (fills blanks, Run facts, Map intel); the recorder repeats it until done
+    if (body.action === "deltas") { if (!lockFor_(lock, LOCK_BULK_MS)) return out_(busy_(LOCK_BULK_MS)); return out_(deltaFixAction_(body)); }   // PLLRanked only: fills blank race deltas of the stored runs from the game's gap to the winner (alpha.83), nothing else
     if (body.action === "release") { if (!lockFor_(lock, LOCK_POLL_MS)) return out_(busy_(LOCK_POLL_MS)); return out_(releaseAction_(body)); }   // PLLRanked only: a runner that stops gives its claimed test back at once
     if (body.action === "runs") {   // PLLRanked only: finished test runs written straight into the map tabs (see writeRuns_ below)
       if (!lockFor_(lock, LOCK_RESULT_MS)) return out_(busy_(LOCK_RESULT_MS));
@@ -1375,12 +1376,28 @@ function wxPath_(byLap) {   // ["dry","dry","rain"] -> {path: "dry>rain", first:
   return { path: seq.join(">"), first: first };
 }
 // One run -> its facts row. raw = the Raw JSON (text or object), key = the 20-part setup key, tail = the tail cells from column AI on (may be short or empty).
+// alpha.83: the recording ends a few seconds after the winner finishes, so a car that finishes further behind has no final lap in its list (about 28 % of the runs on the three big maps,
+// every one of them a heavy loss, which left the worst races out of the ranking). The game still reports the gap to the winner, and in every race where both lists are complete that gap equals the
+// difference of the two race totals to the hundredth. With one other car and our place 2 or lower, our missing final lap is therefore the winner's total plus that gap minus our other laps.
+// Returns our race total, or null when the lap cannot be recovered with confidence (no gap, a DNF, more than one other car, a lap that is out of the usual range).
+function lastLapFromGap_(mine, laps, res, winnerTot) {
+  res = res || {};
+  var gap = Number(res["Gap to winner"]), pos = Number(res.Pos), dnf = String(res.DNF || "").toLowerCase();
+  if (!(laps >= 2) || mine.length !== laps || mine[laps - 1] !== null || winnerTot === null || !isFinite(gap) || !(gap > 0) || !(pos >= 2) || dnf.indexOf("yes") === 0) return null;
+  var head = mine.slice(0, laps - 1);
+  if (head.some(function (x) { return x === null; })) return null;
+  var last = winnerTot + gap - sum_(head), usual = med_(head.length > 2 ? head.slice(1) : head);
+  if (!(last >= 0.6 * usual && last <= 2.5 * usual)) return null;
+  var all = head.concat([last]);
+  return impossible_(all) ? null : sum_(all);
+}
 function factsOf_(raw, key, tail, map) {
   var j = typeof raw === "string" ? JSON.parse(raw) : raw; tail = tail || [];
   var mine = (j.times || []).map(function (x) { return isTime_(x) ? Number(x) : null; }), cm = clean_(mine), others = j.others || {};
   var oc = Object.keys(others).map(function (n) { var t = (others[n] || []).map(function (x) { return isTime_(x) ? Number(x) : null; }); return { t: t, c: clean_(t) }; });
   var laps = Number(j.laps) || mine.length, total = function (t) { var v = t.filter(function (x) { return x; }); return laps > 0 && v.length === laps && !impossible_(v) ? sum_(v) : null; };   // alpha.82: a race with an impossible lap has no usable total
   var myTot = total(mine), otTot = oc.map(function (o) { return total(o.t); }).filter(function (x) { return x !== null; });
+  if (myTot === null && oc.length === 1 && otTot.length === 1) myTot = lastLapFromGap_(mine, laps, j.result, otTot[0]);   // alpha.83: the lap the recording missed, from the game's gap to the winner
   var oMed = oc.map(function (o) { return o.c.median; }).filter(function (x) { return x !== null; });
   var raceDelta = myTot !== null && otTot.length ? r3_(myTot - med_(otTot)) : "", cleanDelta = cm.median !== null && oMed.length ? r3_(cm.median - med_(oMed)) : "";
   var by = j.weatherByLap || [], acc = {}, ds = [], spike = false;
@@ -1610,6 +1627,53 @@ function intelFromRows_(rows) {
   });
   return a;
 }
+// alpha.83: the one-time back-fill of the race deltas lastLapFromGap_ can now recover. It works out each stored run's race delta again from its Raw JSON and writes ONLY a Race delta cell that is blank in the
+// Run facts tab. No other facts cell, no setup key and nothing in the run tabs is touched (a full rebuild would also rebuild the setup keys, and those can differ from the stored ones). Safe to repeat; it
+// resumes where it stopped. From the Apps Script editor run backfillDeltas (repeat until done is true); the recorder may also call action "deltas".
+function deltaFixAction_(b) {
+  b = b || {};
+  var t0 = new Date().getTime(), ss = SpreadsheetApp.getActiveSpreadsheet(), props = PropertiesService.getScriptProperties(), budget = Math.min(Number(b.budget) || REBUILD_BUDGET_MS, 270000);
+  if (!isRig_(ss)) return { ok: false, error: "not a test workbook" };
+  var fs = ss.getSheetByName(FACTS_TAB), sum = { ok: true, tabs: 0, read: 0, blank: 0, patched: 0, remaining: 0, errors: [], done: false, version: ALPHA_ };
+  if (!fs || fs.getLastRow() < 2) { sum.done = true; return sum; }
+  if (b.force) props.setProperty("DELTA_CURSOR", "");
+  var cur = {}; try { cur = JSON.parse(props.getProperty("DELTA_CURSOR") || "{}") || {}; } catch (e) { cur = {}; }
+  var nF = fs.getLastRow() - 1, ids = fs.getRange(2, 1, nF, 2).getValues(), dcol = fs.getRange(2, FX["Race delta (s)"] + 1, nF, 1).getValues(), ix = {};
+  ids.forEach(function (r, i) { ix[String(r[0]) + "|" + String(r[1])] = i; });
+  var want = String(b.map || "").trim().toLowerCase(), tabs = ss.getSheets().filter(function (w) { return isRunTab_(w) && (!want || w.getName().toLowerCase() === want); }), left = 0;
+  sum.tabs = tabs.length;
+  for (var ti = 0; ti < tabs.length; ti++) {
+    var ws = tabs[ti], name = ws.getName(), last = ws.getLastRow(), at = Number(cur[name]) || 2, lo = -1, hi = -1;
+    while (at <= last && new Date().getTime() - t0 < budget) {
+      var n = Math.min(REBUILD_CHUNK, last - at + 1), block = ws.getRange(at, 1, n, 35).getValues();
+      block.forEach(function (row, k) {
+        var raw = row[23]; if (blank_(raw)) return;
+        try {
+          var f = factsOf_(String(raw), "", row.slice(34), name), pos = ix[String(f[0]) + "|" + String(f[1])];
+          if (pos === undefined) return;
+          sum.read++;
+          if (String(dcol[pos][0]) !== "") return;
+          sum.blank++;
+          if (f[FX["Race delta (s)"]] === "") return;
+          dcol[pos][0] = f[FX["Race delta (s)"]]; sum.patched++; lo = lo < 0 ? pos : Math.min(lo, pos); hi = Math.max(hi, pos);
+        } catch (e) { sum.errors.push(name + " row " + (at + k) + ": " + e); }
+      });
+      at += n;
+      if (lo >= 0) { try { fs.getRange(2 + lo, FX["Race delta (s)"] + 1, hi - lo + 1, 1).setValues(dcol.slice(lo, hi + 1)); lo = -1; hi = -1; } catch (ew) { sum.errors.push(name + ": " + ew); return sum; } }   // written after every chunk, so a stop loses nothing
+      cur[name] = at;
+    }
+    if (at <= last) left += last - at + 1;
+    cur[name] = at;
+  }
+  props.setProperty("DELTA_CURSOR", JSON.stringify(cur));
+  sum.remaining = left; sum.done = left === 0;
+  if (sum.done) {
+    try { var warns = []; refreshViews_(ss, warns); warns.forEach(function (w) { sum.errors.push(w); }); } catch (e4) { sum.errors.push("views: " + e4); }
+    try { logChange_(ss, "Race deltas recovered", sum.patched + " blank race deltas filled from the game's gap to the winner (alpha.83)"); } catch (e5) {}
+  }
+  return sum;
+}
+function backfillDeltas() { var lock = LockService.getScriptLock(); lock.waitLock(30000); try { var r = deltaFixAction_({ budget: 270000 }); Logger.log(JSON.stringify(r)); return r; } finally { lock.releaseLock(); } }   // run this one from the Apps Script editor
 function rebuildAction_(b) {
   var t0 = new Date().getTime(), ss = SpreadsheetApp.getActiveSpreadsheet(), props = PropertiesService.getScriptProperties(), budget = Math.min(Number(b.budget) || REBUILD_BUDGET_MS, 240000);
   if (!isRig_(ss)) return { ok: false, error: "not a test workbook" };

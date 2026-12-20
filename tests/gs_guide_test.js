@@ -16,7 +16,7 @@ function load(bk) {
   const g = { SpreadsheetApp: { getActiveSpreadsheet: () => bk }, LockService: { getScriptLock: () => lock }, PropertiesService: { getScriptProperties: () => ({ getProperty: k => props[k] || null, setProperty: (k, v) => { props[k] = v; } }) },
     Utilities: { formatDate: (d, tz, f) => { const p = n => String(n).padStart(2, "0"); return d.getUTCFullYear() + "-" + p(d.getUTCMonth() + 1) + "-" + p(d.getUTCDate()) + " " + p(d.getUTCHours()) + ":" + p(d.getUTCMinutes()); }, computeDigest: (a, t) => Array.from(require("crypto").createHash("md5").update(String(t)).digest()), DigestAlgorithm: { MD5: 0 }, newBlob: () => ({}) }, ContentService: { createTextOutput: t => ({ text: t, setMimeType() { return this; } }), MimeType: { JSON: "json" } } };
   const src = fs.readFileSync("tools/pll_upload.gs", "utf8");
-  const api = new Function(...Object.keys(g), src + "\nreturn { nextItem_, writeRuns_, matchPlan_, doPost, ensureMapTab_, guideAction_, rebuildAction_, readFacts_, coverRows_, factsOf_, clean_, planMaps_, mapListFor_, guideFor_, factor_, PLAN_FIRST: PLAN_FIRST };")(...Object.values(g));
+  const api = new Function(...Object.keys(g), src + "\nreturn { nextItem_, writeRuns_, matchPlan_, doPost, ensureMapTab_, guideAction_, rebuildAction_, deltaFixAction_, readFacts_, coverRows_, factsOf_, clean_, planMaps_, mapListFor_, guideFor_, factor_, PLAN_FIRST: PLAN_FIRST };")(...Object.values(g));
   api.props = props; return api;
 }
 const planHead = Array.from({ length: 9 }, () => []).concat([["Round", "Plan ID", "Setup key to run", "Input changed", "Why", "Status", "Map"]]);
@@ -124,6 +124,31 @@ const slowCfg = {};
   console.log("rebuild: ok");
 })();
 (() => {
+  // 4b. (alpha.83) the delta back-fill: a run whose last lap the recording missed gets its race delta from the game's gap, only where the facts cell is blank, and nothing else changes
+  const bk = world(), S = load(bk), tab = S.ensureMapTab_(bk, "Albert Park Circuit").ws, mk = (race, edit) => { const r = rowOf({ race, c: "hard", laps: 4 }, 0); const raw = r.raw; edit(raw); r.row[23] = JSON.stringify(raw); return r.row; };
+  const bot = [33, 29, 29, 29];   // the winner: 120 s
+  const rows = [
+    mk("DF1", raw => { raw.times = [33, 30, 30, null]; raw.others = { Bot1: bot }; raw.result = { Pos: 2, "Gap to winner": 6, Stops: 0, DNF: "" }; }),     // recoverable: delta +6
+    mk("DF2", raw => { raw.times = [33, 30, 30, null]; raw.others = { Bot1: bot }; raw.result = { Pos: 2, Stops: 0, DNF: "" }; }),                        // no gap given: stays blank
+    mk("DF3", raw => { raw.times = [33, 30, 30, null]; raw.others = { Bot1: bot }; raw.result = { Pos: 2, "Gap to winner": 6, Stops: 0, DNF: "" }; }),     // recoverable, but its facts cell already holds a value
+    mk("DF4", raw => { raw.times = [33, 30, 30, 30]; raw.others = { Bot1: bot }; raw.result = { Pos: 2, "Gap to winner": 3, Stops: 0, DNF: "" }; }),      // complete: delta already there
+  ];
+  rows.forEach((r, i) => { r[0] = i + 1; tab.rows[i + 1] = r; });
+  S.rebuildAction_({ force: true });   // facts rows exist (the new code already recovers DF1 and DF3 here), so blank them as an older script would have left them
+  const fs = bk.getSheetByName("Run facts"), at = id => fs.rows.findIndex(r => r[0] === id), D = 9;
+  const key = id => fs.rows[at(id)][3], keys = ["DF1", "DF2", "DF3", "DF4"].map(key);
+  fs.rows[at("DF1")][D] = ""; fs.rows[at("DF2")][D] = ""; fs.rows[at("DF3")][D] = "99";
+  const snap = fs.rows.map(r => r.slice());
+  const res = S.deltaFixAction_({}); assert.ok(res.ok && res.done, JSON.stringify(res)); assert.strictEqual(res.patched, 1, "only DF1 can be recovered and is blank: " + JSON.stringify(res)); assert.strictEqual(res.blank, 2, "two blank cells were looked at");
+  assert.strictEqual(Number(fs.rows[at("DF1")][D]), 6, "DF1 race delta from the gap"); assert.strictEqual(fs.rows[at("DF2")][D], "", "no gap, no delta"); assert.strictEqual(fs.rows[at("DF3")][D], "99", "a filled cell is never overwritten"); assert.strictEqual(Number(fs.rows[at("DF4")][D]), 3);
+  const diff = []; fs.rows.forEach((r, i) => r.forEach((v, j) => { if (v !== (snap[i] || [])[j]) diff.push(i + ":" + j); })); assert.deepStrictEqual(diff, [at("DF1") + ":" + D], "only that one cell changed: " + diff.join());
+  assert.deepStrictEqual(["DF1", "DF2", "DF3", "DF4"].map(key), keys, "setup keys untouched");
+  const again = S.deltaFixAction_({}); assert.ok(again.done && again.patched === 0, "a second run finds nothing: " + JSON.stringify(again));
+  assert.strictEqual(S.deltaFixAction_({ force: true }).patched, 0, "starting again from the top still changes nothing");
+  assert.strictEqual(load(book([sheet("PLL Telemetry", [["x"]], 50)])).deltaFixAction_({}).ok, false, "a workbook that is not a test rig is refused");
+  console.log("delta back-fill: ok");
+})();
+(() => {
   // 5. planner: race-length coverage rows (column H), matched to the right row, and the room's length is served first
   const bk = world(), S = load(bk); let no = 0;
   const M = "Albert Park Circuit", plan = bk.getSheetByName("Plan");
@@ -155,7 +180,7 @@ const slowCfg = {};
   // 6. doPost: the new actions are behind the key, ping lists the features, and a failing facts write never makes a run look failed
   const bk = world(), S = load(bk); S.props.UPLOAD_KEY = "k";
   const call = (o) => JSON.parse(S.doPost({ postData: { contents: JSON.stringify(Object.assign({ key: "k" }, o)) } }).text);
-  const ping = call({ action: "ping" }); assert.ok(ping.ok && ping.features.includes("mapguide") && ping.features.includes("rebuild") && /alpha\.82$/.test(ping.version));
+  const ping = call({ action: "ping" }); assert.ok(ping.ok && ping.features.includes("mapguide") && ping.features.includes("rebuild") && /alpha\.83$/.test(ping.version));
   assert.strictEqual(JSON.parse(S.doPost({ postData: { contents: JSON.stringify({ key: "bad", action: "mapguide" }) } }).text).error, "bad key");
   assert.strictEqual(JSON.parse(S.doPost({ postData: { contents: JSON.stringify({ key: "bad", action: "rebuild" }) } }).text).error, "bad key");
   assert.ok(call({ action: "mapguide" }).ok && call({ action: "rebuild" }).ok);

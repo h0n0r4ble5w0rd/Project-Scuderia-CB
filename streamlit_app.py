@@ -39,6 +39,7 @@ _refresh_local_modules()
 import pll_logic as L
 import pll_stash as STASH
 import pll_cardscore as CS
+import pll_ratecards as RC
 import pll_changes as CHG
 import pll_insights as INS
 import pll_backfill as BF
@@ -1272,6 +1273,47 @@ def write_chart(driver, team, cards):
     return log
 
 
+def _append_scan_log(ss, rows):
+    """Adds rows to the Scan Log tab (made first if it is missing). A failed log never undoes a write that already happened."""
+    if not rows:
+        return
+    try:
+        logws = ss.worksheet("Scan Log")
+    except Exception:
+        logws = ss.add_worksheet("Scan Log", rows=2000, cols=9)
+        logws.append_row(["Date", "Team", "Driver", "Type", "Name", "Rarity", "Action", "Field", "Value"])
+    logws.append_rows(rows, value_input_option="USER_ENTERED")
+
+
+def write_ratings(items):
+    """Admin only. items = plan items from pll_ratecards.plan (set and clear). Reads the two card tabs again, writes ONLY the Rating cell of each card row that
+    still says what the admin saw, and lists every write on the Scan Log tab. Returns (applied items, [(item, why skipped)], log note)."""
+    need_admin()
+    from gspread.utils import rowcol_to_a1
+
+    ss = book("PLLSTATS_ID")
+    today, who = str(dt.date.today()), str(st.session_state.get("user") or "admin")
+    applied, skipped = [], []
+    for kind, tab, rng in (("Skill", "Skills", "A1:AN400"), ("Sponsor", "Sponsors", "A1:AN200")):
+        mine = [c for c in items if c["Type"] == kind]
+        if not mine:
+            continue
+        ws = ss.worksheet(tab)
+        grid = _with_retry(lambda: ws.get_values(rng))
+        ups, skip = RC.plan_writes(grid, mine)
+        skipped += skip
+        if ups:
+            _with_retry(lambda: ws.batch_update([{"range": rowcol_to_a1(r, c), "values": [[v]]} for r, c, v, _ in ups], value_input_option="RAW"))
+            applied += ups
+    note = ""
+    try:
+        _append_scan_log(ss, RC.log_rows(applied, who, today))
+    except Exception:
+        note = "The ratings were saved, but they could not be listed on the Scan Log tab."
+    load.clear()
+    return [u[3] for u in applied], skipped, note
+
+
 def card_row(d, kind, name, rarity):
     df = d["skills"] if kind == "Skill" else d["sponsors"]
     m = df[(df["Name"] == name) & (df["Rarity"] == rarity)]
@@ -1354,6 +1396,12 @@ def card_decision(d, kind, name, rarity):
 
 def is_admin() -> bool:
     return st.session_state.get("role") == "admin"
+
+
+def need_admin():
+    """Stops anything that is not an admin session (a team login, or an admin looking at the app as a team) before it changes shared data."""
+    if not is_admin():
+        raise PermissionError("Only admins can do this.")
 
 
 def locked(name) -> bool:
@@ -4969,6 +5017,93 @@ def page_feedback(role):
                 st.caption("No feedback yet.")
 
 
+def page_rate_cards(d):
+    """Admin only: type card ratings into a table instead of looking through the sheets. Nothing is written until Save, and then only Rating cells."""
+    if not is_admin():
+        st.error("This page is for admins only.")
+        return
+    flash = st.session_state.pop("rate_msg", None)
+    if flash:
+        (st.success if flash["ok"] else st.info)(flash["head"])
+        for line in flash["lines"]:
+            st.warning(line)
+    rows = RC.table(d["skills"].to_dict("records"), d["sponsors"].to_dict("records"), d.get("scores"))
+    if not rows:
+        st.info("No cards in the sheet yet.")
+        return
+    pending = st.session_state.setdefault("rate_pending", {})
+    rated = sum(1 for r in rows if r["Rating"])
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Card rows", len(rows))
+    m2.metric("Rated", rated)
+    m3.metric("Not rated yet", len(rows) - rated)
+    with st.expander("How to type a rating"):
+        st.markdown(
+            "- **Stars:** `4` or `3.5` (out of 5). **Out of 10:** `7/10`. **Out of 100:** `85` or `85%`. The app reads it the same way the sheet does, and the preview below shows what each one means.\n"
+            "- A rating on one rarity rates that rarity alone. A rarity with no rating of its own uses the card's first rating (the **Counts as** column).\n"
+            f"- Sell lines: Bronze and Silver are always sold. Gold is sold under {CS.line('Gold')}/100, Platinum under {CS.line('Platinum')} and Diamond under {CS.line('Diamond')}, "
+            "so those two are usually kept. Gold, Platinum and Diamond are only judged once you have rated them.\n"
+            "- **Auto** is what the card's own numbers say against its peers. Empty a rating to remove it (you confirm that before it is saved).")
+    f1, f2 = st.columns(2)
+    kind = f1.radio("Type", ["Both", "Skills", "Sponsors"], horizontal=True, key="rate_kind")
+    show = f2.radio("Show", ["Not rated yet", "Rated", "All"], horizontal=True, key="rate_show")
+    g1, g2 = st.columns(2)
+    rars = g1.multiselect("Rarity", L.RARITY_ORDER, default=L.RARITY_ORDER, key="rate_rar")
+    q = g2.text_input("Find a card", key="rate_q").strip().lower()
+    shown = [r for r in rows if (kind == "Both" or r["Type"] == kind[:-1]) and (r["Rarity"] in rars or r["Rarity"] not in L.RARITY_ORDER) and (not q or q in r["Card"].lower())
+             and {"Not rated yet": not r["Rating"], "Rated": bool(r["Rating"]), "All": True}[show]]
+    st.caption(f"{len(shown)} of {len(rows)} rows. Type in the last column. Your typing is kept while you change the filters, and nothing is written until you press Save.")
+    if shown:
+        view = pd.DataFrame([{"Type": r["Type"], "Card": r["Card"], "Rarity": f"{RARITY_ICON.get(r['Rarity'], '')} {r['Rarity']}", "Effects": r["Effects"], "Auto": r["Auto"],
+                              "Counts as": r["Counts as"], "Your rating": pending.get(r["key"], r["Rating"])} for r in shown])
+        for c in ("Auto", "Counts as"):
+            view[c] = pd.to_numeric(view[c], errors="coerce")   # blanks as empty numbers, so a column with no values at all is still a number column
+        sig = hashlib.md5(repr((kind, show, sorted(rars), q)).encode()).hexdigest()[:10]
+        ed = st.data_editor(view, hide_index=True, width="stretch", key=f"rate_ed_{st.session_state.get('rate_epoch', 0)}_{sig}",
+                            disabled=[c for c in view.columns if c != "Your rating"],
+                            column_config={"Auto": st.column_config.NumberColumn("Auto", format="%d", help="What the card's own numbers say, out of 100, against the other cards of its rarity."),
+                                           "Counts as": st.column_config.NumberColumn("Counts as", format="%d", help="The score that applies to this row today: its own rating, or the card's first rating."),
+                                           "Your rating": st.column_config.TextColumn("Your rating", max_chars=12, help="4 or 3.5 stars, 7/10, 85 or 85%. Empty = no rating.")})
+        pending = RC.merge_edits(pending, shown, {r["key"]: v for r, v in zip(shown, ed["Your rating"])})
+        st.session_state["rate_pending"] = pending
+    else:
+        st.info("No cards match these filters." + (" Your typed ratings are still kept." if pending else ""))
+    pl = RC.plan(rows, pending)
+    if not (pl["set"] or pl["clear"] or pl["bad"]):
+        st.caption("No changes yet.")
+        return
+    if pl["bad"]:
+        st.error(f"{len(pl['bad'])} rating(s) cannot be read, so they will not be saved. {RC.BAD_HINT}")
+        st.dataframe(pd.DataFrame([{"Type": i["Type"], "Card": i["Card"], "Rarity": i["Rarity"], "You typed": i["New"]} for i in pl["bad"]]), hide_index=True, width="stretch")
+    todo = list(pl["set"])
+    if pl["set"]:
+        st.markdown(f"**Ready to save ({len(pl['set'])})**")
+        st.dataframe(pd.DataFrame([{"Type": i["Type"], "Card": i["Card"], "Rarity": i["Rarity"], "Was": i["Was"] or "-", "New": i["New"], "Reads as": i["note"]} for i in pl["set"]]),
+                     hide_index=True, width="stretch")
+    if pl["clear"]:
+        st.markdown(f"**Emptied ({len(pl['clear'])})**: these cards would lose their rating")
+        st.dataframe(pd.DataFrame([{"Type": i["Type"], "Card": i["Card"], "Rarity": i["Rarity"], "Was": i["Was"]} for i in pl["clear"]]), hide_index=True, width="stretch")
+        if st.checkbox(f"Also remove these {len(pl['clear'])} rating(s)", key="rate_allow_clear"):
+            todo += pl["clear"]
+    b1, b2 = st.columns(2)
+    if b1.button(f"Save {len(todo)} rating(s)", type="primary", key="rate_save", disabled=not todo):
+        try:
+            done, skipped, note = write_ratings(todo)
+        except Exception as e:
+            save_error(e)
+        else:
+            keep = {k: v for k, v in pending.items() if k not in {i["key"] for i in done}}
+            st.session_state["rate_pending"] = keep
+            st.session_state["rate_epoch"] = st.session_state.get("rate_epoch", 0) + 1   # a fresh editor, so nothing typed before the save comes back
+            lines = [f"{i['Card']} ({i['Rarity']}) was not changed: {why}." for i, why in skipped] + ([note] if note else [])
+            st.session_state["rate_msg"] = {"ok": bool(done), "head": (f"Saved {len(done)} rating(s)." if done else "Nothing was saved."), "lines": lines}
+            st.rerun()
+    if b2.button("Discard my changes", key="rate_discard"):
+        st.session_state["rate_pending"] = {}
+        st.session_state["rate_epoch"] = st.session_state.get("rate_epoch", 0) + 1
+        st.rerun()
+
+
 SCANS = [
     ("Game accounts", "Syncs the connected game accounts: driver page, car, stats, stash, loadout, and the Daily, Vej and Ladder results. This is what fills driver profiles."),
     ("Driver results", "Reads each driver's public profile on the game site and fills the Daily, Vej and Ladder cells and the league tier. Matches site handles too."),
@@ -5034,6 +5169,8 @@ def page_body(page, sub, d, pairs, role, admin, mine_drivers):
         tab_accounts_admin(d)
     elif page == "Scans" and admin:
         page_scans(d)
+    elif page == "Rate cards" and admin:
+        page_rate_cards(d)
     elif page == "Trends":
         tab_trends(d, section=sub)
     elif page == "Assistant" and ai_on():
@@ -5944,7 +6081,7 @@ def _main(pov=None):
             st.selectbox(lbl("🎨", "Colors"), _po, key="palette", format_func=lambda k: "Gold and silver (admin)" if k == "admin" else k, help="Pick the color palette you want the app drawn in. It does not change what you can open.")
         if menu_layout:
             main_pages = ["Home", "Build", "Knowledge", "Ranked", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
-            admin_pages = ["Announce", "Synergy", "Telemetry", "Accounts", "Scans"] + (["Assistant"] if ai_on() else []) if admin else []
+            admin_pages = ["Announce", "Synergy", "Telemetry", "Accounts", "Scans", "Rate cards"] + (["Assistant"] if ai_on() else []) if admin else []
             page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
             st.divider()
         else:
@@ -5999,11 +6136,11 @@ def _main(pov=None):
         return
     ribbon(d, role, admin, mine_drivers)
     labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
-              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Telemetry": "📡 Telemetry", "Accounts": "🔑 Accounts", "Scans": "🔎 Scans", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
+              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Telemetry": "📡 Telemetry", "Accounts": "🔑 Accounts", "Scans": "🔎 Scans", "Rate cards": "⭐ Rate cards", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
     names = ["Profile", "Knowledge", "Ranked", "Standings"]
     names += ["Teams", "Trends"]
     if admin:
-        names += ["Synergy", "Telemetry", "Accounts", "Scans"] + (["Assistant"] if ai_on() else [])
+        names += ["Synergy", "Telemetry", "Accounts", "Scans", "Rate cards"] + (["Assistant"] if ai_on() else [])
     elif drivers_assistant:
         names += ["Assistant"]
     names += ["Notes"]
@@ -6032,6 +6169,8 @@ def _main(pov=None):
             tab_accounts_admin(d)
         with tabs["Scans"]:
             page_scans(d)
+        with tabs["Rate cards"]:
+            page_rate_cards(d)
         if ai_on():
             with tabs["Assistant"]:
                 pairs_text = pairs.to_csv(index=False) if not pairs.empty else ""
