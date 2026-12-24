@@ -7,6 +7,8 @@ import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 
+import pll_rr as RR
+
 BASE = "https://racing.mdesigns.dk/racers/"
 HANDLE_OK = re.compile(r"^[A-Za-z0-9_.\-]{1,40}$")
 DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
@@ -87,7 +89,7 @@ def parse_profile(html: str) -> dict:
     tier = re.search(r"TIER\s*(\d{1,2})", text, re.I)
     ranked = re.search(r"((?:Bronze|Silver|Gold|Platinum|Diamond|Master|Legend)\w*\s*\d{3,5})\s*RR", text, re.I)
     season = re.search(r"Season\s*\d+\s*[·|]\s*P\s*(\d+)\s*of\s*(\d+)", text, re.I)
-    return {"races": uniq, "tier": int(tier[1]) if tier else None, "ranked": ranked[1].strip() if ranked else "",
+    return {"races": uniq, "tier": int(tier[1]) if tier else None, "ranked": ranked[1].strip() if ranked else "", "rr": RR.parse_text(text),
             "season_pos": f"P{season[1]} of {season[2]}" if season else ""}
 
 

@@ -75,6 +75,7 @@ import pll_advice as AD
 import pll_income as INC
 import pll_comeback as CB
 import pll_group as GR
+import pll_rr as RR
 import pll_guide as GD
 import pll_upgrade as UPG
 import pll_charts as CH
@@ -1126,7 +1127,13 @@ def _load_once():
     stats = book("PLLSTATS_ID")
 
     ovr_g = _vals(track, ["OVR!A1:K100"], "UNFORMATTED_VALUE")[0]
-    teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I9", "Pairs!F1:O58", "Synergy!A4:E100"])
+    try:
+        teams_g, pairs_raw, syn_g, rr_g = _vals(track, ["Teams!A4:I9", "Pairs!F1:O58", "Synergy!A4:E100", RR.TAB + "!A1:F400"])
+    except gspread.exceptions.APIError as e:
+        if getattr(e.response, "status_code", 0) != 400:   # 400 = the RR tab is missing: read without it
+            raise
+        teams_g, pairs_raw, syn_g = _vals(track, ["Teams!A4:I9", "Pairs!F1:O58", "Synergy!A4:E100"])
+        rr_g = []
     core = ["Driver!A1:I400", "Car!A1:Z400", "Car!AA1:AJ100", "Skills!A1:AN400", "Sponsors!A1:AN200", "Ranked!A1:V60", "'Loadout Log'!A1:L2000", "Driver!J1:O60"]
     opt = ["Stash!A1:G3000", "Settings!A1:R400"]
     try:
@@ -1196,7 +1203,7 @@ def _load_once():
             pass
     ratings = {"Skill": L.card_ratings(skills.to_dict("records")), "Sponsor": L.card_ratings(sponsors.to_dict("records"))}
     scores = CS.score_cards(skills.to_dict("records"), sponsors.to_dict("records"))   # one 0-100 score and rank per card and rarity (pll_cardscore)
-    return OFF.strip(dict(stamp=_stamp(ovr_g), ballast_rec=ballast_rec, group_rec=group_rec, handles=handles, sells=sells, emap=emap, ratings=ratings, scores=scores, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
+    return OFF.strip(dict(stamp=_stamp(ovr_g), rr=RR.read(rr_g), ballast_rec=ballast_rec, group_rec=group_rec, handles=handles, sells=sells, emap=emap, ratings=ratings, scores=scores, ovr=ovr, teams=teams, pairs=pairs_raw, syn=syn, drivers=drivers, car=car, costs=costs,
                           skills=skills, sponsors=sponsors, ranked=ranked, log=log, assign=assign, stash=stash), HIDDEN_TEAMS)
 
 
@@ -1830,6 +1837,8 @@ def profile_overview(d, name, pairs):
     m4.metric("Partner", pm[0] if pm else "-", delta=(f"Pair #{pm[1]}" if pm else None), delta_color="off")
     if pm and str(pm[2]) not in ("", "Not tested"):
         st.caption(f"Pair synergy: {pm[2]}")
+    if d.get("rr", {}).get(name):
+        st.caption(f"Ranked RR: {RR.label(d['rr'][name])}")
     left, right = st.columns(2)
     with left:
         st.markdown("**Loadout**")
@@ -2230,7 +2239,7 @@ def scan_profiles(d, drivers, write, profs=None):
     import time
     from gspread.utils import rowcol_to_a1
     sh = book("PLLTRACK_ID")
-    out, ups, stamps = [], {}, []
+    out, ups, stamps, seen_rr = [], {}, [], []
     grids = {t: sh.worksheet(t).get_values("A1:BZ400") for t in ("Daily", "Vej", "Ladder")} if write or drivers else {}
     for i, drv in enumerate(drivers):
         info = d["handles"].get(drv, {})
@@ -2248,6 +2257,8 @@ def scan_profiles(d, drivers, write, profs=None):
             res["Status"] = "Could not read the profile" + (f": {e}" if is_admin() else "")
             out.append(res)
             continue
+        if write and prof.get("rr"):
+            seen_rr.append((drv, prof["rr"]))
         if not prof["races"]:
             res["Status"] = "No races found on the page"
             out.append(res)
@@ -2267,6 +2278,13 @@ def scan_profiles(d, drivers, write, profs=None):
             sh.worksheet(tab).batch_update(u, value_input_option="RAW")
         if stamps:
             book("PLLSTATS_ID").worksheet("Settings").batch_update(stamps, value_input_option="RAW")
+        if seen_rr:
+            try:
+                rr_rows = sh.worksheet(RR.TAB).get_values("A1:F400")
+                for x, r in seen_rr:
+                    rr_apply(sh, rr_rows, d, x, r["rr"], r.get("tier", ""), "profile")
+            except Exception:
+                pass   # the results above are already written; a missing RR tab never undoes them
         try:
             ballast_catchup(d, [r["Driver"] for r in out if r["Status"] == "Scanned"])
         except Exception:
@@ -2494,6 +2512,31 @@ def comeback_save(d, drv, rounds):
     else:
         ws.append_row(row, value_input_option="RAW")
     return f"New best comeback: {cand['gain']} places (P{cand['from']} to P{cand['to']})."
+
+
+def rr_apply(ss, rows, d, drv, rr, tier, source):
+    """Write one ranked-rating reading to the RR tab (and its history to RR log). rows = the tab as read; it is brought up to date so the next driver in a batch sees it. -> one line."""
+    p = RR.plan(rows, drv, rr, tier, team_of(d, drv) if d else "", source)
+    if p["update"]:
+        u = p["update"]
+        ss.worksheet(RR.TAB).update(range_name=f"C{u['row']}:F{u['row']}", values=[u["values"]], value_input_option="RAW")
+        rows[u["row"] - 1] = list(rows[u["row"] - 1])[:2] + u["values"]
+    if p["append"]:
+        ss.worksheet(RR.TAB).append_row(p["append"], value_input_option="RAW")
+        rows.append(p["append"])
+    if p["log"]:
+        ss.worksheet(RR.LOG_TAB).append_row(p["log"], value_input_option="RAW")
+    return p["note"]
+
+
+def rr_auto(d, drv, g):
+    """After a sync: the ranked rating the game shows goes on the RR tab, so the composite can use it. -> one line for the sync report."""
+    r = g.get("rr")
+    if not r:
+        return "Ranked RR: the game showed none, nothing written."
+    need_edit(drv)
+    ss = book("PLLTRACK_ID")
+    return rr_apply(ss, ss.worksheet(RR.TAB).get_values("A1:F400"), d, drv, r["rr"], r.get("tier", ""), "sync")
 
 
 def ballast_auto(d, drv, g, now=None):
@@ -3835,6 +3878,10 @@ def apply_sync(d, drv, g, inv, cards, eq_cards, left, rounds=None):
     except Exception as e:
         out.append(f"Ballast not written: {why(e, 160)}")
     try:
+        out.append(rr_auto(d, drv, g))
+    except Exception as e:
+        out.append(f"Ranked RR not written: {why(e, 160)}")
+    try:
         out.append(group_save(d, drv, rounds or []))
     except Exception as e:
         out.append(f"Group A not saved: {why(e, 160)}")
@@ -3849,7 +3896,8 @@ def apply_sync(d, drv, g, inv, cards, eq_cards, left, rounds=None):
 def _pll_results(g, inv, d, rounds=None, sx=""):
     """What the last sync found, with buttons that copy it onto the sheet. Nothing is written until a button is pressed."""
     car, lad, ss = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}
-    m = st.columns(4)
+    m = st.columns(5)
+    m[4].metric("Ranked RR", RR.label(g.get("rr")) or "-")
     m[0].metric("Coins", f"{g['coins']:,}")
     m[1].metric("Pit Bucks", g["pit_bucks"])
     m[2].metric("Ladder", f"P{lad['rank']} of {lad['of']}" if lad.get("rank") else "-", f"tier {lad['tier']}" if lad.get("tier") is not None else None, delta_color="off")
@@ -5172,7 +5220,7 @@ def standings_frame(ovr, own, team=None):
     return r.drop(columns=["_c", "_r"]), cols, waiting
 
 
-def driver_numbers(ovr, names, key):
+def driver_numbers(ovr, names, key, rr=None):
     """One driver's numbers on request, so the leaderboard itself stays short."""
     with st.expander("Look at one driver's numbers"):
         pick = st.selectbox("Driver", names, index=None, placeholder="Pick a driver", key=key)
@@ -5188,7 +5236,9 @@ def driver_numbers(ovr, names, key):
         b[0].metric("Daily average", num_text(r.get("Daily AVG"), 1))
         b[1].metric("Ladder", num_text(r.get("Ladder Skill"), 2))
         b[2].metric("Vej", num_text(r.get("Vej"), 1))
-        st.caption("Lower is better, except the league tier.")
+        if (rr or {}).get(pick):
+            st.metric("Ranked RR", RR.label(rr[pick]))
+        st.caption("Lower is better, except the league tier. More RR is better.")
 
 
 def team_summary(ovr, tr):
@@ -5262,7 +5312,7 @@ def tab_standings(d, pairs, admin, role):
         st.caption("Lower composite is better." + star)
     if waiting:
         st.caption("No result yet: " + ", ".join(waiting) + ".")
-    driver_numbers(ovr, list(frame["Driver"].str.replace(" ⭐", "", regex=False)), f"stand_pick_{view}")
+    driver_numbers(ovr, list(frame["Driver"].str.replace(" ⭐", "", regex=False)), f"stand_pick_{view}", d.get("rr"))
 
 
 def tab_knowledge(d, role, mine_drivers, section=None):

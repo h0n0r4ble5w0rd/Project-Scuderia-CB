@@ -7,6 +7,8 @@ Everything read is untrusted: numbers are range-checked, text is length-capped, 
 import json
 import re
 
+import pll_rr as RR
+
 PUSH = re.compile(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)')
 HANDLE_OK = re.compile(r"^[A-Za-z0-9_.\-]{1,40}$")
 
@@ -143,6 +145,7 @@ def garage_from_text(s):
     if isinstance(nr, dict) and nr.get("trackName"):
         out["next_race"] = {"track": _txt(nr.get("trackName"), 60), "time_utc": _txt(nr.get("timeUtc"), 8)}
 
+    out["rr"] = rr_from_text(s)
     ps = obj_after(s, '"profileStats":') or {}
     races = []
     for rc in (ps.get("recent") if isinstance(ps, dict) else None) or []:
@@ -160,6 +163,19 @@ def garage_from_text(s):
     return out
 
 
+def rr_from_text(s):
+    """The player's ranked rating from the page data, or None. Only a plain number under a 'ranked' object or a key named for it is taken; anything else is skipped, never guessed."""
+    for marker in ('"ranked":', '"rankedStats":', '"rankedProfile":'):
+        o = obj_after(s, marker)
+        if isinstance(o, dict):
+            for k in ("rr", "rankedRr", "rankedRating", "rating"):
+                v = RR.valid(o.get(k)) if isinstance(o.get(k), (int, float)) else None
+                if v:
+                    return {"rr": v, "tier": RR.clean_tier(o.get("tier") or o.get("division") or o.get("league"))}
+    m = re.search(r'"(?:rankedRr|rankedRating|rr)":(\d{3,5})[,}]', s)
+    return {"rr": RR.valid(m.group(1)), "tier": ""} if m and RR.valid(m.group(1)) else None
+
+
 def to_profile(g, rounds=None):
     """The garage as the same 'profile' shape the public-page scanner uses, so the same sheet updater can take it.
     rounds = the player's real ladder league rounds (see parse_league_rounds); they become 'Ladder' races. Friendly leagues are never used."""
@@ -167,7 +183,7 @@ def to_profile(g, rounds=None):
     for r in rounds or []:
         if r.get("date") and isinstance(r.get("race"), int):
             lad.append({"race": f"Ladder {(g.get('ladder') or {}).get('name') or 'League'} R{r['round']}", "date": r["date"], "finish": r["race"]})
-    return {"races": g.get("races", []) + lad, "tier": (g.get("ladder") or {}).get("tier"), "ranked": "",
+    return {"races": g.get("races", []) + lad, "tier": (g.get("ladder") or {}).get("tier"), "ranked": RR.label(g.get("rr")), "rr": g.get("rr"),
             "season_pos": (f"P{g['season']['rank']} of {g['season']['of']}" if g.get("season") and g["season"].get("rank") else "")}
 
 

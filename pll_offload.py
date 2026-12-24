@@ -79,7 +79,7 @@ def strip(d: dict, hidden) -> dict:
             out[key] = _drop_drivers(out[key], names)
     if "syn" in out:
         out["syn"] = _drop_drivers(out["syn"], names, ("Driver 1", "Driver 2"))
-    for key in ("handles", "ballast_rec", "assign"):
+    for key in ("handles", "ballast_rec", "assign", "rr"):
         if isinstance(out.get(key), dict):
             out[key] = {k: v for k, v in out[key].items() if str(k).strip() not in names}
     if "ovr" in out:

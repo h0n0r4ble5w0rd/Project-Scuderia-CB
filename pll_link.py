@@ -220,7 +220,22 @@ def get_garage(cookies, base=None):
             g["identity"] = pll_identity.read(html, t_html, g.get("handle", ""))
         except Exception:
             g["identity"] = {}
+        if not g.get("rr"):   # the garage page did not carry it: the profile page shows it
+            try:
+                g["rr"] = get_rr(cookies, g.get("handle"), base)
+            except Exception:
+                g["rr"] = None
     return g
+
+
+def get_rr(cookies, handle, base=None):
+    """The player's ranked rating from their own profile page (the line 'Gold 2110 RR'), as {'rr', 'tier'}, or None."""
+    import pll_scan
+    h = str(handle or "").strip().lstrip("@")
+    if not pll_scan.HANDLE_OK.match(h):
+        return None
+    st, html = get_page("/racers/" + h, cookies, base)
+    return pll_scan.parse_profile(html)["rr"] if st == 200 else None
 
 
 def get_inventory(cookies, base=None):

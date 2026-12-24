@@ -1,9 +1,13 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.86"
+BETA_VERSION = "1.0-alpha.87"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.87", tag="ALPHA", date="Dec 24", series="1.0 Alpha", title="A sharper standings score",
+         improved=["**Standings:** the score behind the standings now uses a little more of what the game shows, so close places are told apart better.",
+                   "A sync keeps more of your progress up to date, and your profile shows it.",
+                   "Backend fixes."]),
     dict(v="1.0-alpha.86", tag="ALPHA", date="Dec 24", series="1.0 Alpha", title="Cleaner pages and sharper upgrade advice",
          improved=["**Upgrade advice:** the Car Planner now builds dev points and pit upgrades in a better order, and Driver Skills shows what comes after your current focus.",
                    "**Cleaner pages:** the app shows guidance only. Explanations of how things are worked out are gone from the pages, so each page is shorter and easier to read.",
