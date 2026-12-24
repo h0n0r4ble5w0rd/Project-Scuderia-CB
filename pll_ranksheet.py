@@ -186,23 +186,18 @@ def _crest():
         return None
 
 
-def render_png(rows, meta=None, crest=True):
-    """The ranking sheet as PNG bytes."""
-    meta = meta or default_meta(rows)
-    n = max(len(rows), 1)
-    top = TOP
-    rows_h = n * PITCH
-    key_h = 70 if meta.get("teams") else 0
-    legend_h = key_h + 24 + 34 * len(meta["legend"]) + 56
-    foot_h = 96
-    height = top + rows_h + legend_h + foot_h
+def tail_height(meta):
+    """The height of everything under the rows: the team key, the notes, the snapshot line and the footer."""
+    key_h = 70 if meta.get("teams") and not meta.get("no_key") else 0
+    return key_h + 24 + 34 * len(meta["legend"]) + 56 + 96
+
+
+def start_page(height, meta, crest=True):
+    """A blank page with the heading drawn: the crest, the title, and the rule of team colours. -> (image, draw)."""
     img = Image.new("RGB", (WIDTH, height), BG)
     d = ImageDraw.Draw(img)
-
     d.rectangle([0, 0, WIDTH, 12], fill=ACCENT)
     d.rectangle([0, 12, WIDTH, 15], fill=TRIM)
-
-    # header: the crest on the left, the title beside it
     left = MARGIN
     logo = _crest() if crest else None
     if logo is not None:
@@ -223,26 +218,34 @@ def render_png(rows, meta=None, crest=True):
             d.rounded_rectangle([x0, 238, x0 + seg, 245], radius=3, fill=TEAM_COLOUR[t])
     else:
         d.rounded_rectangle([MARGIN, 240, WIDTH - MARGIN, 243], radius=2, fill=ACCENT)
+    return img, d
 
-    # column heads: a chip per group, then one rounded band with the names
-    for g, gl, gr in GROUPS:
+
+def column_heads(d, groups, columns):
+    """A chip per group, then one rounded band with the column names."""
+    for g, gl, gr in groups:
         f = font(19, True)
         w = d.textlength(g, font=f)
         cx = (gl + gr) / 2
         d.rounded_rectangle([cx - w / 2 - 16, 258, cx + w / 2 + 16, 292], radius=17, fill=BAND)
         d.text((cx, 275), g, font=f, fill=MUTED, anchor="mm")
     d.rounded_rectangle([MARGIN, 302, WIDTH - MARGIN, 348], radius=14, fill=BAND)
-    for key, head, align, x in COLUMNS:
+    for key, head, align, x in columns:
         d.text((x, 325), head, font=font(21, True), fill="#C3CAD8", anchor={"l": "lm", "r": "rm", "c": "mm"}[align])
 
-    # one rounded row per driver, filled in the team's colour (strongest on the left, a little deeper to the right)
+
+def draw_rows(img, d, rows, columns, fmt, top=TOP, names=None, bold=("comp",), quiet_texts=("\u2014",)):
+    """One rounded row per entry, filled in the team's colour (strongest on the left, a little deeper to the right).
+    names maps a column key to the width its text may take (those columns are bold names, left-aligned); a "pos" column is the place, with round badges for the top three."""
+    names = names if names is not None else {"driver": 480}
     for i, x in enumerate(rows):
         y0 = top + i * PITCH
         mid = y0 + ROW_H / 2
-        strip = _row_strip(x["team"] if x["team"] in TEAM_COLOUR else "", WIDTH - 2 * MARGIN, ROW_H)
+        team = x["team"] if x.get("team") in TEAM_COLOUR else ""
+        strip = _row_strip(team, WIDTH - 2 * MARGIN, ROW_H)
         img.paste(strip, (MARGIN, y0), strip)
-        ink, quiet = row_ink(x["team"] if x["team"] in TEAM_COLOUR else "")
-        for key, head, align, cx in COLUMNS:
+        ink, quiet = row_ink(team)
+        for key, head, align, cx in columns:
             v = x.get(key)
             if key == "pos":
                 if i < 3:
@@ -251,17 +254,19 @@ def render_png(rows, meta=None, crest=True):
                 else:
                     d.text((cx, mid), str(v), font=font(27, True), fill=quiet, anchor="mm")
                 continue
-            if key == "driver":
+            if key in names:
                 f = font(29, True)
-                d.text((cx, mid), _fit(d, v, f, 480), font=f, fill=ink, anchor="lm")
+                d.text((cx, mid), _fit(d, str(v), f, names[key]), font=f, fill=ink, anchor="lm")
                 continue
-            text = _fmt(key, v)
-            dash = text == "\u2014"
-            d.text((cx, mid), text, font=font(28, key == "comp" and not dash), fill=quiet if dash else ink, anchor="rm" if align == "r" else "lm")
+            text = fmt(key, v)
+            dash = text in quiet_texts
+            d.text((cx, mid), text, font=font(28, key in bold and not dash), fill=quiet if dash else ink, anchor="rm" if align == "r" else "lm")
 
-    # the team key, since the rows carry the colours
-    y = top + rows_h + 18
-    if meta.get("teams"):
+
+def finish_page(img, d, y, meta, height):
+    """Under the rows (which end at y): the team key, the notes, the snapshot line and the footer. -> the PNG bytes."""
+    y += 18
+    if meta.get("teams") and not meta.get("no_key"):
         d.text((MARGIN, y + 20), "TEAMS", font=font(19, True), fill=MUTED, anchor="lm")
         cx = MARGIN + 100
         for t in meta["teams"]:
@@ -270,15 +275,14 @@ def render_png(rows, meta=None, crest=True):
             d.rounded_rectangle([cx, y + 4, cx + w + 44, y + 36], radius=16, fill=TEAM_COLOUR.get(t, NEUTRAL_ROW))
             d.text((cx + 22, y + 20), t.upper(), font=f, fill=row_ink(t if t in TEAM_COLOUR else "")[0], anchor="lm")
             cx += w + 44 + 14
-        y += key_h
+        y += 70
     y += 18
     for line in meta["legend"]:
         d.text((MARGIN, y), line, font=font(22), fill="#C3C9D5", anchor="lm")
         y += 34
     y += 6
     d.text((MARGIN, y), meta["snapshot"], font=font(20), fill=MUTED, anchor="lm")
-
-    fy = height - foot_h
+    fy = height - 96
     d.rounded_rectangle([MARGIN, fy, WIDTH - MARGIN, fy + 3], radius=2, fill=ACCENT)
     d.text((MARGIN, fy + 52), meta["prepared_by"], font=font(25, True), fill="#FFFFFF", anchor="lm")
     d.text((WIDTH / 2, fy + 52), meta["center"], font=font(25), fill="#C3C9D5", anchor="mm")
@@ -286,6 +290,21 @@ def render_png(rows, meta=None, crest=True):
     buf = io.BytesIO()
     img.save(buf, "PNG")
     return buf.getvalue()
+
+
+def render_table(rows, meta, columns, groups, fmt, names=None, bold=("comp",), quiet_texts=("\u2014",), crest=True):
+    """A ranking page of team-coloured rows with the given columns, as PNG bytes."""
+    n = max(len(rows), 1)
+    height = TOP + n * PITCH + tail_height(meta)
+    img, d = start_page(height, meta, crest)
+    column_heads(d, groups, columns)
+    draw_rows(img, d, rows, columns, fmt, TOP, names, bold, quiet_texts)
+    return finish_page(img, d, TOP + n * PITCH, meta, height)
+
+
+def render_png(rows, meta=None, crest=True):
+    """The alliance ranking sheet as PNG bytes."""
+    return render_table(rows, meta or default_meta(rows), COLUMNS, GROUPS, _fmt, crest=crest)
 
 
 def to_pdf(png_bytes):

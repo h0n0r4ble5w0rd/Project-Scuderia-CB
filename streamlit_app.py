@@ -77,6 +77,8 @@ import pll_comeback as CB
 import pll_group as GR
 import pll_rr as RR
 import pll_ranksheet as RSH
+import pll_pairsheet as PSH
+import pll_teamsheet as TSH
 import pll_guide as GD
 import pll_upgrade as UPG
 import pll_charts as CH
@@ -2989,6 +2991,8 @@ def tab_teams(d, admin, role):
             cols[-1].metric("Team place", f"#{list(summary['Team']).index(t['Team']) + 1} of {len(summary)}")
             st.markdown("**All teams**")
     show_table(summary)
+    if admin:
+        team_sheet_panel(d)
 
 
 def read_upload_index(ws):
@@ -5248,25 +5252,64 @@ def standings_pairs(pairs, admin, role):
             show_table(pairs[["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]])
 
 
-def ranking_sheet_panel(d):
-    """Admin: the alliance ranking as one page to post or send around (picture or PDF), made from the standings as they are now."""
-    with st.expander("Alliance ranking sheet"):
-        if st.button("Create the sheet", key="rs_go", type="primary"):
+def _sheet_panel(label, key, make):
+    """Admin: one expander that makes a sheet (a picture and the same page as a PDF) when the button is pressed, then offers both downloads.
+    make() -> (the picture's PNG bytes, the file name without its extension)."""
+    with st.expander(label):
+        if st.button("Create the sheet", key=f"{key}_go", type="primary"):
             try:
-                names = [str(n).strip() for n in d["ovr"]["Driver"] if str(n).strip()]
-                levels = {n: driver_stats(d, n)[1] for n in names}
-                rows = RSH.build_rows(d["ovr"], d.get("rr"), levels, HIDDEN_TEAMS)
-                png = RSH.render_png(rows, RSH.default_meta(rows))
-                st.session_state["rs_sheet"] = {"png": png, "pdf": RSH.to_pdf(png), "stem": RSH.file_stem()}
+                png, stem = make()
+                st.session_state[f"{key}_sheet"] = {"png": png, "pdf": RSH.to_pdf(png), "stem": stem}
             except Exception as e:
-                st.session_state.pop("rs_sheet", None)
+                st.session_state.pop(f"{key}_sheet", None)
                 st.error("The sheet could not be made." + (f" ({why(e, 200)})" if is_admin() else ""))
-        out = st.session_state.get("rs_sheet")
+        out = st.session_state.get(f"{key}_sheet")
         if out:
             c1, c2 = st.columns(2)
-            c1.download_button("Download the picture", out["png"], file_name=out["stem"] + ".png", mime="image/png", key="rs_png")
-            c2.download_button("Download as PDF", out["pdf"], file_name=out["stem"] + ".pdf", mime="application/pdf", key="rs_pdf")
+            c1.download_button("Download the picture", out["png"], file_name=out["stem"] + ".png", mime="image/png", key=f"{key}_png")
+            c2.download_button("Download as PDF", out["pdf"], file_name=out["stem"] + ".pdf", mime="application/pdf", key=f"{key}_pdf")
             st.image(out["png"], width="stretch")
+
+
+def ranking_sheet_panel(d):
+    """Admin: the alliance ranking as one page to post or send around (picture or PDF), made from the standings as they are now."""
+    def make():
+        names = [str(n).strip() for n in d["ovr"]["Driver"] if str(n).strip()]
+        levels = {n: driver_stats(d, n)[1] for n in names}
+        rows = RSH.build_rows(d["ovr"], d.get("rr"), levels, HIDDEN_TEAMS)
+        return RSH.render_png(rows, RSH.default_meta(rows)), RSH.file_stem()
+    _sheet_panel("Alliance ranking sheet", "rs", make)
+
+
+def pairs_sheet_panel(d, pairs):
+    """Admin: every current pair, best first, as one page (picture or PDF)."""
+    def make():
+        rows = PSH.build_rows(pairs, d["ovr"], HIDDEN_TEAMS)
+        return PSH.render_png(rows, PSH.default_meta(rows)), PSH.file_stem()
+    _sheet_panel("Alliance pairs sheet", "ps", make)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def team_extras():
+    """-> (leadership, perks) for the teams sheet. leadership: {team: {principal, engineers}} from the roster list on the PLLStats tab Team Handles (driver names only);
+    perks: {team: [perk, ...]} from the PLLStats tab Team Perks (Team | Perk | Level | Effect). A tab that is missing or cannot be read counts as empty."""
+    stats = book("PLLSTATS_ID")
+
+    def rows(rng):
+        try:
+            return _vals(stats, [rng])[0]
+        except Exception:
+            return []
+    return TSH.parse_leadership(rows("'Team Handles'!A1:H120")), TSH.parse_perks(rows("'Team Perks'!A1:D300"))
+
+
+def team_sheet_panel(d):
+    """Admin: the teams as one page (picture or PDF): the ranking with each team's principal, engineers and scoring leader, then a card per team with its numbers and bought perks."""
+    def make():
+        lead, perks = team_extras()
+        teams = TSH.build_teams(team_ranking(d["teams"]), d["ovr"], lead, perks, HIDDEN_TEAMS)
+        return TSH.render_png(teams, TSH.default_meta(teams)), TSH.file_stem()
+    _sheet_panel("Team ranking sheet", "ts", make)
 
 
 def tab_standings(d, pairs, admin, role):
@@ -5279,6 +5322,8 @@ def tab_standings(d, pairs, admin, role):
     view = st.radio("Show", views, horizontal=True, key="stand_view", label_visibility="collapsed")
     if view == "Pairs":
         standings_pairs(pairs, admin, role)
+        if admin:
+            pairs_sheet_panel(d, pairs)
         return
     team = role if view == "My team" else None
     frame, cols, waiting = standings_frame(ovr, own, team)

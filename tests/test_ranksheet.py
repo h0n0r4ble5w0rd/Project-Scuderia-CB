@@ -168,7 +168,7 @@ def panel_env(press, fail=False):
         return RS.build_rows(o, rr, levels, hidden)
 
     rsh = types.SimpleNamespace(build_rows=build_rows, default_meta=RS.default_meta, render_png=RS.render_png, to_pdf=RS.to_pdf, file_stem=RS.file_stem)
-    node = [n for n in ast.parse(SRC).body if isinstance(n, ast.FunctionDef) and n.name == "ranking_sheet_panel"]
+    node = [n for n in ast.parse(SRC).body if isinstance(n, ast.FunctionDef) and n.name in ("_sheet_panel", "ranking_sheet_panel")]
     ns = {"st": st, "RSH": rsh, "driver_stats": lambda d, n: ({}, "55"), "HIDDEN_TEAMS": {"Ferrari"}, "why": lambda e, n=0: str(e), "is_admin": lambda: True}
     exec(compile(ast.Module(body=node, type_ignores=[]), "streamlit_app.py", "exec"), ns)
     return ns["ranking_sheet_panel"], log, state, made
