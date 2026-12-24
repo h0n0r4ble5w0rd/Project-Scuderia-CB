@@ -57,12 +57,12 @@ LIVERIES = {
     "Ferrari": dict(B1="#A80000", B2="#E23030", F1="#7A0000", F2="#C41A1A", SLOT="#3A0000", ST="#D01F1F", HI="#FFD200", SP="#B80F0F", W1="#FBF5F4", W2="#E0C9C6", EDGE="#c9a09c"),
     "Snow":    dict(B1="#4FA8D8", B2="#9BD8F5", F1="#3A8FBF", F2="#7CC4EA", SLOT="#173F55", ST="#6EC0EA", HI="#FFFFFF", SP="#5BB3E0", W1="#FFFFFF", W2="#D6E6F0", EDGE="#a9c6d6"),
     "Carbon":  dict(B1="#3A3A3A", B2="#6A6A6A", F1="#8E1111", F2="#C21B1B", SLOT="#000000", ST="#D00000", HI="#FF6A6A", SP="#C00000", W1="#6A6E75", W2="#2B2D31", EDGE="#16181c"),
-    "admin":   dict(B1="#5B21B6", B2="#8B5CF6", F1="#3B1480", F2="#7140E0", SLOT="#1D0A4A", ST="#7C3AED", HI="#D9C8FF", SP="#6D2BE0", W1="#F7F4FF", W2="#D3C9EA", EDGE="#b5a8d6"),
+    "admin":   dict(B1="#1F5FDB", B2="#3A94FF", F1="#232C3A", F2="#3A465A", SLOT="#0C1016", ST="#D8232A", HI="#FFE9A8", SP="#E3B341", W1="#F6F8FA", W2="#B9C2CD", EDGE="#8B97A8"),
 }
 
 
 def car_svg(team="admin"):
-    """The car drawing in a team's colours (Edge green, BMW blue, Ferrari red, Snow ice blue, Carbon black and red, admin violet)."""
+    """The car drawing in a team's colours (Edge green, BMW blue, Ferrari red, Snow ice blue, Carbon black and red, admin the alliance crest: silver with blue, red and gold)."""
     out = _SVG
     for k, v in LIVERIES.get(team, LIVERIES["admin"]).items():
         out = out.replace(f"__{k}__", v)

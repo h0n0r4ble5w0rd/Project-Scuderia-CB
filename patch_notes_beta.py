@@ -1,9 +1,12 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.89"
+BETA_VERSION = "1.0-alpha.90"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.90", tag="ALPHA", date="Dec 24", series="1.0 Alpha", title="Alliance ranking sheet and the alliance look",
+         added=["**Ranking sheet (admins):** Standings can now make a one-page alliance ranking to post or send around, as a picture or a PDF."],
+         improved=["**Admin look:** the admin side now uses the alliance crest and its colours, including the crest as the logo."]),
     dict(v="1.0-alpha.89", tag="ALPHA", date="Dec 24", series="1.0 Alpha", title="Even cleaner pages",
          improved=["**Cleaner pages:** more leftover notes, hints and extra numbers are gone from the Build, Standings, Loadout, Combos and sync pages, so each page shows just what you need.",
                    "The pit upgrade advice now just says whether pit upgrades are in your plan.",

@@ -76,6 +76,7 @@ import pll_income as INC
 import pll_comeback as CB
 import pll_group as GR
 import pll_rr as RR
+import pll_ranksheet as RSH
 import pll_guide as GD
 import pll_upgrade as UPG
 import pll_charts as CH
@@ -177,7 +178,8 @@ THEMES = {
     "Ferrari": dict(bg="#B00000", text="#FFFFFF", hero_bg="#FFD200", hero_text="#1A1A1A", card="#C41A1A", border="#E04040", accent="#FFD200"),
     "Snow": dict(bg="#000000", text="#F2F4F8", hero_bg="#87CEEB", hero_text="#0A0A0A", card="#0B0F12", border="#2A5A73", accent="#87CEEB"),
     "Carbon": dict(bg="#0A0A0A", text="#F2F4F8", hero_bg="#D00000", hero_text="#FFFFFF", card="#171717", border="#2E2E2E", accent="#D00000"),
-    "admin": dict(bg="#101114", text="#F4F1E8", hero_bg="linear-gradient(90deg,#D4AF37 0%,#C0C0C0 100%)", hero_text="#14110A", card="#1A1B20", border="#8A8D93", accent="#D4AF37"),
+    # the alliance crest: carbon black, its royal blue, the gold trim of the octagon and the silver of the shield
+    "admin": dict(bg="#0C1016", text="#EEF2F7", hero_bg="linear-gradient(90deg,#0F2A5C 0%,#1F5FDB 55%,#2B73E4 100%)", hero_text="#FFFFFF", card="#151B27", border="#33415C", accent="#2B73E4", trim="#E3B341"),
 }
 SITE = "https://racing.mdesigns.dk/leaderboard"
 
@@ -256,7 +258,7 @@ h1,h2,h3,.stApp [data-testid="stHeading"] *{{font-family:'Rajdhani','Inter',sans
 [data-testid="stDataFrame"]{{border-radius:12px;border:1px solid {t['border']};box-shadow:0 4px 14px rgba(0,0,0,.2);overflow:hidden}}
 ::-webkit-scrollbar{{width:10px;height:10px}}::-webkit-scrollbar-thumb{{background:{t['border']};border-radius:8px}}
 .hero{{position:relative;overflow:hidden;background:{t['hero_bg']};border-radius:16px;padding:16px 24px;margin-bottom:14px;display:flex;align-items:center;gap:18px;
-  box-shadow:0 8px 24px rgba(0,0,0,.35);border-bottom:4px solid {t['accent']}}}
+  box-shadow:0 8px 24px rgba(0,0,0,.35);border-bottom:4px solid {t.get('trim', t['accent'])}}}
 .hero:after{{content:"";position:absolute;right:0;top:0;bottom:0;width:180px;opacity:.16;
   background:repeating-conic-gradient(#000 0 25%,#fff 0 50%) 0 0/28px 28px;-webkit-mask-image:linear-gradient(90deg,transparent,#000);mask-image:linear-gradient(90deg,transparent,#000)}}
 .hero img{{height:68px;width:68px;object-fit:contain;border-radius:12px;background:rgba(255,255,255,.12);padding:4px}}
@@ -500,7 +502,7 @@ def fallback_logo(role):
 def team_logo(role):
     role = tk(role)
     if role == "admin":
-        return fallback_logo(role)
+        return local_asset("crest", "pll_crest_256") or fallback_logo(role)
     return local_asset("logos", role) or _find(role, "logo") or fallback_logo(role)
 
 
@@ -5246,6 +5248,27 @@ def standings_pairs(pairs, admin, role):
             show_table(pairs[["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]])
 
 
+def ranking_sheet_panel(d):
+    """Admin: the alliance ranking as one page to post or send around (picture or PDF), made from the standings as they are now."""
+    with st.expander("Alliance ranking sheet"):
+        if st.button("Create the sheet", key="rs_go", type="primary"):
+            try:
+                names = [str(n).strip() for n in d["ovr"]["Driver"] if str(n).strip()]
+                levels = {n: driver_stats(d, n)[1] for n in names}
+                rows = RSH.build_rows(d["ovr"], d.get("rr"), levels, HIDDEN_TEAMS)
+                png = RSH.render_png(rows, RSH.default_meta(rows))
+                st.session_state["rs_sheet"] = {"png": png, "pdf": RSH.to_pdf(png), "stem": RSH.file_stem()}
+            except Exception as e:
+                st.session_state.pop("rs_sheet", None)
+                st.error("The sheet could not be made." + (f" ({why(e, 200)})" if is_admin() else ""))
+        out = st.session_state.get("rs_sheet")
+        if out:
+            c1, c2 = st.columns(2)
+            c1.download_button("Download the picture", out["png"], file_name=out["stem"] + ".png", mime="image/png", key="rs_png")
+            c2.download_button("Download as PDF", out["pdf"], file_name=out["stem"] + ".pdf", mime="application/pdf", key="rs_pdf")
+            st.image(out["png"], width="stretch")
+
+
 def tab_standings(d, pairs, admin, role):
     """Home, Standings: one short view at a time (your team, the alliance, or the pairs) with only place, driver, composite and partner."""
     ovr = d["ovr"].copy()
@@ -5279,6 +5302,8 @@ def tab_standings(d, pairs, admin, role):
     if waiting:
         st.caption("No result yet: " + ", ".join(waiting) + ".")
     driver_numbers(ovr, list(frame["Driver"].str.replace(" ⭐", "", regex=False)), f"stand_pick_{view}", d.get("rr"))
+    if admin:
+        ranking_sheet_panel(d)
 
 
 def tab_knowledge(d, role, mine_drivers, section=None):
@@ -5846,7 +5871,7 @@ def _main(pov=None):
             st.session_state.setdefault("palette", role)
             if st.session_state["palette"] not in _po:
                 st.session_state["palette"] = role if role in _po else _po[0]
-            st.selectbox("Colors", _po, key="palette", format_func=lambda k: "Gold and silver (admin)" if k == "admin" else k)
+            st.selectbox("Colors", _po, key="palette", format_func=lambda k: "Alliance (admin)" if k == "admin" else k)
         main_pages = ["Home", "Build", "Knowledge", "Ranked", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
         admin_pages = ["Announce", "Synergy", "Telemetry", "Accounts", "Scans", "Rate cards"] + (["Assistant"] if ai_on() else []) if admin else []
         page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
