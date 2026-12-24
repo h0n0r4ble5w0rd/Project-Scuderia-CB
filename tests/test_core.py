@@ -658,7 +658,7 @@ def _plan_costs():
 
 
 def test_priority_plan_order():
-    """One list: mains to 10 (Handling, Engine, Aero, Reliability), then Handling, Engine, Aero combo parts, then Pit only for Group A, then dev points on Handling and Engine only."""
+    """One list: mains to 10 (Handling, Engine, Aero, Reliability), then Handling, Engine, Aero combo parts, then dev points on Handling and Engine only (taking turns), then Pit only for Group A."""
     import pll_advice as AD
     parts = ["Engine", "Handling", "Aerodynamics", "Reliability", "Compressor", "Anti-Roll", "Diffuser", "Tyre", "Mechanic"]
     combos = [{"name": "Rotation", "boosts": "", "requires": "Anti-Roll + Handling"}, {"name": "Big Turbo", "boosts": "", "requires": "Compressor + Engine"},
@@ -670,7 +670,7 @@ def test_priority_plan_order():
     for x in steps:
         if not order or order[-1] != x["Stage"]:
             order.append(x["Stage"])
-    assert order == ["Mains to 10", "Handling combos", "Engine combos", "Aero combos", "Pit upgrades", "Dev points"], order
+    assert order == ["Mains to 10", "Handling combos", "Engine combos", "Aero combos", "Dev points", "Pit upgrades"], order
     mains = [x["_p"] for x in steps if x["Stage"] == "Mains to 10"]
     assert [p for i, p in enumerate(mains) if i == 0 or mains[i - 1] != p] == ["Handling", "Engine", "Aerodynamics", "Reliability"]
     assert len(mains) == 36   # every Main from 1 to 10, one level at a time
@@ -680,8 +680,9 @@ def test_priority_plan_order():
     assert first["Handling combos"]["_p"] == "Anti-Roll" and first["Handling combos"]["Upgrade"] == "Anti-Roll 1→2"
     dev = [x for x in steps if x["Stage"] == "Dev points"]
     assert {x["_p"] for x in dev} == {"Handling", "Engine"} and dev[0]["_p"] == "Handling"
+    assert [x["_p"] for x in dev[:6]] == ["Handling", "Engine", "Handling", "Engine", "Handling", "Engine"]   # the two take turns, Handling a level ahead
     end = AD.targets_after(cur, steps)
-    assert end["Handling"] == 20 and end["Engine"] == 12   # 55 dev points on Handling, the 5 left on Engine; the cap is 60
+    assert end["Handling"] == 17 and end["Engine"] == 17   # 56 of the 60 dev points, shared evenly; the next level of either would pass the cap
     assert sum(x["Dev points"] for x in steps) <= 60
     assert all(x["Running total"] > y["Running total"] for x, y in zip(steps[1:], steps[:-1]))   # the running total only grows
     unlock = next(x for x in steps if x["Stage"] == "Handling combos" and "Rotation unlocks" in x["Why"])
@@ -816,3 +817,20 @@ def test_styled_tables():
     assert h.count("–") >= 4    # blanks are dashes, never 'None' or 'nan'
     assert "None" not in h and "nan" not in h and "NaN" not in h
     assert PT.rank_of("🥉") == 3 and PT.rank_of("12") == 12 and PT.rank_of("") is None
+
+
+def test_pit_parts_grow_in_proportion_and_after_the_dev_points():
+    """The tested ranked builds spend pit points mostly on Tyre, then Fuel, almost none on Mechanic and Composure; the planner follows that and keeps pit behind the dev points."""
+    import pll_advice as AD
+    parts = ["Engine", "Handling", "Aerodynamics", "Reliability", "Tyre", "Fuel", "Mechanic", "Composure"]
+    cur = {**{p: 10 for p in parts[:4]}, "Tyre": 1, "Fuel": 1, "Mechanic": 1, "Composure": 1}
+    steps, _ = AD.priority_plan(_plan_costs(), cur, [], {}, group_a=True)
+    stages = [x["Stage"] for x in steps]
+    assert stages.index("Pit upgrades") > max(i for i, s in enumerate(stages) if s == "Dev points")   # dev points first
+    pit = [x["_p"] for x in steps if x["Stage"] == "Pit upgrades"]
+    assert pit[:2] == ["Tyre", "Fuel"]                                                                   # Tyre, then Fuel lead
+    levels = {"Tyre": 1, "Fuel": 1, "Mechanic": 1, "Composure": 1}
+    for p in pit[:12]:                                                                                   # halfway through, Tyre is ahead of Fuel and Fuel of the other two
+        levels[p] += 1
+    assert levels["Tyre"] > levels["Fuel"] >= levels["Mechanic"] >= levels["Composure"]
+    assert pit.count("Tyre") == pit.count("Fuel") == pit.count("Mechanic") == pit.count("Composure") == 9   # every part still gets to 10

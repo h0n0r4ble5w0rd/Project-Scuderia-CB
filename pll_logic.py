@@ -338,10 +338,10 @@ DRAWBACK_WEIGHT = 5.0               # a drawback multiplier of 2.3* costs 11.5 p
 PLACEMENTS_ASSUMED = 10             # same test input the Loadout tab uses for "X P" sponsors
 MODES = ["Complimentary", "Supplementary", "High Risk High Reward", "Stockpile"]
 MODE_HELP = {
-    "Complimentary": "Fills the gaps in your build. A weak engine gets a card that adds power (Top Speed, Acceleration), a weak handling build gets grip and braking, and so on.",
-    "Supplementary": "Doubles down on what your build already does best. If your engine is your strongest area, you get the card that adds the most power on top.",
-    "High Risk High Reward": "The biggest effects first, drawbacks accepted. Every card gets a reward:risk rating so you can see which risks are worth it.",
-    "Stockpile": "Lower-tier cards first (Bronze, then Silver...), so your best cards stay in the stash. Counts and star ratings break ties.",
+    "Complimentary": "Covers what your build lacks.",
+    "Supplementary": "Backs up what your build does best.",
+    "High Risk High Reward": "The biggest effects, drawbacks accepted.",
+    "Stockpile": "Uses lower-tier cards and keeps your best.",
 }
 
 

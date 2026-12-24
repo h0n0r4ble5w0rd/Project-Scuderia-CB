@@ -43,9 +43,11 @@ def eta_rows(steps, balance, est, n=5):
     return out
 
 
-def eta_line(est, readings_n):
-    """One honest sentence about the income the estimate rests on, or why there is none yet."""
-    if not est:
-        return f"Not enough balance history yet to estimate how long upgrades take ({readings_n} reading(s) so far; it needs a few days of syncs without a purchase)."
-    return (f"About {est['per_day']:,.0f} coins a day (usually between {est['low']:,.0f} and {est['high']:,.0f}), from {est['n']} readings over {est['days']} days. "
-            "Days with a purchase or a change over 500 are left out.")
+def path(levels, order, cap=CAP, n=6):
+    """The categories still below the cap, in order -> [{"name", "level", "left"}] (at most n). The first one is what focus() returns."""
+    out = []
+    for name in order:
+        v = _lv(levels, name)
+        if v is not None and v < cap:
+            out.append({"name": name, "level": v, "left": cap - v})
+    return out[:n]

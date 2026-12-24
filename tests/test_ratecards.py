@@ -585,7 +585,7 @@ def test_the_stars_still_work_without_a_row_layout():
 def test_the_page_copes_with_an_empty_sheet():
     s = Session(d={"skills": pd.DataFrame(columns=["Name", "Rarity"]), "sponsors": pd.DataFrame(columns=["Name", "Rarity"]), "scores": {}})
     st, _, _ = s.run()
-    assert texts(st, "info") == ["No cards in the sheet yet."]
+    assert texts(st, "info") == ["No cards yet."]
 
 
 def test_every_tap_is_read_by_the_sheet_the_way_it_reads_stars():

@@ -162,11 +162,17 @@ def test_the_affordability_times_ride_on_the_one_list():
     steps = [{"Order": 1, "Upgrade": "Engine to 5", "Coins": 100, "Running total": 100}, {"Order": 2, "Upgrade": "Handling to 5", "Coins": 300, "Running total": 400}]
     inc = SimpleNamespace(for_driver=lambda rows, name: ([1], (pd.Timestamp("2026-12-20"), 150)), income=lambda pts: {"per_day": 100, "low": 80, "high": 120, "n": 5, "days": 6},
                           days_to_afford=lambda total, bal, est: (0, 0) if total <= bal else (3, 4), phrase=lambda sp: "you can buy it now" if sp == (0, 0) else "in about 3 to 4 days")
-    upg = SimpleNamespace(eta_line=lambda est, n: "About 100 coins a day.", eta_rows=lambda st, bal, est, n: [{"When": inc.phrase(inc.days_to_afford(x["Running total"], bal, est))} for x in st[:n]])
+    upg = SimpleNamespace(eta_rows=lambda st, bal, est, n: [{"When": inc.phrase(inc.days_to_afford(x["Running total"], bal, est))} for x in st[:n]])
     g = load(["upgrade_eta"], INC=inc, UPG=upg, _inv_rows=lambda: [])
-    note, eta = g["upgrade_eta"]({}, "Zed", steps)
-    assert eta == {1: "you can buy it now", 2: "in about 3 to 4 days"} and "estimates, not promises" in note and "About 100 coins a day." in note
+    assert g["upgrade_eta"]({}, "Zed", steps) == {1: "you can buy it now", 2: "in about 3 to 4 days"}
     inc2 = SimpleNamespace(for_driver=lambda rows, name: ([], None), income=lambda pts: None)
     g2 = load(["upgrade_eta"], INC=inc2, UPG=upg, _inv_rows=lambda: [])
-    assert g2["upgrade_eta"]({}, "Zed", steps)[1] == {} and "Sync this driver's game account" in g2["upgrade_eta"]({}, "Zed", steps)[0]
-    assert g2["upgrade_eta"]({}, "Zed", [])[1] == {}
+    assert g2["upgrade_eta"]({}, "Zed", steps) == {} and g2["upgrade_eta"]({}, "Zed", []) == {}
+
+
+def test_the_player_pages_give_guidance_without_explaining_how_it_is_worked_out():
+    src = open(os.path.join(os.path.dirname(__file__), "..", "streamlit_app.py"), encoding="utf-8").read()
+    gone = ["The composite combines", "How cards are scored", "Known synergy is what the sheet", "Worked out from your last sync",
+            "Unlock combos first", "Costs are from level 0 using the sheet", "Link to results:", "It refreshes by itself every 5 minutes",
+            "Stash size", "Only these real league rounds go into the Ladder tab"]
+    assert [g for g in gone if g in src] == []

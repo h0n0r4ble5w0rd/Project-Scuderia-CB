@@ -300,7 +300,8 @@ def test_eta_rows_use_the_running_total():
     assert UPG.eta_rows(steps, 0, None, n=2)[0]["Days"] is None and UPG.eta_rows(None, 0, est) == []
 
 
-def test_eta_line_is_honest_when_there_is_no_estimate():
-    assert "Not enough balance history" in UPG.eta_line(None, 2)
-    line = UPG.eta_line({"per_day": 120, "low": 90, "high": 160, "n": 6, "days": 7}, 9)
-    assert "120" in line and "6 readings over 7 days" in line and "over 500" in line
+def test_driver_path_lists_the_next_categories_in_order():
+    got = UPG.path({"Pace": 10, "Nerve": 6, "Intel": 3, "Focus": 10, "Control": 1, "Craft": 10}, UPG.DRIVER_ORDER)
+    assert [(x["name"], x["level"], x["left"]) for x in got] == [("Nerve", 6, 4), ("Intel", 3, 7), ("Control", 1, 9)]
+    assert got[0]["name"] == UPG.focus({"Pace": 10, "Nerve": 6, "Intel": 3, "Control": 1}, UPG.DRIVER_ORDER)["name"]
+    assert UPG.path({"Pace": 10}, UPG.DRIVER_ORDER) == [] and UPG.path({}, UPG.DRIVER_ORDER) == [] and len(UPG.path({k: 1 for k in UPG.DRIVER_ORDER}, UPG.DRIVER_ORDER, n=2)) == 2
