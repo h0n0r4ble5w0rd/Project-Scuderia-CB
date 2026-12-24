@@ -12,7 +12,7 @@ VERSION = "2.0.1"
 
 PATCHES = [
     # ------------------------------------------------------------ 2.x
-    dict(v="2.0.1", tag="HOTFIX", date="Dec 5", title="Snow joins the league",
+    dict(v="2.0.1", tag="HOTFIX", date="Dec 5", title="Snow joins the alliance",
          new=[
              "**The Snow Show:** the fifth team is added across Daily, Vej, Ladder and Standings (backend data updates).",
              "**Snow team page:** its own login, a sky blue header on black, and pairs like every other team.",
@@ -23,7 +23,7 @@ PATCHES = [
              "**Leaderboards keep themselves in order:** the app checks the sheet every minute and re-sorts drivers, teams and pairs when anything changes.",
              "**Pair ranking uses your real pairs,** the ones you race, not the computer's best guess. A pair waiting on a first result is listed last.",
              "**Car planner:** four ways to decide (Best value now, Combos, By section, Side by side). Start your targets from any of them.",
-             "**Recommendations lean on the data:** parts and stats are scored against the better drivers, the league average and the Ranked maps.",
+             "**Recommendations lean on the data:** parts and stats are scored against the better drivers, the alliance average and the Ranked maps.",
              "**Tables match everywhere:** the same decimals for the same column, and a dash where there is no value yet.",
              "**Faster and lighter:** fewer Google requests, so fewer \"too many requests\" waits.",
          ],
@@ -98,7 +98,7 @@ PATCHES = [
     dict(v="1.4", tag="UPDATE", date="Dec 4", title="Edit loadouts, combos tab",
          new=[
              "**Edit your current loadout** or save a new one, with a card picker.",
-             "**Combos tab** with insights on what the league runs.",
+             "**Combos tab** with insights on what the alliance runs.",
          ],
          better=["**Combo categories** are read from the sheet."]),
     dict(v="1.3", tag="UPDATE", date="Dec 4", title="Simple logins",
@@ -136,7 +136,7 @@ PATCHES = [
     # ------------------------------------------------------------ before 1.0
     dict(v="0.5", tag="EARLY", date="Dec 4", title="AI assistant (since paused)",
          new=[
-             "**Assistant:** answers league questions with your data, with scenarios and tools.",
+             "**Assistant:** answers alliance questions with your data, with scenarios and tools.",
              "**Auto builds:** optional car and driver suggestions.",
              "**Card screenshot scanning,** for stash and charts.",
          ],

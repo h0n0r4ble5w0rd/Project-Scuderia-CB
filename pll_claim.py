@@ -30,4 +30,4 @@ def check(rows, driver, code, now=None, aliases=None):
         if str(driver).strip().lower() not in names and not (listed & set(names + [str(r[1]).strip()])):
             return False, "That code was made by a Discord account whose name does not match this driver. Ask an admin to add you (send them the Discord ID that /link shows).", 0, ""
         return True, "", i, str(r[1])
-    return False, "That code is not valid. Type /link in the league Discord to get one.", 0, ""
+    return False, "That code is not valid. Type /link in the alliance Discord to get one.", 0, ""

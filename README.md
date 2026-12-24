@@ -1,13 +1,13 @@
 # PLL Assistant
 
-Streamlit app for the Pit Lane Legends league (teams Edge, BMW, Carbon, Ferrari, Snow). It reads PLLTrack and PLLStats (Google Sheets) through a service account, with one login per team and an admin login. Team logins see their own team; admin sees everything. Live at https://scuderia-charred-beamers.streamlit.app (reboot it from Manage app after a push).
+Streamlit app for the Pit Lane Legends alliance (teams Edge, BMW, Carbon, Ferrari, Snow). It reads PLLTrack and PLLStats (Google Sheets) through a service account, with one login per team and an admin login. Team logins see their own team; admin sees everything. Live at https://scuderia-charred-beamers.streamlit.app (reboot it from Manage app after a push).
 
 ## Pages
-- **Home**: Standings (league and team leaderboards, medals, pair table, composite chart) and Teams.
+- **Home**: Standings (alliance and team leaderboards, medals, pair table, composite chart) and Teams.
 - **Build**: Car Planner (one upgrade list in a fixed priority order: Mains to 10, Handling/Engine/Aero combo parts, Pit if you are in Group A, dev points on Handling then Engine; prices target part levels, shows the combos they unlock, saves plans), Driver Skills, Loadout (log a skill and sponsor with placement), Stash (card counts and loadout recommendations), plus the driver account views.
 - **Knowledge**: Cards, Combos (interactive map of parts to combos), Prices (upgrade price tables).
 - **Ranked**: Maps (cards per map with the best known setup) and Strategy (what has been tested per run length).
-- **Trends**: Vej, Ladder and Builds vs results, with league and per-driver charts.
+- **Trends**: Vej, Ladder and Builds vs results, with alliance and per-driver charts.
 - **Patch notes**, **Feedback**.
 - **Admin only**: Announce, Synergy, Telemetry (recorded races: lap times, gaps, positions, speed, builds), Accounts, and the ranked test loop (plan, import, publish).
 

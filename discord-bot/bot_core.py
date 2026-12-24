@@ -104,7 +104,7 @@ def cmd_rank(opts, data):
             fields = [{"name": k, "value": (str(int(float(r.get(k)))) if k in ("Rank", "Tier") and str(r.get(k, "")).replace(".", "", 1).isdigit() else _num(r.get(k))) if k != "Team" else str(r.get(k, "-")), "inline": True}
                       for k in ("Team", "Rank", "Composite", "Tier", "Daily AVG", "Vej") if k in r]
             return reply(embeds=[{"title": r["Driver"], "color": COLORS["good"], "fields": fields}])
-    return reply(f"I could not find a driver called **{opts.get('driver')}**. Use the name from the league tables.", private=True)
+    return reply(f"I could not find a driver called **{opts.get('driver')}**. Use the name from the alliance tables.", private=True)
 
 
 def cmd_next_race(opts, data):
@@ -149,7 +149,7 @@ def cmd_challenge(opts, data):
     a, b = _find_driver(opts.get("driver1"), rows), _find_driver(opts.get("driver2"), rows)
     if not a or not b:
         which = opts.get("driver1") if not a else opts.get("driver2")
-        return reply(f"I could not find one driver called **{which}**. Use the name from the league tables.", private=True)
+        return reply(f"I could not find one driver called **{which}**. Use the name from the alliance tables.", private=True)
     if a is b:
         return reply("Pick two different drivers for a head-to-head.", private=True)
     wins = {"a": 0, "b": 0}
@@ -259,9 +259,9 @@ def handle(interaction, data):
 
 
 COMMANDS = [
-    {"name": "standings", "description": "Top drivers and teams in the league", "options": [{"type": 3, "name": "team", "description": "Only this team", "required": False,
+    {"name": "standings", "description": "Top drivers and teams in the alliance", "options": [{"type": 3, "name": "team", "description": "Only this team", "required": False,
         "choices": [{"name": t, "value": t} for t in ALL_TEAMS if t not in hidden_teams()]}]},
-    {"name": "rank", "description": "Look up one driver", "options": [{"type": 3, "name": "driver", "description": "Driver name as in the league tables", "required": True}]},
+    {"name": "rank", "description": "Look up one driver", "options": [{"type": 3, "name": "driver", "description": "Driver name as in the alliance tables", "required": True}]},
     {"name": "next-race", "description": "When the next daily race opens"},
     {"name": "link", "description": "Get a one-time code to claim your driver profile in the PLL Assistant app"},
     {"name": "challenge", "description": "Head-to-head: two drivers, scored on rank, composite and daily average", "options": [

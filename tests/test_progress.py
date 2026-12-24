@@ -137,19 +137,66 @@ def test_guide_has_seen():
     assert not GD.has_seen([["Username", "Guide seen"]], "username")   # the header is not a login
 
 
-def test_guide_steps_are_complete_and_ordered():
+def test_guide_steps_only_explain_how_the_app_works():
     s = GD.steps()
-    assert [x["title"] for x in s][:2] == ["Welcome", "Link your game account fully"]
+    titles = [x["title"] for x in s]
+    assert len(s) >= 5 and len(set(titles)) == len(titles)
+    for gone in ("Welcome", "Link your game account fully", "Three house rules"):
+        assert gone not in titles                                      # action and rules steps are not part of the tour any more
     assert all(x["title"] and len(x["body"]) > 40 for x in s)
-    assert "Handling, Engine, Aero, Reliability" in " ".join(x["body"] for x in s)
-    assert "Pace, Nerve, Intel, Focus, Control, Craft" in " ".join(x["body"] for x in s)
-    assert "My garage" in GD.steps(True)[2]["body"] and "My garage" not in GD.steps(False)[2]["body"]
+    text = " ".join(x["body"] for x in s)
+    assert "Handling, Engine, Aero, Reliability" in text
+    assert "Pace, Nerve, Intel, Focus, Control, Craft" in text
+    assert "My garage" in s[0]["body"]
+
+
+def test_guide_every_step_ends_with_one_check_that_has_one_right_answer():
+    for i, x in enumerate(GD.steps()):
+        a = x["ask"]
+        assert a["q"].endswith("?") and a["why"]
+        assert 2 <= len(a["options"]) <= 4 and len(set(a["options"])) == len(a["options"])
+        assert isinstance(a["answer"], int) and 0 <= a["answer"] < len(a["options"])
+        assert GD.is_right(i, a["answer"])
+        assert not any(GD.is_right(i, n) for n in range(len(a["options"])) if n != a["answer"])
+
+
+def test_guide_checks_do_not_always_have_the_same_right_position():
+    answers = [x["ask"]["answer"] for x in GD.steps()]
+    assert len(set(answers)) >= 3                                      # the right answer is not always the first or last option
+
+
+def test_guide_is_right_rejects_junk():
+    for bad in (None, "1", -1, 99, 1.0, True and None, []):
+        assert not GD.is_right(0, bad)
+    assert not GD.is_right(-1, 0) and not GD.is_right(99, 0)
+
+
+def test_guide_next_only_opens_after_the_step_is_answered():
+    assert not GD.can_go_next(0, []) and not GD.can_go_next(0, None) and not GD.can_go_next(0, {1, 2})
+    assert GD.can_go_next(0, [0]) and GD.can_go_next(2, {0, 1, 2})
+
+
+def test_guide_is_finished_only_when_every_step_is_answered():
+    n = len(GD.steps())
+    assert not GD.finished([]) and not GD.finished(None) and not GD.finished(range(n - 1))
+    assert GD.finished(range(n)) and GD.finished(list(range(n)) + [99])
+
+
+def test_guide_keeps_the_hide_option_for_experienced_players():
+    assert "already know" in GD.HIDE_LABEL.lower() and "hide" in GD.HIDE_LABEL.lower()
+    assert GD.START_LABEL and GD.INTRO_TITLE and GD.INTRO_BODY
 
 
 def test_guide_has_no_secrets_or_links():
-    text = " ".join(x["title"] + " " + x["body"] for x in GD.steps())
+    text = " ".join(x["title"] + " " + x["body"] + " " + x["ask"]["q"] + " " + x["ask"]["why"] + " " + " ".join(x["ask"]["options"]) for x in GD.steps())
+    text += " " + GD.INTRO_BODY + " " + GD.HIDE_NOTE
     for bad in ("http", "docs.google", "?s=", "@", "password:"):
         assert bad not in text
+
+
+def test_guide_says_alliance_not_league():
+    text = " ".join(x["title"] + " " + x["body"] + " " + x["ask"]["q"] + " " + x["ask"]["why"] for x in GD.steps()) + GD.INTRO_BODY
+    assert "league" not in text.lower()
 
 
 # ---- ballast read from the garage page ----

@@ -95,7 +95,7 @@ def fetch_profile(handle: str, timeout=15) -> str:
     h = (handle or "").strip().lstrip("@")
     if not HANDLE_OK.match(h):
         raise ValueError("The handle can only use letters, numbers, dots, dashes and underscores.")
-    req = urllib.request.Request(BASE + urllib.parse.quote(h), headers={"User-Agent": "PLLAssistant/1.0 (league tracker, on request)"})
+    req = urllib.request.Request(BASE + urllib.parse.quote(h), headers={"User-Agent": "PLLAssistant/1.0 (alliance tracker, on request)"})
     with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https host
         if r.status != 200:
             raise ValueError(f"The site answered {r.status}.")
@@ -260,7 +260,7 @@ _SITE = "https://racing.mdesigns.dk"
 
 
 def _get(path, timeout=15):
-    req = urllib.request.Request(_SITE + path, headers={"User-Agent": "PLLAssistant/1.0 (league tracker, on request)"})
+    req = urllib.request.Request(_SITE + path, headers={"User-Agent": "PLLAssistant/1.0 (alliance tracker, on request)"})
     with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https host
         if r.status != 200:
             raise ValueError(f"The site answered {r.status}.")
@@ -428,7 +428,7 @@ def redirect_target(handle, timeout=15):
     h = (handle or "").strip().lstrip("@")
     if not HANDLE_OK.match(h):
         return ""
-    req = urllib.request.Request(_SITE + "/racers/" + urllib.parse.quote(h), headers={"User-Agent": "PLLAssistant/1.0 (league tracker, on request)"})
+    req = urllib.request.Request(_SITE + "/racers/" + urllib.parse.quote(h), headers={"User-Agent": "PLLAssistant/1.0 (alliance tracker, on request)"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - fixed https host
             m = re.match(r"^/racers/([A-Za-z0-9_.\-]{1,40})/?$", urllib.parse.urlparse(r.geturl()).path)

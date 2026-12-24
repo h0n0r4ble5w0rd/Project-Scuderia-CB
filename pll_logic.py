@@ -705,14 +705,14 @@ def league_trends(rows, ranked_rows):
 def want_level(key, trends, kind="car"):
     """What the data says a car part or driver stat should be. kind is "car" or "stat".
     A weighted average of three readings: the better drivers, everybody with data, and what Ranked maps ask for. A reading backed by few
-    drivers counts for less (n / (n + 3)); the league-wide average counts half as much as the better half. Returns (level or None, [(label, value)])."""
+    drivers counts for less (n / (n + 3)); the alliance-wide average counts half as much as the better half. Returns (level or None, [(label, value)])."""
     trends = trends or {}
     n_top, n_all, maps = trends.get("top_group", 0), trends.get("drivers_with_data", 0), trends.get("ranked_maps", 0)
     reads = []
     if key in trends.get(f"{kind}_avg", {}):
         reads.append(("better drivers", trends[f"{kind}_avg"][key], n_top / (n_top + 3) if n_top else 0.5))
     if key in trends.get(f"{kind}_all_avg", {}):
-        reads.append(("league average", trends[f"{kind}_all_avg"][key], 0.5 * n_all / (n_all + 3) if n_all else 0.25))
+        reads.append(("alliance average", trends[f"{kind}_all_avg"][key], 0.5 * n_all / (n_all + 3) if n_all else 0.25))
     if key in trends.get(f"ranked_{kind}", {}):
         reads.append(("Ranked maps", trends[f"ranked_{kind}"][key], maps / (maps + 2) if maps else 0.8))
     w = sum(r[2] for r in reads)
@@ -941,7 +941,7 @@ def spearman(xs, ys):
 
 
 def combo_table(costs, combos, driver_levels: dict, assign: dict | None = None):
-    """One row per combo: what it improves, what it costs to unlock and to max, and how the league runs it.
+    """One row per combo: what it improves, what it costs to unlock and to max, and how the alliance runs it.
     driver_levels = {driver: {part: level}} for drivers that have car data."""
     rows = []
     for c in combos:

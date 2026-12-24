@@ -1,9 +1,15 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.82"
+BETA_VERSION = "1.0-alpha.84"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.84", tag="ALPHA", date="Dec 24", series="1.0 Alpha", title="One layout, a tour you step through, and cards instead of tables",
+         added=["**Tour:** the first-login guide is now a pop-up that explains how the app works, one short card at a time, each with a quick question. Anyone who already knows the app can hide it. Open it again any time from the account menu.",
+                "**Cards:** upgrade lists, sell and keep advice, loadout picks, saved plans and each card's rarities are shown as cards, and stats and car parts as bars, so they read better on a phone.",
+                "**Rate cards (admins):** cards are rated one at a time with a tap, in half stars, and saved in small batches."],
+         improved=["The side menu is the only layout now, so the tabs-along-the-top layout and its switch are gone.",
+                   "The words for our own group now say alliance instead of league. Game terms such as ladder league tier are unchanged."]),
     dict(v="1.0-alpha.82", tag="ALPHA", date="Dec 19", series="1.0 Alpha", title="My garage, a first-login guide, and steadier testing",
          added=["**My garage:** one page under Build that takes you through car, driver, cards, then daily and ballast, with your next upgrade and a rough time until you can afford it.",
                 "**First-login guide:** a short walk-through the first time you sign in. Open it again any time from the account menu.",
@@ -498,7 +504,7 @@ BETA_PATCHES = [
              "**Car planner views:** Best value now, Combos, By section and Side by side.",
          ],
          better=[
-             "**Recommendations lean on the data:** the better drivers, the league average and the Ranked maps, each weighted by how many drivers back it.",
+             "**Recommendations lean on the data:** the better drivers, the alliance average and the Ranked maps, each weighted by how many drivers back it.",
              "**Card names match your sheet:** the game's names (Turbocharger) land on your rows (Turbo) instead of making new ones.",
              "**Stay signed in** also works when the browser refuses the cookie: the signed token rides in the page address.",
          ]),

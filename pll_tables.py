@@ -6,7 +6,7 @@ import math
 
 import pll_charts as CH
 
-RANK_COLS = {"#", "Rank", "Pair rank", "League rank", "League pair rank"}
+RANK_COLS = {"#", "Rank", "Pair rank", "Alliance rank", "Alliance pair rank"}
 NAME_COLS = {"Driver", "Driver A", "Driver B", "Partner", "Best driver (Daily)"}
 TEAM_COLS = {"Team"}
 BAR_COLS = {"Composite", "Avg composite", "Median composite", "Daily AVG", "Median Daily average", "Best Daily average"}   # lower is better for all of them

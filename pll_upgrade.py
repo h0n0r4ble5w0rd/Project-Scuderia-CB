@@ -1,6 +1,6 @@
 """What to work on next, and when each upgrade becomes affordable. Pure functions, no streamlit.
 
-The order rules are the ones the league has settled on: the four main car parts in the order Handling, Engine, Aero, Reliability; driver stats one category at a time
+The order rules are the ones the alliance has settled on: the four main car parts in the order Handling, Engine, Aero, Reliability; driver stats one category at a time
 (raise a category to 10, then the next one) in the order Pace, Nerve, Intel, Focus, Control, Craft.
 """
 import pll_income as INC

@@ -84,7 +84,7 @@ def _pages():
     yield "line", C.line_chart([{"name": "Median", "values": med}], days, title="t", band={"name": "Best to worst", "lo": [m - 5 for m in med], "hi": [m + 9 for m in med]},
                                invert_y=True, y_int=True, y_min=1, hollow=[3], extra=[f"{i} entries" for i in range(12)], x_title="Day", y_title="Placement")
     yield "multi", C.line_chart([{"name": n, "values": [None if i == 4 else (k + 1) * 3 + i % 4 for i in range(12)], "slot": k} for k, n in enumerate("ABC")], days,
-                                ref={"name": "League median", "values": med}, x_title="Day", y_title="Placement")
+                                ref={"name": "Alliance median", "values": med}, x_title="Day", y_title="Placement")
     yield "gap", C.line_chart([{"name": "Gap", "values": [-2, 1, 3, -1, 0.5], "area": True}], list("12345"), zero_line=True, ann_top="up", ann_bottom="down")
     yield "num", C.line_chart([{"name": "S", "values": [50 + (i % 7) for i in range(200)], "markers": False}], [str(i) for i in range(200)], x_values=[i * 0.5 for i in range(200)])
     yield "bars", C.bar_chart([{"label": "H0n0r", "sub": "Edge", "value": 0.62, "color": C.team_color("Edge"), "tip": [("Rank", "1")], "mark": "*"},

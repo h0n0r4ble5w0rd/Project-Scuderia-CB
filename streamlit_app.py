@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 
 import pandas as pd
@@ -89,11 +90,6 @@ def closed_beta() -> bool:
         return False
 
 
-def beta_on() -> bool:
-    """The current look (side menu, team icons, banners). It is the standard UI now, on every build."""
-    return True
-
-
 def vshow(v):
     """A version as players see it: a closed test build keeps its stage ('1.0-alpha.16'); the live app shows plain '1.0.16'."""
     v = str(v)
@@ -104,15 +100,6 @@ def sshow(name):
     """A patch-note series name without the stage word on the live app."""
     n = str(name)
     return n if closed_beta() else n.replace("1.0 Alpha", "1.0").replace("1.0 Public beta", "1.0").replace("1.0 Release candidate", "1.0")
-
-
-def menu_on():
-    """The beta side-menu layout is showing (its icons are drawn by CSS, so button and title text stays plain)."""
-    return beta_on() and st.session_state.get("exp_layout", True)
-
-
-def lbl(emoji, text):
-    return text if menu_on() else f"{emoji} {text}"
 
 
 EMOJI_FOR = {"Tires": "🛞", "Systems": "⚙️", "Nitro": "⚡", "Notes": "📝", "Push": "⏩", "Attack": "🎯", "Fuel": "⛽", "Pit": "🔧"}
@@ -221,21 +208,20 @@ def tk(role):
 
 
 def css(role):
-    return _css(role, beta_on())
+    return _css(role)
 
 
 @functools.lru_cache(maxsize=16)
-def _css(role, _beta):
+def _css(role):
     t = THEMES.get(tk(role), THEMES["admin"])
     on = _on(t["accent"])
-    art_css = ""
-    if beta_on():  # racing art behind the header, plus a faint, oversized copy of the team logo
-        art_css = (".hero{background:url(\"" + HERO_ART + "\") right center/cover no-repeat," + t["hero_bg"] + "}.hero:after{display:none}"
-                   + ART.icon_css_by_name(t["accent"]) +
-                   ".hero>*{position:relative;z-index:1}"
-                   ".hero:before{content:\"\";position:absolute;z-index:0;right:4%;top:50%;height:200%;aspect-ratio:1;transform:translateY(-50%);pointer-events:none;"
-                   "background:url(\"" + team_logo(role) + "\") center/contain no-repeat;opacity:.16;"
-                   "-webkit-mask-image:radial-gradient(closest-side,#000 45%,transparent 100%);mask-image:radial-gradient(closest-side,#000 45%,transparent 100%)}")
+    # racing art behind the header, plus a faint, oversized copy of the team logo
+    art_css = (".hero{background:url(\"" + HERO_ART + "\") right center/cover no-repeat," + t["hero_bg"] + "}.hero:after{display:none}"
+               + ART.icon_css_by_name(t["accent"]) +
+               ".hero>*{position:relative;z-index:1}"
+               ".hero:before{content:\"\";position:absolute;z-index:0;right:4%;top:50%;height:200%;aspect-ratio:1;transform:translateY(-50%);pointer-events:none;"
+               "background:url(\"" + team_logo(role) + "\") center/contain no-repeat;opacity:.16;"
+               "-webkit-mask-image:radial-gradient(closest-side,#000 45%,transparent 100%);mask-image:radial-gradient(closest-side,#000 45%,transparent 100%)}")
     return f"""<style>
 @import url('https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=Inter:wght@400;500;600&display=swap');
 html,body,.stApp{{font-family:'Inter',system-ui,sans-serif}}
@@ -521,8 +507,56 @@ def car_image(name):
     return local_asset("cars", name) or _find(name, "car")
 
 
-def level_cfg(top):
-    return {"Level": st.column_config.ProgressColumn("Level", min_value=0, max_value=top, format="%d")}
+_MD_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~$&])")
+
+
+def md_text(v):
+    """Text from the sheets or from people, made safe to show through markdown (no stray bold, links or headings)."""
+    return _MD_SPECIAL.sub(r"\\\1", "" if v is None else str(v))
+
+
+def num_text(v, digits=0, dash="-"):
+    """A number for a card: thousands separators, no decimals unless asked, and a dash for empty or NaN."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return dash
+    return dash if f != f else f"{f:,.{digits}f}"
+
+
+def card_grid(cards, per_row=2):
+    """Items as bordered cards: side by side on a wide screen, stacked on a phone. Each card is a dict with title, optional tag (a short label next to the title),
+    optional bar = (value, top, text), lines (short facts, one per line) and note (small text under them). All text is shown as plain text."""
+    cards = [c for c in cards or [] if c]
+    per_row = max(1, int(per_row))
+    for i in range(0, len(cards), per_row):
+        for col, c in zip(st.columns(per_row), cards[i:i + per_row]):
+            with col:
+                with st.container(border=True):
+                    st.markdown(f"**{md_text(c.get('title'))}**" + (f"  ·  {md_text(c['tag'])}" if c.get("tag") else ""))
+                    if c.get("bar"):
+                        val, top, text = c["bar"]
+                        st.progress(min(max(float(val) / top, 0.0), 1.0) if top else 0.0, text=text)
+                    for ln in c.get("lines") or []:
+                        st.markdown(md_text(ln))
+                    if c.get("note"):
+                        st.caption(md_text(c["note"]))
+
+
+def step_list(steps):
+    """Ordered steps, one card each, so the order reads top to bottom. A step is a dict with n, title, optional tag, lines and note."""
+    card_grid([{**x, "title": f"{x['n']}. {x['title']}"} for x in steps or []], per_row=1)
+
+
+def level_bars(items, top):
+    """(label, level) pairs as labelled bars out of `top`, in the order given."""
+    for label, val in items:
+        try:
+            v = float(val)
+        except (TypeError, ValueError):
+            v = 0.0
+        v = 0.0 if v != v else v
+        st.progress(min(max(v / top, 0.0), 1.0) if top else 0.0, text=f"{label}  {v:g} / {top}")
 
 
 def why(e, n=160):
@@ -839,7 +873,7 @@ def claim_flow(p, user=None):
         by_code = claim_by_code()
         if by_code:
             tpw = st.text_input("Claim code from Discord", key=f"{key}_tpw", max_chars=12,
-                                help="In the league Discord server, type /link. The bot privately sends you a one-time code. It proves the Discord account is yours.")
+                                help="In the alliance Discord server, type /link. The bot privately sends you a one-time code. It proves the Discord account is yours.")
         else:
             tpw = st.text_input("Your team password (the one your team uses to log in)", type="password", key=f"{key}_tpw",
                                 help="Shows you are on that team. Ask your team lead if you do not have it.")
@@ -852,7 +886,7 @@ def claim_flow(p, user=None):
             if fails >= 5 or THR().wait(tkey):
                 st.error(PT.wait_text(THR().wait(tkey) or 900))
             elif not canon:
-                st.error("No driver with that Discord name. Use it exactly as it appears in the league tables.")
+                st.error("No driver with that Discord name. Use it exactly as it appears in the alliance tables.")
             elif not SC.HANDLE_OK.match(h):
                 st.error("The handle can only use letters, numbers, dots, dashes and underscores.")
             elif by_code and THR().wait("code:" + canon.lower()):
@@ -1186,7 +1220,7 @@ def append_row(sheet_key, tab, row):
 
 # ---------------------------------------------------------------- sections
 def trends_for(d):
-    """League trends from the drivers that have data: what the better half run, plus what Ranked maps ask for."""
+    """Alliance trends from the drivers that have data: what the better half run, plus what Ranked maps ask for."""
     comp = {r["Driver"]: r["Composite"] for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}
     rows = []
     for drv in d["drivers"]["Driver"]:
@@ -1365,15 +1399,6 @@ def save_stash(team, driver, entries):
             _with_retry(lambda: ws.add_rows(need - ws.row_count + 20))
         _with_retry(lambda: ws.update(range_name=f"A{start}", values=new, value_input_option="USER_ENTERED"))
     load.clear()
-
-
-def count_input(label, row, held, key):
-    """Ask how many of a card the driver owns. The sheet's Use Count (uses per stack) is used to show the stack breakdown."""
-    total = int(st.number_input(label, 0, 99999, int(held), 1, key=key))
-    size = L.stack_size(row)
-    if size > 0 and total:
-        st.caption(f"{L.uses_text(total, size)} (1 stack = {size})")
-    return total
 
 
 def stars_for(d, kind, name):
@@ -1588,8 +1613,7 @@ def stats_block(d, name):
     if not stats:
         st.caption("No driver stats on file for this driver.")
         return
-    df = pd.DataFrame({"Stat": list(stats), "Level": list(stats.values())})
-    st.dataframe(df, hide_index=True, width="stretch", column_config=level_cfg(10))
+    level_bars(list(stats.items()), 10)
     weak = [f"{s} {v}" for s, v in sorted(stats.items(), key=lambda kv: kv[1]) if v <= 5]
     st.caption((f"Driver level {level}. " if level else "") + ("Weakest stats (5 or below): " + ", ".join(weak) if weak else "No stat at 5 or below."))
 
@@ -1664,7 +1688,7 @@ def change_password_panel():
     user = st.session_state.get("user")
     if not user:
         return
-    with st.expander(lbl("🔑", "Change my password")):
+    with st.expander("Change my password"):
         cur = st.text_input("Current password", type="password", key="cp_cur")
         n1 = st.text_input("New password (8+ characters)", type="password", key="cp_new")
         n2 = st.text_input("New password again", type="password", key="cp_new2")
@@ -1689,7 +1713,7 @@ def change_password_panel():
 def patch_notes_panel():
     """Sidebar line pointing at the Patch notes page."""
     from patch_notes_beta import BETA_VERSION
-    st.caption(lbl("📝", f"v{vshow(BETA_VERSION)} · what's new is under Patch notes"))
+    st.caption(f"v{vshow(BETA_VERSION)} · what's new is under Patch notes")
 
 
 def patch_notes_page():
@@ -1728,7 +1752,7 @@ def _render_patches(patches, current, series_of):
 
 
 def ribbon(d, role, admin, mine_drivers):
-    """Row of headline tiles under the hero (drivers, best rank, team average, league leader)."""
+    """Row of headline tiles under the hero (drivers, best rank, team average, alliance leader)."""
     try:
         ovr = d["ovr"]
         ranked = ovr[pd.notna(ovr["Composite"])]
@@ -1743,7 +1767,7 @@ def ribbon(d, role, admin, mine_drivers):
                 tiles.append(("Team average", f"{tr['Composite'].mean():.2f}", "composite, lower is better"))
         if not ranked.empty:
             top = ranked.sort_values("Composite").iloc[0]
-            tiles.append(("League leader", html_mod.escape(str(top["Driver"])), f"{top['Composite']:.2f}"))
+            tiles.append(("Alliance leader", html_mod.escape(str(top["Driver"])), f"{top['Composite']:.2f}"))
         mine = ovr[ovr["Driver"].isin(mine_drivers or [])]
         mine = mine[pd.notna(mine["Rank"])]
         if not mine.empty and len(mine_drivers or []) <= 3:
@@ -1766,8 +1790,7 @@ def podium(ovr):
         cells = []
         order = [(top.iloc[1], "p2", "🥈"), (top.iloc[0], "p1", "🥇"), (top.iloc[2], "p3", "🥉")]
         for r, cls, medal in order:
-            if beta_on():
-                medal = ART.rank_badge(int(r["Rank"]), 52) or medal
+            medal = ART.rank_badge(int(r["Rank"]), 52) or medal
             comp = f"{r['Composite']:.2f}" if pd.notna(r.get("Composite")) else "-"
             cells.append(f'<div class="pstep {cls}"><div class="pm">{medal}</div><div class="pn2">{html_mod.escape(str(r["Driver"]))}</div>'
                          f'<div class="pt">{html_mod.escape(str(r.get("Team", "")))}</div><div class="pc">{comp}</div></div>')
@@ -1785,7 +1808,7 @@ def driver_card(d, name, o):
     if o is not None and not o.empty and pd.notna(o.iloc[0]["Rank"]):
         pills.append(f'<span class="dpill hot">Rank #{int(o.iloc[0]["Rank"])}</span>')
     bars = "".join(f'<div class="sbar"><span>{html_mod.escape(k)}</span><div class="sb"><div style="width:{min(v, 10) * 10}%"></div></div><b>{v}</b></div>' for k, v in stats.items())
-    if beta_on() and o is not None and not o.empty:  # league tier hexagon, and a medal for the top ten
+    if o is not None and not o.empty:  # league tier hexagon, and a medal for the top ten
         tb = ART.tier_badge(o.iloc[0].get("Tier"), 30)
         rb = ART.rank_badge(o.iloc[0]["Rank"], 34) if pd.notna(o.iloc[0]["Rank"]) else None
         pills += [f'<span class="dbadge" title="League tier">{tb}</span>' if tb else "", f'<span class="dbadge" title="Overall rank">{rb}</span>' if rb else ""]
@@ -1819,7 +1842,11 @@ def profile_overview(d, name, pairs):
     if pm and str(pm[2]) not in ("", "Not tested"):
         st.caption(f"Pair synergy: {pm[2]}")
     if not o.empty:
-        st.dataframe(o[["Ladder Skill", "Vej", "Tier"]], hide_index=True, width="stretch", column_config=NUM_CFG)
+        lr = o.iloc[0]
+        n1, n2, n3 = st.columns(3)
+        n1.metric("Ladder skill", num_text(lr["Ladder Skill"], 2))
+        n2.metric("Vej", num_text(lr["Vej"], 1))
+        n3.metric("Tier", num_text(lr["Tier"]))
     left, right = st.columns(2)
     with left:
         st.markdown("**Loadout**")
@@ -1843,8 +1870,7 @@ def profile_overview(d, name, pairs):
         parts = [p for p in levels if L.part_group(p) == group]
         with col:
             st.caption(title)
-            st.dataframe(pd.DataFrame({"Part": parts, "Level": [levels[p] for p in parts]}), hide_index=True,
-                         width="stretch", column_config=level_cfg(top), height=min(38 * (len(parts) + 1), 640))
+            level_bars([(p, levels[p]) for p in parts], top)
     combo_board(d, levels, title="Combos")
 
 
@@ -1888,13 +1914,53 @@ def upgrade_eta_block(d, name, steps):
         st.caption(f"You had {last[1]:,} coins at the last sync ({last[0]:%-m-%-d}). " + UPG.eta_line(est, len(pts)))
         if est:
             rows = UPG.eta_rows(steps, last[1], est, 5)
-            st.dataframe(pd.DataFrame([{"Upgrade": r["Upgrade"], "Cost": f"{r['Coins']:,.0f}", "All of the list up to here": f"{r['Running total']:,.0f}", "Affordable": r["When"]} for r in rows]),
-                         hide_index=True, width="stretch")
+            step_list([{"n": i, "title": r["Upgrade"], "tag": r["When"], "lines": [f"Costs {num_text(r['Coins'])} coins. The list up to here: {num_text(r['Running total'])}."]} for i, r in enumerate(rows, 1)])
             st.caption("Assumes you buy in the order of the list and your income stays about the same. It is an estimate, not a promise.")
 
 
+def driver_stats_editor(d, name):
+    """A way to type the six driver stats in by hand, for a driver whose game account is not synced (or while the game is down). Sync overwrites them with the game's numbers.
+    Each stat runs 1 to 10. The level follows the stat total; once every stat is 10 it can only go up and can be raised here. Saves through write_driver (the Driver tab, C:I)."""
+    stats, level = driver_stats(d, name)
+    have_level = str(level).strip() != ""
+    old_total = sum(stats.values()) if len(stats) == len(STAT_COLS) else None
+    with st.expander("Enter or correct my driver stats by hand"):
+        st.caption("Only needed when your game account is not synced. Each of the six paths runs from 1 to 10, one level per stat point. Sync replaces these with the game's numbers.")
+        cols = st.columns(6)
+        new = {x: int(c.number_input(x, 1, 10, min(10, max(1, int(stats.get(x, 1)))), 1, key=f"sk_{name}_{x}")) for c, x in zip(cols, STAT_COLS)}
+        total = sum(new.values())
+        pairs = []
+        for _, r in d["drivers"].iterrows():
+            vals = [str(r[x]).strip() for x in STAT_COLS]
+            if all(vals) and str(r["Level"]).strip() != "" and not all(L.num(v) >= 10 for v in vals):
+                pairs.append((sum(L.num(v) for v in vals), L.num(r["Level"])))
+        est, off, n = L.estimate_level(pairs, total)
+        if have_level and old_total is not None:
+            auto, how = max(1, int(L.num(level)) + total - old_total), f"Sheet level {int(L.num(level))} {total - old_total:+d} from your stat changes"   # the level follows the stat total
+        elif have_level:
+            auto, how = int(L.num(level)), "Level on file"
+        else:
+            auto, how = est, f"Estimated from the stat total (minus {off:g})" + (f", checked against {n} drivers" if n else "")
+        shown = auto
+        m1, m2 = st.columns(2)
+        m1.metric("Stat points used", f"{total - 6} of 54")
+        if all(v >= 10 for v in new.values()):
+            floor = max(auto, 55)
+            shown = int(m2.number_input("Level (every stat is 10, so it can be raised)", floor, 300, floor, 1, key=f"sk_lvl_{name}_{floor}"))
+        else:
+            m2.metric("Level", shown)
+        st.caption(how + ".")
+        if st.button("Save my driver stats", key=f"sk_save_{name}"):
+            try:
+                write_driver(name, new, shown)
+                st.success(f"Saved: stat total {total}, level {shown}.")
+                st.rerun()
+            except Exception as e:
+                save_error(e)
+
+
 def driver_focus_card(d, name):
-    """Which driver stat to raise next: one category at a time, in the league's order."""
+    """Which driver stat to raise next: one category at a time, in the alliance's order."""
     stats, _ = driver_stats(d, name)
     f = UPG.focus(stats, UPG.DRIVER_ORDER)
     with st.container(border=True):
@@ -1925,8 +1991,8 @@ GARAGE_STEPS = ["1 · Build", "2 · Driver", "3 · Cards", "4 · Daily and balla
 
 
 def my_garage(d, name, pairs, mine_drivers, view_only):
-    """One guided page for everything a driver keeps up to date, in the order the league settled on: build, driver, cards, then daily and ballast.
-    Each step is the same editor as before (so it writes to the same sheets); this page only puts them in order and says what to do next."""
+    """One guided page for everything a driver keeps up to date, in the order the alliance settled on: build, driver, cards, then daily and ballast.
+    The car and driver steps keep their own editors (they write to the same sheets); this page only puts the steps in order and says what to do next."""
     st.caption("Everything here is filled in by Sync now (Profile, Account). Use these pages only to correct something or to plan the next upgrade.")
     garage_strip(d, name)
     step = st.radio("Step", GARAGE_STEPS, horizontal=True, key=f"garage_step_{name}", label_visibility="collapsed")
@@ -1988,8 +2054,7 @@ def tab_planner(d, name):
         total_left = steps[-1]["Running total"]
         st.caption(f"{len(steps)} single upgrades left in this list, {total_left:,.0f} coins in all. The first one is the next thing to buy.")
         shown = st.slider("How many of the next upgrades to show", 5, min(len(steps), 60), min(12, len(steps)), key=f"plan_n_{name}") if len(steps) > 5 else len(steps)
-        st.dataframe(pd.DataFrame(steps[:shown])[["Order", "Stage", "Upgrade", "Coins", "Running total", "Why"]], hide_index=True, width="stretch", column_config={
-            "Coins": st.column_config.NumberColumn("Coins", format="%d"), "Running total": st.column_config.NumberColumn("Running total", format="%d")})
+        step_list([{"n": x["Order"], "title": x["Upgrade"], "tag": x["Stage"], "lines": [f"Costs {num_text(x['Coins'])} coins. Total so far: {num_text(x['Running total'])}."], "note": x["Why"]} for x in steps[:shown]])
     else:
         st.success("Nothing left in the list for this car.")
     upgrade_eta_block(d, name, steps)
@@ -2073,11 +2138,13 @@ def tab_planner(d, name):
         steps, _, _, _ = L.upgrade_path(d["costs"], cur2, tgt, d["costs"]["combos"], dev_made=made, assign=d.get("assign"))
         st.markdown("**Upgrade path: do these in this order**")
         st.caption("Unlock combos first (level 5), then fill out to 10, then dev upgrades. Parts of Handling combos come first, then Engine, then Aero; after that parts that sit in more combos, cheaper ones before dearer ones. The helper only recommends dev upgrades on Engine and Handling.")
-        pdf = pd.DataFrame(steps)
-        pdf["Step"] = [f"{x['Step']}. {x['Part']} {x['From']}→{x['To']}" for x in steps]
-        pdf = pdf[["Step", "Phase", "Coins", "Total so far", "Dev points", "Combo effect"]]
-        st.dataframe(pdf, hide_index=True, width="stretch", column_config={
-            "Coins": st.column_config.NumberColumn(format="%d"), "Total so far": st.column_config.NumberColumn(format="%d")})
+        path = [{"n": x["Step"], "title": f"{x['Part']} {x['From']} to {x['To']}", "tag": x["Phase"],
+                 "lines": [f"Costs {num_text(x['Coins'])} coins. Total so far: {num_text(x['Total so far'])}." + (f" Dev points: {num_text(x['Dev points'])}." if L.num(x["Dev points"]) else "")],
+                 "note": x["Combo effect"]} for x in steps]
+        step_list(path[:10])
+        if len(path) > 10:
+            with st.expander(f"The other {len(path) - 10} steps"):
+                step_list(path[10:])
         if any(x["Over cap"] for x in steps):
             st.warning(f"Steps past {L.DEV_CAP} total dev points cannot be bought.")
     else:
@@ -2116,341 +2183,16 @@ def tab_planner(d, name):
                     save_error(e)
     if plans:
         st.markdown("**Saved plans for this driver**")
-        st.dataframe(pd.DataFrame([pl for _, pl in plans]).drop(columns=["Levels"]), hide_index=True, width="stretch")
-
-
-def tab_skills(d, name):
-    stats, level = driver_stats(d, name)
-    have_level = str(level).strip() != ""
-    old_total = sum(stats.values()) if len(stats) == len(STAT_COLS) else None
-    st.caption("Each of the six paths has 9 upgrade levels, so a stat runs from 1 to 10 and every stat point is one level. "
-               "Your level goes up by itself as you raise stats. Once all six stats are at 10 you can raise the level yourself.")
-    cols = st.columns(6)
-    new = {}
-    for c, x in zip(cols, STAT_COLS):
-        cur = min(10, max(1, int(stats.get(x, 1))))
-        new[x] = int(c.number_input(x, 1, 10, cur, 1, key=f"sk_{name}_{x}"))
-    total = sum(new.values())
-    maxed = all(v >= 10 for v in new.values())
-    pairs = []
-    for _, r in d["drivers"].iterrows():
-        vals = [str(r[x]).strip() for x in STAT_COLS]
-        if all(vals) and str(r["Level"]).strip() != "" and not all(L.num(v) >= 10 for v in vals):
-            pairs.append((sum(L.num(v) for v in vals), L.num(r["Level"])))
-    est, off, n = L.estimate_level(pairs, total)
-    if have_level and old_total is not None:
-        auto = max(1, int(L.num(level)) + total - old_total)  # level follows the stat total
-        how = f"Sheet level {int(L.num(level))} {total - old_total:+d} from your stat changes"
-    elif have_level:
-        auto, how = int(L.num(level)), "Level on file"
-    else:
-        auto, how = est, f"Estimated: stat total - {off:g}" + (f", checked against {n} drivers" if n else "")
-    shown = auto
-    m1, m2 = st.columns(2)
-    m1.metric("Stat points used", f"{total - 6} of 54")
-    if maxed:
-        floor = max(auto, 55)
-        shown = int(m2.number_input("Level (all stats at 10: you can raise it)", floor, 300, floor, 1, key=f"sk_lvl_{name}_{floor}"))
-        st.caption(f"{how}. With every stat at 10 the level can only go up from here.")
-    else:
-        m2.metric("Level", shown)
-        st.caption(how + ".")
-    if ai_on():
-        with st.expander("Auto-suggest stat points (assistant)"):
-            sk_on = st.checkbox("Let the assistant suggest where to spend stat points", key=f"sk_auto_on_{name}",
-                                help="Off by default. Uses what the better drivers carry and what Ranked maps ask for.")
-            if sk_on:
-                n_pts = int(st.number_input("Points to spend", 1, 54, 3, 1, key=f"sk_auto_pts_{name}"))
-                tr = trends_for(d)
-                res = L.auto_driver_build(new, n_pts, tr)
-                if res["added"]:
-                    st.dataframe(pd.DataFrame({"Stat": STAT_COLS, "Now": [new[x] for x in STAT_COLS], "Suggested": [res["stats"][x] for x in STAT_COLS]}), hide_index=True, width="stretch")
-                    st.caption(" · ".join(res["why"].values()) + f". Based on {tr['drivers_with_data']} drivers with data, so it is a guide, not a rule.")
-                    st.button("Use these stats", key=f"sk_auto_use_{name}",
-                              on_click=lambda: st.session_state.update({f"sk_{name}_{x}": res["stats"][x] for x in STAT_COLS}))
-                else:
-                    st.caption("Every stat is already at 10.")
-    if st.button("Save driver skills", key=f"sk_save_{name}"):
-        try:
-            write_driver(name, new, shown)
-            st.success(f"Saved: stat total {total}, level {shown}.")
-            st.rerun()
-        except Exception as e:
-            save_error(e)
+        card_grid([{"title": pl["Plan name"], "tag": pl["Status"], "lines": [f"Total: {num_text(pl['Total'])} coins" if str(pl["Total"]).strip() else "No total saved.", f"Saved {pl['Date']}" + (f", updated {pl['Updated']}" if pl["Updated"] and pl["Updated"] != pl["Date"] else "")],
+                    "note": pl["Notes"]} for _, pl in plans], per_row=2)
 
 
 NEW_LOADOUT = 0
 
 
-def update_loadout_row(row, values, driver):
-    need_edit(driver)
-    ws = book("PLLSTATS_ID").worksheet("Loadout Log")
-    who = ws.get_values(f"C{row}")
-    if not who or not who[0] or who[0][0] != driver:
-        raise RuntimeError("That log row has moved. Reload the page and try again.")
-    ws.batch_update([{"range": f"A{row}:L{row}", "values": [values]}], value_input_option="USER_ENTERED")
-    load.clear()
-
-
 def loadout_label(r):
     pl = f" · P{r['Placement']}" if str(r.get("Placement", "")).strip() else ""
     return f"{r['Date']} · {r['Skill']} {r['Skill rarity']} + {r['Sponsor']} {r['Sponsor rarity']} · {r['Mode']}{pl}"
-
-
-def load_pick(name, pick):
-    """Callback for the Stash tab: open a recommended loadout as a new entry in the Loadout tab."""
-    n = st.session_state.get(f"lo_pf_n_{name}", 0) + 1
-    st.session_state[f"lo_pf_n_{name}"] = n
-    st.session_state[f"lo_pf_{name}"] = {"Skill": pick["Skill"], "Skill rarity": pick["Skill rarity"], "Sponsor": pick["Sponsor"],
-                                         "Sponsor rarity": pick["Sponsor rarity"], "Mode": pick.get("Style", ""), "n": n}
-    st.session_state[f"lo_force_{name}"] = NEW_LOADOUT
-    st.toast("Loaded into your Loadout tab")
-
-
-def tab_loadout(d, name):
-    sk, sp = d["skills"], d["sponsors"]
-    held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, name)}
-    lg = d["log"]
-    mine = lg[lg["Driver"] == name].sort_values("_row", ascending=False) if not lg.empty else lg
-    recs = mine.head(8).to_dict("records") if not mine.empty else []
-    byrow = {int(r["_row"]): r for r in recs}
-    opts = list(byrow) + [NEW_LOADOUT]
-    force = st.session_state.pop(f"lo_force_{name}", None)
-    if force is not None:
-        st.session_state[f"lo_sel_{name}"] = force if force in opts else opts[0]
-    sel = st.selectbox("Loadout to edit", opts, key=f"lo_sel_{name}",
-                       format_func=lambda v: "Start a new loadout" if v == NEW_LOADOUT else ("Current: " if v == opts[0] else "") + loadout_label(byrow[v]))
-    cur = byrow.get(sel)
-    if sel != NEW_LOADOUT:
-        st.session_state.pop(f"lo_pf_{name}", None)
-    pf = st.session_state.get(f"lo_pf_{name}") if sel == NEW_LOADOUT else None
-    base = cur or pf or {}
-    sid = str(sel) if cur else f"new{(pf or {}).get('n', 0)}"
-
-    def picker(col, kind, df, label, dname, drar, key):
-        owned = sorted({n for (t, n, r) in held if t == kind})
-        names = owned + [n for n in sorted(df["Name"].unique()) if n and n not in owned]
-        n = col.selectbox(label, names, index=names.index(dname) if dname in names else 0, key=f"{key}_{name}_{sid}",
-                          format_func=lambda x: ("✔ " if x in owned else "") + x + (f"  {stars_for(d, kind, x)}" if stars_for(d, kind, x) else ""))
-        rars = [r for r in RARITIES if r in set(df[df["Name"] == n]["Rarity"])] or RARITIES
-        mine_r = sorted((r for (t, nn, r) in held if t == kind and nn == n), key=L.rarity_index, reverse=True)
-        default = drar if (n == dname and drar in rars) else (mine_r[0] if mine_r and mine_r[0] in rars else ("Gold" if "Gold" in rars else rars[0]))
-        r = col.selectbox(f"{label} rarity", rars, index=rars.index(default), key=f"{key}r_{name}_{sid}_{n}",
-                          format_func=lambda x: f"{RARITY_ICON.get(x, '')} {x}" + (f" · {held[(kind, n, x)]} owned" if (kind, n, x) in held else ""))
-        return n, r
-
-    c4, c5 = st.columns(2)
-    skill, srar = picker(c4, "Skill", sk, "Skill", base.get("Skill"), base.get("Skill rarity"), "lo_sk")
-    spon, sprar = picker(c5, "Sponsor", sp, "Sponsor", base.get("Sponsor"), base.get("Sponsor rarity"), "lo_sp")
-    skrow, sprow = card_row(d, "Skill", skill, srar), card_row(d, "Sponsor", spon, sprar)
-    st.caption(f"**{skill} {srar}:** {L.effects_text(skrow, 'Skill')}  \n**{spon} {sprar}:** {L.effects_text(sprow, 'Sponsor')}")
-
-    for kd, nm, rw in (("Skill", skill, skrow), ("Sponsor", spon, sprow)):
-        sp_ = L.sell_price(rw, srar if kd == "Skill" else sprar, d.get("sells"))
-        extra = (f" · sells for {sp_:g}" if sp_ is not None else "")
-        rar_ = srar if kd == "Skill" else sprar
-        sc_ = card_score(d, kd, nm, rar_)
-        dc_ = card_decision(d, kd, nm, rar_)
-        adv = CS.advice(dc_, rar_)
-        if stars_for(d, kd, nm) or extra or sc_ is not None or adv:
-            st.caption(f"{nm}: {stars_for(d, kd, nm)}{' ' if stars_for(d, kd, nm) else ''}{f'score {sc_:.0f}' if sc_ is not None else ''}{extra}" + (f" · {adv}: {CS.why(dc_, rar_)}" if adv else ""))
-    st.caption("A card is used once on the Daily and stays active for all the non-ranked rounds that day.")
-    mode = str(base.get("Mode", "") or "")  # the recommendation style it came from, if any
-    place = st.text_input("Placement (leave blank to just record the loadout)", value=str(base.get("Placement", "")) if cur else "", key=f"lo_pl_{name}_{sid}")
-    notes = st.text_input("Notes", value=str(base.get("Notes", "")) if cur else "", key=f"lo_nt_{name}_{sid}")
-    newd = {"Skill": skill, "Skill rarity": srar, "Sponsor": spon, "Sponsor rarity": sprar, "Mode": mode, "Placement": place.strip()}
-    kind = L.loadout_change_kind(cur, newd) if cur else "new"
-    if cur and kind == "update":
-        st.info("Same cards, so saving **updates this entry**. Only the placement and notes change.")
-    elif cur:
-        st.info("The cards or placement changed, so saving **adds a new entry** and keeps the old one.")
-    if st.button("Update this loadout" if kind == "update" else "Save as a new entry", key=f"lo_save_{name}_{sid}", type="primary"):
-        if place.strip() and not place.strip().isdigit():
-            st.error("Placement must be a whole number.")
-        else:
-            try:
-                row = [str(dt.date.today()), team_of(d, name), name, mode, skill, srar, spon, sprar, place.strip(), notes, "", ""]
-                if kind == "update":
-                    row[0] = str(cur["Date"])
-                    update_loadout_row(int(cur["_row"]), row, name)
-                    st.session_state[f"lo_force_{name}"] = int(cur["_row"])
-                else:
-                    need_edit(name)
-                    append_row("PLLSTATS_ID", "Loadout Log", row)
-                    st.session_state[f"lo_force_{name}"] = (int(lg["_row"].max()) + 1) if not lg.empty else 2
-                st.toast("Loadout updated" if kind == "update" else "New loadout saved")
-                st.rerun()
-            except Exception as e:
-                save_error(e)
-    if recs:
-        st.markdown("**Your loadout history**")
-        st.dataframe(mine.drop(columns=["Team", "Driver", "_row"]).head(15), hide_index=True, width="stretch")
-    team = team_of(d, name)
-    view = lg[lg["Team"] == team] if not lg.empty else lg
-    res = L.combos_from_log(view.to_dict("records")) if view is not None and not view.empty else []
-    with st.expander("What has worked for your team"):
-        if not res:
-            st.caption("No loadouts with a placement logged yet.")
-        else:
-            mn = st.slider("Minimum runs", 1, 10, 1, key=f"lo_min_{name}")
-            cols = ["Skill", "Skill rarity", "Sponsor", "Sponsor rarity", "Runs", "Avg placement", "Best", "Worst"]
-            st.dataframe(pd.DataFrame([r for r in res if r["Runs"] >= mn], columns=cols), hide_index=True, width="stretch")
-            st.caption("Lower average placement is better. Small run counts are not reliable.")
-
-
-def tab_stash(d, name):
-    team = team_of(d, name)
-    st.caption("List every card you own and how many of each. Just type the count; the sheet's stack size is used to work out the stacks.")
-    c1, c2, c3 = st.columns(3)
-    kind = c1.radio("Card type", ["Skill", "Sponsor"], horizontal=True, key=f"st_kind_{name}")
-    df = d["skills"] if kind == "Skill" else d["sponsors"]
-    cname = c2.selectbox("Card", sorted(df["Name"].unique()), key=f"st_card_{name}_{kind}")
-    rars = [r for r in RARITIES if r in set(df[df["Name"] == cname]["Rarity"])] or RARITIES
-    rar = c3.selectbox("Rarity", rars, key=f"st_rar_{name}_{kind}_{cname}")
-    held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, name)}
-    total = count_input("How many do you have?", card_row(d, kind, cname, rar), held.get((kind, cname, rar), 0), f"st_{name}_{kind}_{cname}_{rar}")
-    if st.button("Add or update this card", key=f"st_add_{name}"):
-        try:
-            save_stash(team, name, [(kind, cname, rar, total)])
-            st.toast(f"{cname} {rar}: {total} saved")
-            st.rerun()
-        except Exception as e:
-            save_error(e)
-
-    ents = stash_entries(d, name)
-    lg = d["log"]
-    latest = lg[lg["Driver"] == name].sort_values("_row", ascending=False).head(1).to_dict("records") if not lg.empty else []
-    in_lo = ({("Skill", latest[0]["Skill"], latest[0]["Skill rarity"]), ("Sponsor", latest[0]["Sponsor"], latest[0]["Sponsor rarity"])} if latest else set())
-    st.markdown("**Your stash**")
-    if not ents:
-        st.caption("Nothing in your stash yet.")
-    else:
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Cards", len(ents))
-        m2.metric("Total cards", sum(e["Uses"] for e in ents))
-        m3.metric("Skills / Sponsors", f"{sum(e['Type'] == 'Skill' for e in ents)} / {sum(e['Type'] == 'Sponsor' for e in ents)}")
-        sells = d.get("sells")
-        prof_ = STASH.profile(len(ents), sum(e["Uses"] for e in ents))
-        worth = sum(e["Uses"] * (L.sell_price(card_row(d, e["Type"], e["Name"], e["Rarity"]), e["Rarity"], sells) or 0) for e in ents
-                    if STASH.advise(card_decision(d, e["Type"], e["Name"], e["Rarity"]), e["Rarity"], prof_, None, (e["Type"], e["Name"], e["Rarity"]) in in_lo)[0] == "Sell")
-        m4.metric("Worth selling", f"{worth:,.0f}" if worth else "—", help="Coins from the cards the advice says to sell: every Bronze and Silver, Golds scoring under the line, and only clearly weak Platinum and Diamond. Cards in your loadout are kept.")
-        f1, f2 = st.columns(2)
-        tf = f1.radio("Show", ["All", "Skill", "Sponsor"], horizontal=True, key=f"stash_tf_{name}")
-        so = f2.selectbox("Sort", ["Rarity (best first)", "Name", "Most", "Fewest", "Best rated", "Best ranked"], key=f"stash_so_{name}")
-        view = [e for e in ents if tf == "All" or e["Type"] == tf]
-        view.sort(key={"Rarity (best first)": lambda e: (-L.rarity_index(e["Rarity"]), e["Name"]), "Name": lambda e: (e["Name"], L.rarity_index(e["Rarity"])),
-                       "Most": lambda e: -e["Uses"], "Fewest": lambda e: e["Uses"],
-                       "Best rated": lambda e: -(card_score(d, e["Type"], e["Name"], e["Rarity"]) or 0),
-                       "Best ranked": lambda e: (card_info(d, e["Type"], e["Name"], e["Rarity"]).get("Rank") or 10 ** 6, e["Name"])}[so])
-        rows = []
-        for e in view:
-            row = card_row(d, e["Type"], e["Name"], e["Rarity"])
-            known = L.skill_profile(row) if e["Type"] == "Skill" else L.sponsor_profile(row)
-            rows.append({"Type": e["Type"], "Card": e["Name"], "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"]), "Score": (None if card_score(d, e["Type"], e["Name"], e["Rarity"]) is None else round(card_score(d, e["Type"], e["Name"], e["Rarity"]))),
-                         "Rank": card_info(d, e["Type"], e["Name"], e["Rarity"]).get("Rank"), "Count": e["Uses"],
-                         "Stacks": L.uses_text(e["Uses"], L.stack_size(row)) if L.stack_size(row) else "", "Sell value": L.sell_price(row, e["Rarity"], d.get("sells")),
-                         "Advice": STASH.advise(card_decision(d, e["Type"], e["Name"], e["Rarity"]), e["Rarity"], prof_, None, (e["Type"], e["Name"], e["Rarity"]) in in_lo)[0],
-                         "In loadout": "✔" if (e["Type"], e["Name"], e["Rarity"]) in in_lo else "", "Card data": "✔" if known else "—"})
-        if rows:
-            ed = st.data_editor(pd.DataFrame(rows), hide_index=True, width="stretch", key=f"stash_ed_{name}_{len(ents)}_{tf}_{so}",
-                                disabled=["Type", "Card", "Rarity", "Rating", "Score", "Rank", "Stacks", "Sell value", "Advice", "In loadout", "Card data"],
-                                column_config={"Count": st.column_config.NumberColumn(min_value=0, step=1)})
-            st.caption("Change a number in Count and press Save. Set Count to 0 to take a card out of the stash. "
-                       "Card data shows whether the sheet knows what the card does yet.")
-            changed = [(e["Type"], e["Name"], e["Rarity"], int(u)) for e, u in zip(view, ed["Count"].fillna(0).astype(int)) if int(u) != e["Uses"]]
-            if changed and st.button("Save stash changes", key=f"stash_save_{name}"):
-                try:
-                    save_stash(team, name, changed)
-                    st.rerun()
-                except Exception as e:
-                    save_error(e)
-
-    if ai_on():
-        st.markdown("**Scan card screenshots (assistant)**")
-        on = st.checkbox("Let the assistant read my card screenshots", key=f"scan_on_{name}",
-                         help="Off by default. Screenshots are sent to Claude to read; nothing is kept except what you add below.")
-        if on:
-            if not st.secrets.get("anthropic", {}).get("api_key", ""):
-                st.info("Scanning needs the Anthropic API key in the app secrets.")
-            else:
-                files = st.file_uploader("Card screenshots (up to 6)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key=f"scan_files_{name}")
-                files = [f for f in (files or []) if f.size < 5_000_000][:6]
-                c1, c2 = st.columns(2)
-                to_chart = c1.checkbox("Also fill empty cells on the shared card chart", key=f"scan_chart_{name}",
-                                       help="Only blank cells are filled, only from cards that read with high confidence, and each write is listed on the Scan Log tab.")
-                auto = c2.checkbox("Apply automatically without asking me", key=f"scan_auto_{name}")
-                how = st.radio("The count on a card is", ["Total I own now", "Extra uses I just got"], horizontal=True, key=f"scan_how_{name}")
-                if files and st.button("Scan", key=f"scan_go_{name}"):
-                    try:
-                        st.session_state[f"scan_res_{name}"] = scan_cards(files)
-                        st.session_state[f"scan_done_{name}"] = False
-                    except Exception as e:
-                        save_error(e)
-                cards = st.session_state.get(f"scan_res_{name}")
-                if cards is not None:
-                    if not cards:
-                        st.caption("No cards could be read from those images.")
-                    else:
-                        st.dataframe(pd.DataFrame([{"Type": c["Type"], "Card": c["Name"], "Rarity": c["Rarity"], "Uses read": c["Uses"], "Confidence": c["confidence"],
-                                                    "Effects read": ", ".join(f"{k} {v}" for k, v in c["effects"].items()),
-                                                    "Notes": "; ".join(c["problems"])} for c in cards]), hide_index=True, width="stretch")
-                        if not st.session_state.get(f"scan_done_{name}") and (auto or st.button("Add these to my stash" + (" and the chart" if to_chart else ""), key=f"scan_add_{name}")):
-                            try:
-                                held_now = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, name)}
-                                add_ents, skipped = [], []
-                                for c in cards:
-                                    if not c["Name"] or c["Rarity"] not in RARITIES:
-                                        skipped.append(c["Name"] or "unnamed card")
-                                    elif c["Uses"] <= 0:
-                                        skipped.append(f"{c['Name']} (no count read)")
-                                    else:
-                                        base = held_now.get((c["Type"], c["Name"], c["Rarity"]), 0) if how.startswith("Extra") else 0
-                                        add_ents.append((c["Type"], c["Name"], c["Rarity"], base + c["Uses"]))
-                                if add_ents:
-                                    save_stash(team, name, add_ents)
-                                wrote = write_chart(name, team, cards) if to_chart else []
-                                st.session_state[f"scan_done_{name}"] = True
-                                st.success(f"Added {len(add_ents)} card(s) to your stash" + (f" and filled {len(wrote)} chart cell(s)." if to_chart else ".")
-                                           + (f" Skipped: {', '.join(skipped)}. Add those with the form above." if skipped else ""))
-                            except Exception as e:
-                                save_error(e)
-                        st.caption("The assistant can misread a screenshot. Check the table; cards with a note, or without high confidence, are never written to the chart.")
-
-    st.markdown("**Recommended loadouts from your stash**")
-    lg = d["log"]
-    logv = lg[lg["Team"] == team] if (lg is not None and not lg.empty) else lg
-    stats = {(r["Skill"], r["Skill rarity"], r["Sponsor"], r["Sponsor rarity"]): r["Avg placement"]
-             for r in (L.combos_from_log(logv.to_dict("records")) if logv is not None and not logv.empty else [])}
-    build = L.build_strength(car_levels(d, name))
-    if build:
-        st.caption("Your build: " + " · ".join(f"{L.CATEGORY[c]} {round(v * 10)}/10" for c, v in build.items()))
-    skr, spr = d["skills"].to_dict("records"), d["sponsors"].to_dict("records")
-    for mode, tb in zip(L.MODES, st.tabs(L.MODES)):
-        with tb:
-            st.caption(L.MODE_HELP[mode])
-            picks, note = L.recommend_loadouts(ents, skr, spr, mode, stats, build=build, effect_cat=d.get("emap"),
-                                               ratings=d.get("ratings", {}).get("Skill"))
-            if picks:
-                show = pd.DataFrame(picks).drop(columns=["_nodata", "Skill count", "Sponsor count"])
-                show["Skill rarity"] = show["Skill rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
-                show["Sponsor rarity"] = show["Sponsor rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
-                st.dataframe(show, hide_index=True, width="stretch", column_config={"Score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%d")})
-                p1, p2 = st.columns([1, 2])
-                which = p1.selectbox("Pick", list(range(1, len(picks) + 1)), key=f"st_pick_{name}_{mode}")
-                p2.button("Load this pick into my Loadout tab", key=f"st_pickgo_{name}_{mode}", on_click=load_pick, args=(name, {**picks[which - 1], "Style": mode}))
-            if note:
-                st.caption(note)
-            if mode == "High Risk High Reward":
-                rc, rt = L.risk_ratings(skr, d.get("ratings", {}).get("Skill"))
-                if rc:
-                    with st.expander("Which risks pay off? (reward:risk for every card with a drawback)"):
-                        st.caption("Reward adds up a card's gains; risk is its drawback. A higher reward:risk means more gain per unit of risk (A is best, D is worst).")
-                        st.markdown("**By kind of risk**")
-                        st.dataframe(pd.DataFrame(rt), hide_index=True, width="stretch")
-                        st.markdown("**By card**")
-                        st.dataframe(pd.DataFrame(rc), hide_index=True, width="stretch")
-    st.caption("Scores compare only your own cards within each style. Card effect data in the sheet is still being filled in. "
-               "Logged avg placement is lower-is-better and comes from loadouts your team has logged.")
 
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -2505,7 +2247,7 @@ def instagram_box(d, name):
     if not can:
         return
     with st.expander("Instagram link" + (" (set)" if cur else "")):
-        st.caption("Optional. Add your Instagram if you want other drivers in the league to find you. Anyone signed in to this app can see it. Leave it empty or clear it to hide it.")
+        st.caption("Optional. Add your Instagram if you want other drivers in the alliance to find you. Anyone signed in to this app can see it. Leave it empty or clear it to hide it.")
         v = st.text_input("Instagram handle or link", value=cur, key=f"ig_{name}", placeholder="@yourname or instagram.com/yourname")
         if v.strip().lstrip("@") != cur and st.button("Save", key=f"ig_save_{name}"):
             try:
@@ -2898,7 +2640,7 @@ def access_check(rows):
         ro = {}
     rep = AC.audit(rows, TEAMS_ALL, ro)
     admins = [x["Username"] for x in rep if x["Access"] == "admin"]
-    with st.expander(lbl("🛡️", "Access check") + f" · {len(admins)} admin account(s)" + (f" · {sum(1 for x in rep if x['Flags'])} to look at" if any(x["Flags"] for x in rep) else ""), expanded=True):
+    with st.expander("Access check" + f" · {len(admins)} admin account(s)" + (f" · {sum(1 for x in rep if x['Flags'])} to look at" if any(x["Flags"] for x in rep) else ""), expanded=True):
         st.caption("This is what each login gets when the person signs in. Admin only comes from an Active row whose Role column says admin (only people who can edit the sheet can set that). "
                    "Everyone else gets the team their driver is on in the roster. Open sessions re-check this about every 20 seconds.")
         st.markdown("**Admin accounts:** " + (", ".join(admins) if admins else "none personal (the shared admin login still works)"))
@@ -2969,30 +2711,6 @@ def tab_accounts_admin(d):
                 save_error(e)
 
 
-def view_loadout(d, name):
-    lg = d["log"]
-    mine = lg[lg["Driver"] == name].sort_values("_row", ascending=False) if not lg.empty else lg
-    if mine is None or mine.empty:
-        st.caption("No loadout logged yet.")
-        return
-    last = mine.iloc[0]
-    st.markdown(f"**Current loadout**  \n{RARITY_ICON.get(last['Skill rarity'], '')} **{last['Skill']}** {last['Skill rarity']}  \n"
-                f"{RARITY_ICON.get(last['Sponsor rarity'], '')} **{last['Sponsor']}** {last['Sponsor rarity']}")
-    st.markdown("**Loadout history**")
-    st.dataframe(mine.drop(columns=["Team", "Driver", "_row"]).head(15), hide_index=True, width="stretch")
-
-
-def view_stash(d, name):
-    ents = stash_entries(d, name)
-    if not ents:
-        st.caption("Nothing in the stash yet.")
-        return
-    rows = [{"Type": e["Type"], "Card": e["Name"], "Rarity": f"{RARITY_ICON.get(e['Rarity'], '')} {e['Rarity']}", "Rating": stars_for(d, e["Type"], e["Name"]), "Score": (None if card_score(d, e["Type"], e["Name"], e["Rarity"]) is None else round(card_score(d, e["Type"], e["Name"], e["Rarity"]))),
-             "Rank": card_info(d, e["Type"], e["Name"], e["Rarity"]).get("Rank"), "Count": e["Uses"]}
-            for e in sorted(ents, key=lambda e: (-L.rarity_index(e["Rarity"]), e["Name"]))]
-    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
-
-
 def reco_skills(d, name):
     """Driver Skills as advice only: where the next stat points do the most good, from four angles. The stats themselves come from the game sync."""
     stats, level = driver_stats(d, name)
@@ -3024,9 +2742,26 @@ def reco_skills(d, name):
                 continue
             st.markdown(f"### Next: {steps[0]['Step']}")
             st.caption(steps[0]["Why"])
-            st.dataframe(pd.DataFrame(steps)[["Point", "Step", "Why"]], hide_index=True, width="stretch")
+            step_list([{"n": x["Point"], "title": x["Step"], "note": x["Why"]} for x in steps])
     if len(set(first.values())) > 1:
         st.caption("The views disagree on the first point: " + "; ".join(f"{k}: {v}" for k, v in first.items()) + ". The blend is the safest single answer.")
+
+
+def _stash_card(r, verb):
+    """One stash row (see reco_stash) as a card: what to do with the card, and what the advice rests on."""
+    how = r.get(verb)
+    coins = r.get("Coins")
+    facts = []
+    if r.get("Score") is not None:
+        facts.append(f"Score {num_text(r['Score'])}")
+    if num_text(r.get("Rank")) != "-":
+        facts.append(f"Rank {num_text(r['Rank'])}")
+    if r.get("Rating"):
+        facts.append(f"Rating {r['Rating']}")
+    lines = [f"{verb} {how}" + (f" for about {num_text(coins)} coins" if verb == "Sell" and coins else "")]
+    if facts:
+        lines.append(" · ".join(facts))
+    return {"title": r["Card"], "tag": r["Rarity"], "lines": lines, "note": r.get("Why")}
 
 
 def _stash_view(d, name):
@@ -3089,7 +2824,7 @@ def reco_stash(d, name):
     m3.metric("Keep", len(keep_rows))
     st.markdown("**Sell these**")
     if sell_rows:
-        st.dataframe(pd.DataFrame(sell_rows), hide_index=True, width="stretch")
+        card_grid([_stash_card(r, "Sell") for r in sell_rows], per_row=2)
         gl, pl, dl = (CS.line(r, prof) for r in ("Gold", "Platinum", "Diamond"))
         st.caption(f"Rule: Bronze and Silver are always sold. Gold is sold under a score of {gl:.0f}, Platinum under {pl:.0f} and Diamond under {dl:.0f}, so those two are usually kept."
                    + (" A large stash also sells copies beyond 3, 2 or 1 of a card (by score)." if prof == "deep" else ""))
@@ -3097,7 +2832,7 @@ def reco_stash(d, name):
         st.success("Nothing to sell right now.")
     with st.expander(f"Keep these ({len(keep_rows)})" + (", best performers first" if prof == "thin" else "")):
         if keep_rows:
-            st.dataframe(pd.DataFrame(keep_rows), hide_index=True, width="stretch")
+            card_grid([_stash_card(r, "Keep") for r in keep_rows], per_row=2)
         else:
             st.caption("Nothing.")
     if unrated:
@@ -3107,6 +2842,14 @@ def reco_stash(d, name):
     if best:
         p = best[1]
         st.markdown(f"**Use next:** {p['Skill']} {p['Skill rarity']} with {p['Sponsor']} {p['Sponsor rarity']} ({best[0]} style). More on the Loadout page.")
+
+
+def _loadout_card(x):
+    """One suggested skill and sponsor pair (see reco_loadouts) as a card."""
+    lines = []
+    if x.get("Logged avg placement") not in (None, ""):
+        lines.append(f"Your team's logged average placement: {x['Logged avg placement']}")
+    return {"title": f"{x['Skill']} {x['Skill rarity']}", "tag": f"with {x['Sponsor']} {x['Sponsor rarity']}", "lines": lines, "note": x.get("Why")}
 
 
 def reco_loadout(d, name):
@@ -3135,8 +2878,7 @@ def reco_loadout(d, name):
                 st.caption(f"Your team's logged average placement with this pair: {top['Logged avg placement']}.")
             if len(picks) > 1:
                 with st.expander("Other options"):
-                    show = pd.DataFrame(picks[1:]).drop(columns=["_nodata", "Skill count", "Sponsor count"], errors="ignore")
-                    st.dataframe(show, hide_index=True, width="stretch")
+                    card_grid([_loadout_card(x) for x in picks[1:]], per_row=2)
             if note:
                 st.caption(note)
     team = team_of(d, name)
@@ -3147,8 +2889,8 @@ def reco_loadout(d, name):
         if not res:
             st.caption("No loadouts with a placement logged yet.")
         else:
-            cols = ["Skill", "Skill rarity", "Sponsor", "Sponsor rarity", "Runs", "Avg placement", "Best", "Worst"]
-            st.dataframe(pd.DataFrame(res, columns=cols), hide_index=True, width="stretch")
+            card_grid([{"title": f"{x['Skill']} {x['Skill rarity']}", "tag": f"with {x['Sponsor']} {x['Sponsor rarity']}",
+                        "lines": [f"{num_text(x['Runs'])} run(s). Average placement {num_text(x['Avg placement'], 1)}, best {num_text(x['Best'])}, worst {num_text(x['Worst'])}."]} for x in res], per_row=2)
             st.caption("Lower average placement is better. Small run counts are not reliable.")
     if mine is not None and not mine.empty:
         with st.expander("Loadout history"):
@@ -3156,7 +2898,7 @@ def reco_loadout(d, name):
 
 
 def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
-    """One profile section (menu layout). A claimed driver is view-only: only Overview, Loadout and Stash open."""
+    """One profile section. A claimed driver is view-only: only Overview, Loadout and Stash open."""
     if view_only and sec not in ("Overview", "Loadout", "Stash", "My garage"):
         st.caption("🔒 View only for a claimed driver. Overview, Loadout and Stash are open to look at.")
         return
@@ -3168,24 +2910,12 @@ def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
         tab_planner(d, name)
     elif sec == "Driver Skills":
         driver_focus_card(d, name)
-        if menu_on():
-            reco_skills(d, name)
-        else:
-            tab_skills(d, name)
+        reco_skills(d, name)
+        driver_stats_editor(d, name)
     elif sec == "Loadout":
-        if menu_on():
-            reco_loadout(d, name)
-        elif view_only:
-            view_loadout(d, name)
-        else:
-            tab_loadout(d, name)
+        reco_loadout(d, name)
     elif sec == "Stash":
-        if menu_on():
-            reco_stash(d, name)
-        elif view_only:
-            view_stash(d, name)
-        else:
-            tab_stash(d, name)
+        reco_stash(d, name)
     elif sec == "Race data":
         if is_admin():
             tab_scan(d, mine_drivers, name)
@@ -3194,6 +2924,7 @@ def _profile_section(sec, d, name, pairs, mine_drivers, view_only):
 
 
 def tab_profile(d, mine_drivers, pairs, section=None):
+    """One profile section for the driver picked at the top of the page. A claimed driver can be looked at but not changed."""
     if not mine_drivers:
         empty_state("garage", "No drivers found for this login.")
         return
@@ -3202,41 +2933,10 @@ def tab_profile(d, mine_drivers, pairs, section=None):
         if st.radio("Show", ["All drivers", "My accounts"], horizontal=True, key="prof_scope") == "My accounts":
             mine_drivers = own
     name = st.selectbox("Driver", mine_drivers, key="prof_driver")
-    if st.session_state.get("user") and section is None:
-        with st.expander("Link another game account"):
-            claim_flow("in", user=st.session_state["user"])
-    if locked(name):
+    view_only = locked(name)
+    if view_only:
         st.info("🔒 This driver has been claimed, so you can look but not change anything. The owner (or an admin) can edit it.")
-        if section:
-            _profile_section(section, d, name, pairs, mine_drivers, True)
-            return
-        v1, v2, v3 = st.tabs(["📊 Overview", "🎯 Loadout", "📦 Stash"])
-        with v1:
-            profile_overview(d, name, pairs)
-        with v2:
-            view_loadout(d, name)
-        with v3:
-            view_stash(d, name)
-        return
-    if section:
-        _profile_section(section, d, name, pairs, mine_drivers, False)
-        return
-    t1, t2, t3, t4, t5, t6 = st.tabs(["📊 Overview", "🔧 Car Planner", "🧠 Driver Skills", "🎯 Loadout", "📦 Stash", "🔄 Race data"])
-    with t1:
-        profile_overview(d, name, pairs)
-    with t2:
-        tab_planner(d, name)
-    with t3:
-        tab_skills(d, name)
-    with t4:
-        tab_loadout(d, name)
-    with t5:
-        tab_stash(d, name)
-    with t6:
-        if is_admin():
-            tab_scan(d, mine_drivers, name)
-        else:
-            tab_scan_driver(d, name)
+    _profile_section(section or "Overview", d, name, pairs, mine_drivers, view_only)
 
 
 PLAIN_LABEL = {"Profile": "My profile"}
@@ -3331,6 +3031,16 @@ def tab_teams(d, admin, role):
         return
     if not admin:
         teams = teams[teams["Team"].astype(str).str.strip() == role]
+        if len(teams) == 1:   # one team: its numbers as a card, not a one-row table
+            t = teams.iloc[0]
+            st.subheader(f"{t['#']} {md_text(t['Team'])}")
+            cols = st.columns(4)
+            for col, (label, key, dg) in zip(cols, [("Median composite", "Median composite", 2), ("Median Daily average", "Median Daily average", 1), ("Best Daily average", "Best Daily average", 1),
+                                                     ("Drivers in composite top 10", "Drivers in composite top 10", 0)]):
+                col.metric(label, num_text(t.get(key), dg))
+            if str(t.get("Best driver (Daily)", "")).strip():
+                st.caption(f"Best driver on the Daily: {t['Best driver (Daily)']}. Drivers with a Daily average: {num_text(t.get('Drivers with a Daily average'))}.")
+            return
     show_table(teams)
 
 
@@ -4393,7 +4103,7 @@ def _daily_time():
 @st.fragment(run_every="20s")
 def rounds_banner(role):
     """Beta banner: the ranked round in front of the player (map, type, timer), the two after it, and the daily race timer. The page only refetches every 20 seconds; the timers tick in the browser."""
-    linked = bool(beta_on() and is_admin() and len(link_key()) >= 24)
+    linked = bool(is_admin() and len(link_key()) >= 24)
     now = int(time.time() * 1000)
     hm = _daily_time()
     sched, why = _rounds_feed(linked)
@@ -4773,7 +4483,7 @@ def pll_link_panel(d=None, scans_only=False):
     """Connect game accounts with the game's own email code. A profile can hold several (one per game account), each sealed on its own.
     scans_only (the Scans page): just the sync buttons and their results, without the connect and disconnect boxes."""
     owner = link_owner()
-    with st.expander(lbl("🔗", "Connect my PLL accounts"), expanded=True):
+    with st.expander("Connect my PLL accounts", expanded=True):
         if not link_key() or len(link_key()) < 24:
             st.info("Not switched on yet. Add a long random LINK_KEY (24+ characters) under [app] in this app's Secrets, then reload.")
             return
@@ -4834,7 +4544,7 @@ def account_panel(d=None):
     if is_admin() or st.session_state.get("user"):
         pll_link_panel(d)
     if is_admin():
-        with st.expander(lbl("🔒", "Stay signed in: check")):
+        with st.expander("Stay signed in: check"):
             try:
                 has = bool(st.context.cookies.get(COOKIE))
             except Exception:
@@ -4852,7 +4562,7 @@ def account_panel(d=None):
         return
     st.subheader(f"⚙️ {user}")
     change_password_panel()
-    with st.expander(lbl("🔗", "Link another game account")):
+    with st.expander("Link another game account"):
         st.caption("This claims one more driver profile for your login (it needs that driver's Discord /link code). To sync a game account's coins, garage and ladder, use Connect my PLL accounts above.")
         claim_flow("in", user=user)
 
@@ -5012,96 +4722,166 @@ def page_feedback(role):
         with st.expander("Admin: recent feedback"):
             try:
                 rows = book(PERSONAL_ID).worksheet("Feedback").get_values("A1:H400")
-                st.dataframe(pd.DataFrame(rows[1:][::-1][:50], columns=rows[0][:8]) if len(rows) > 1 else pd.DataFrame(), hide_index=True, width="stretch")
+                recent = [dict(zip(FB_HEADER, list(r) + [""] * (len(FB_HEADER) - len(r)))) for r in rows[1:][::-1][:50] if r and any(str(c).strip() for c in r)]
+                if not recent:
+                    st.caption("No feedback yet.")
+                card_grid([{"title": f"{x['Kind'] or 'Feedback'}  ·  {x['From'] or 'unknown'} ({x['Team'] or '-'})", "tag": x["Status"] or None,
+                            "lines": [x["Message"]], "note": f"{x['Time']} UTC · page {x['Page'] or '-'} · version {x['Version'] or '-'}"} for x in recent], per_row=1)
             except Exception:
                 st.caption("No feedback yet.")
 
 
+def _rate_stage(key, text):
+    """A tap on a star button (runs before the page is drawn): keeps that rating as unsaved and moves on to the next card."""
+    st.session_state.setdefault("rate_pending", {})[key] = text
+    st.session_state["rate_pos"] = st.session_state.get("rate_pos", 0) + 1
+
+
+def _rate_move(step):
+    st.session_state["rate_pos"] = max(0, st.session_state.get("rate_pos", 0) + step)
+
+
+def _rate_restart():
+    st.session_state.pop("rate_deck", None)
+    st.session_state["rate_pos"] = 0
+
+
+def _rate_discard():
+    st.session_state["rate_pending"] = {}
+
+
+def _rate_save(items, quiet=False):
+    """Writes the given plan items (admin only) and leaves a message for the next run. Returns True when the save went through, even if a card was skipped."""
+    try:
+        done, skipped, note = write_ratings(items)
+    except Exception as e:
+        save_error(e)
+        return False
+    gone = {i["key"] for i in done}
+    st.session_state["rate_pending"] = {k: v for k, v in (st.session_state.get("rate_pending") or {}).items() if k not in gone}
+    lines = [f"{i['Card']} ({i['Rarity']}) was not changed: {why}." for i, why in skipped] + ([note] if note else [])
+    st.session_state["rate_msg"] = {"ok": bool(done), "quiet": bool(quiet), "head": (f"Saved {len(done)} rating(s)." if done else "Nothing was saved."), "lines": lines}
+    return True
+
+
 def page_rate_cards(d):
-    """Admin only: type card ratings into a table instead of looking through the sheets. Nothing is written until Save, and then only Rating cells."""
+    """Admin only: rate the cards one at a time with a tap. Ratings save in small batches, and only Rating cells are ever written."""
     if not is_admin():
         st.error("This page is for admins only.")
         return
     flash = st.session_state.pop("rate_msg", None)
     if flash:
-        (st.success if flash["ok"] else st.info)(flash["head"])
-        for line in flash["lines"]:
-            st.warning(line)
+        if flash["ok"] and flash.get("quiet") and not flash["lines"]:
+            st.toast(flash["head"])
+        else:
+            (st.success if flash["ok"] else st.info)(flash["head"])
+            for line in flash["lines"]:
+                st.warning(line)
     rows = RC.table(d["skills"].to_dict("records"), d["sponsors"].to_dict("records"), d.get("scores"))
     if not rows:
         st.info("No cards in the sheet yet.")
         return
+    by_key = {r["key"]: r for r in rows}
     pending = st.session_state.setdefault("rate_pending", {})
+    pl = RC.plan(rows, pending)
+    if RC.autosave_due(len(pl["set"]), st.session_state.get("rate_auto_at", RC.AUTOSAVE_EVERY)):
+        ok = _rate_save(pl["set"], quiet=True)
+        left = len(RC.plan(rows, st.session_state.get("rate_pending") or {})["set"])
+        st.session_state["rate_auto_at"] = RC.AUTOSAVE_EVERY + left    # after a failed or partial save, ask again only after five more ratings
+        if ok:
+            st.rerun()
+        pending = st.session_state.get("rate_pending") or {}
+        pl = RC.plan(rows, pending)
+    unsaved = len(pl["set"]) + len(pl["clear"])
     rated = sum(1 for r in rows if r["Rating"])
     m1, m2, m3 = st.columns(3)
-    m1.metric("Card rows", len(rows))
-    m2.metric("Rated", rated)
-    m3.metric("Not rated yet", len(rows) - rated)
-    with st.expander("How to type a rating"):
+    m1.metric("Cards", len(rows))
+    m2.metric("Rated and saved", rated)
+    m3.metric("Waiting to save", unsaved)
+    with st.expander("How ratings work"):
         st.markdown(
-            "- **Stars:** `4` or `3.5` (out of 5). **Out of 10:** `7/10`. **Out of 100:** `85` or `85%`. The app reads it the same way the sheet does, and the preview below shows what each one means.\n"
-            "- A rating on one rarity rates that rarity alone. A rarity with no rating of its own uses the card's first rating (the **Counts as** column).\n"
+            "- Tap 1 to 5 stars, with half stars in between. The card goes straight to the next one. **Back** returns to the last card and **Skip** leaves one for later.\n"
+            "- A rating on one rarity rates that rarity alone. A rarity with no rating of its own uses the card's first rating (**Counts as**).\n"
             f"- Sell lines: Bronze and Silver are always sold. Gold is sold under {CS.line('Gold')}/100, Platinum under {CS.line('Platinum')} and Diamond under {CS.line('Diamond')}, "
             "so those two are usually kept. Gold, Platinum and Diamond are only judged once you have rated them.\n"
-            "- **Auto** is what the card's own numbers say against its peers. Empty a rating to remove it (you confirm that before it is saved).")
-    f1, f2 = st.columns(2)
-    kind = f1.radio("Type", ["Both", "Skills", "Sponsors"], horizontal=True, key="rate_kind")
-    show = f2.radio("Show", ["Not rated yet", "Rated", "All"], horizontal=True, key="rate_show")
-    g1, g2 = st.columns(2)
-    rars = g1.multiselect("Rarity", L.RARITY_ORDER, default=L.RARITY_ORDER, key="rate_rar")
-    q = g2.text_input("Find a card", key="rate_q").strip().lower()
-    shown = [r for r in rows if (kind == "Both" or r["Type"] == kind[:-1]) and (r["Rarity"] in rars or r["Rarity"] not in L.RARITY_ORDER) and (not q or q in r["Card"].lower())
-             and {"Not rated yet": not r["Rating"], "Rated": bool(r["Rating"]), "All": True}[show]]
-    st.caption(f"{len(shown)} of {len(rows)} rows. Type in the last column. Your typing is kept while you change the filters, and nothing is written until you press Save.")
-    if shown:
-        view = pd.DataFrame([{"Type": r["Type"], "Card": r["Card"], "Rarity": f"{RARITY_ICON.get(r['Rarity'], '')} {r['Rarity']}", "Effects": r["Effects"], "Auto": r["Auto"],
-                              "Counts as": r["Counts as"], "Your rating": pending.get(r["key"], r["Rating"])} for r in shown])
-        for c in ("Auto", "Counts as"):
-            view[c] = pd.to_numeric(view[c], errors="coerce")   # blanks as empty numbers, so a column with no values at all is still a number column
-        sig = hashlib.md5(repr((kind, show, sorted(rars), q)).encode()).hexdigest()[:10]
-        ed = st.data_editor(view, hide_index=True, width="stretch", key=f"rate_ed_{st.session_state.get('rate_epoch', 0)}_{sig}",
-                            disabled=[c for c in view.columns if c != "Your rating"],
-                            column_config={"Auto": st.column_config.NumberColumn("Auto", format="%d", help="What the card's own numbers say, out of 100, against the other cards of its rarity."),
-                                           "Counts as": st.column_config.NumberColumn("Counts as", format="%d", help="The score that applies to this row today: its own rating, or the card's first rating."),
-                                           "Your rating": st.column_config.TextColumn("Your rating", max_chars=12, help="4 or 3.5 stars, 7/10, 85 or 85%. Empty = no rating.")})
-        pending = RC.merge_edits(pending, shown, {r["key"]: v for r, v in zip(shown, ed["Your rating"])})
-        st.session_state["rate_pending"] = pending
+            f"- Every {RC.AUTOSAVE_EVERY} ratings are saved by themselves, and **Save now** saves whatever is waiting. Only the Rating cell is ever written.\n"
+            "- **Auto** is what the card's own numbers say against its peers, out of 100.")
+    with st.expander("Choose which cards"):
+        f1, f2 = st.columns(2)
+        kind = f1.radio("Type", ["Both", "Skills", "Sponsors"], horizontal=True, key="rate_kind")
+        show = f2.radio("Show", ["Not rated yet", "Rated", "All"], horizontal=True, key="rate_show")
+        g1, g2 = st.columns(2)
+        rars = g1.multiselect("Rarity", L.RARITY_ORDER, default=L.RARITY_ORDER, key="rate_rar")
+        q = g2.text_input("Find a card", key="rate_q").strip().lower()
+    sig = hashlib.md5(repr((kind, show, sorted(rars), q)).encode()).hexdigest()[:10]
+    dk = st.session_state.get("rate_deck")
+    if not dk or dk.get("sig") != sig:   # a new choice of cards starts again at the first one
+        dk = {"sig": sig, "keys": RC.deck(rows, kind, show, rars, q)}
+        st.session_state["rate_deck"] = dk
+        st.session_state["rate_pos"] = 0
+    keys = [k for k in dk["keys"] if k in by_key]
+    pos = min(max(int(st.session_state.get("rate_pos", 0)), 0), len(keys))
+    st.session_state["rate_pos"] = pos
+    if not keys:
+        st.info("No cards match these choices." + (" Your waiting ratings are still kept." if pending else ""))
+    elif pos >= len(keys):
+        st.success(f"That was the last card of these {len(keys)}.")
+        e1, e2 = st.columns(2)
+        e1.button("Back", key="rate_back_end", width="stretch", on_click=_rate_move, args=(-1,))
+        e2.button("Start again from the first card", key="rate_again", width="stretch", on_click=_rate_restart)
     else:
-        st.info("No cards match these filters." + (" Your typed ratings are still kept." if pending else ""))
-    pl = RC.plan(rows, pending)
-    if not (pl["set"] or pl["clear"] or pl["bad"]):
-        st.caption("No changes yet.")
+        r = by_key[keys[pos]]
+        staged = pending.get(r["key"])
+        st.progress(pos / len(keys), text=f"Card {pos + 1} of {len(keys)}")
+        with st.container(border=True):
+            st.caption(f"{r['Type']} · {RARITY_ICON.get(r['Rarity'], '')} {r['Rarity']}")
+            st.markdown(f"### {r['Card']}")
+            st.write(r["Effects"] or "No effects are listed for this card in the sheet.")
+            c1, c2 = st.columns(2)
+            c1.metric("Auto score", "-" if r["Auto"] is None else r["Auto"], help="What the card's own numbers say, out of 100, against the other cards of its rarity.")
+            c2.metric("Counts as", "-" if r["Counts as"] is None else r["Counts as"], help="The score that applies to this card today: its own rating, or the card's first rating.")
+        now = staged if staged is not None else r["Rating"]
+        read = RC.read_rating(now)
+        if staged is not None and read["state"] == "empty":
+            st.caption("This card's rating will be removed when you confirm it below.")
+        elif staged is not None:
+            st.caption(f"Your rating: {read['note']}. Not saved yet.")
+        elif r["Rating"]:
+            st.caption(f"Saved rating: {read['note']}.")
+        else:
+            st.caption("Not rated yet.")
+        st.markdown("**Tap a rating, in stars**")
+        try:
+            box = st.container(horizontal=True)
+        except TypeError:   # an older Streamlit without a row layout: the buttons stack instead
+            box = st.container()
+        with box:
+            for val, label in RC.tap_choices():
+                on = read["state"] == "ok" and RC.same_rating(now, val)
+                st.button(label, key=f"rate_tap_{val}", type="primary" if on else "secondary", on_click=_rate_stage, args=(r["key"], val))
+        n1, n2, n3 = st.columns(3)
+        n1.button("Back", key="rate_back", width="stretch", disabled=pos == 0, on_click=_rate_move, args=(-1,))
+        n2.button("Skip", key="rate_skip", width="stretch", on_click=_rate_move, args=(1,))
+        if r["Rating"] or staged:
+            n3.button("Clear rating", key="rate_clear_one", width="stretch", on_click=_rate_stage, args=(r["key"], ""))
+    if not unsaved:
+        st.caption("Nothing is waiting to be saved.")
         return
-    if pl["bad"]:
-        st.error(f"{len(pl['bad'])} rating(s) cannot be read, so they will not be saved. {RC.BAD_HINT}")
-        st.dataframe(pd.DataFrame([{"Type": i["Type"], "Card": i["Card"], "Rarity": i["Rarity"], "You typed": i["New"]} for i in pl["bad"]]), hide_index=True, width="stretch")
     todo = list(pl["set"])
-    if pl["set"]:
-        st.markdown(f"**Ready to save ({len(pl['set'])})**")
-        st.dataframe(pd.DataFrame([{"Type": i["Type"], "Card": i["Card"], "Rarity": i["Rarity"], "Was": i["Was"] or "-", "New": i["New"], "Reads as": i["note"]} for i in pl["set"]]),
-                     hide_index=True, width="stretch")
     if pl["clear"]:
-        st.markdown(f"**Emptied ({len(pl['clear'])})**: these cards would lose their rating")
-        st.dataframe(pd.DataFrame([{"Type": i["Type"], "Card": i["Card"], "Rarity": i["Rarity"], "Was": i["Was"]} for i in pl["clear"]]), hide_index=True, width="stretch")
+        st.markdown(f"**Removals ({len(pl['clear'])}):** these cards would lose their rating.")
+        for i in pl["clear"]:
+            st.write(f"{i['Card']} ({i['Rarity']}), was {i['Was']}")
         if st.checkbox(f"Also remove these {len(pl['clear'])} rating(s)", key="rate_allow_clear"):
             todo += pl["clear"]
+    with st.expander(f"Waiting to save ({len(pl['set'])})"):
+        for i in pl["set"]:
+            st.write(f"{i['Card']} ({i['Rarity']}): {i['note']}" + (f", was {i['Was']}" if i["Was"] else ""))
     b1, b2 = st.columns(2)
-    if b1.button(f"Save {len(todo)} rating(s)", type="primary", key="rate_save", disabled=not todo):
-        try:
-            done, skipped, note = write_ratings(todo)
-        except Exception as e:
-            save_error(e)
-        else:
-            keep = {k: v for k, v in pending.items() if k not in {i["key"] for i in done}}
-            st.session_state["rate_pending"] = keep
-            st.session_state["rate_epoch"] = st.session_state.get("rate_epoch", 0) + 1   # a fresh editor, so nothing typed before the save comes back
-            lines = [f"{i['Card']} ({i['Rarity']}) was not changed: {why}." for i, why in skipped] + ([note] if note else [])
-            st.session_state["rate_msg"] = {"ok": bool(done), "head": (f"Saved {len(done)} rating(s)." if done else "Nothing was saved."), "lines": lines}
+    if b1.button(f"Save now ({len(todo)})", type="primary", key="rate_save", width="stretch", disabled=not todo):
+        if _rate_save(todo):
             st.rerun()
-    if b2.button("Discard my changes", key="rate_discard"):
-        st.session_state["rate_pending"] = {}
-        st.session_state["rate_epoch"] = st.session_state.get("rate_epoch", 0) + 1
-        st.rerun()
+    b2.button("Discard what is waiting", key="rate_discard", width="stretch", on_click=_rate_discard)
 
 
 SCANS = [
@@ -5116,7 +4896,7 @@ SCANS = [
 
 
 def page_scans(d):
-    """Admin: every scan and sync for the league data in one place. Pick one and its own controls open below."""
+    """Admin: every scan and sync for the alliance data in one place. Pick one and its own controls open below."""
     st.caption("Every scan and sync in one place. Pick one; its controls open right below. Each one writes to the sheets the same way as where it lives in the app.")
     pick = st.radio("Scan", [n for n, _ in SCANS], key="scans_pick", horizontal=True, label_visibility="collapsed")
     st.caption(dict(SCANS)[pick])
@@ -5137,7 +4917,7 @@ def page_scans(d):
 
 
 def page_body(page, sub, d, pairs, role, admin, mine_drivers):
-    """What each menu page shows (experimental menu layout). `sub` is the section picked in the drop-down."""
+    """What each menu page shows. `sub` is the section picked under the page in the menu."""
     if page == "Home":
         ribbon(d, role, admin, mine_drivers)
         if sub == "Teams":
@@ -5200,7 +4980,7 @@ def _trend_block(series, what, key):
     c1.metric(f"Latest full day ({last['Day']}) median", f"{last['Median']:.0f}")
     c2.metric("Days of data", len(days))
     c3.metric("Drivers", len(sm))
-    st.markdown("**League by day**")
+    st.markdown("**Alliance by day**")
     thin = days["Entries"] < days["Entries"].max() * 0.6
     show_chart(CH.line_chart([{"name": f"Median {what} placement", "values": days["Median"].tolist(), "slot": 0}], days["Day"].tolist(),
                              title=f"{what} placement by day", subtitle="Lower is better, so 1 is at the top." + (" The band runs from each day's best to its worst result." if what == "Vej" else ""),
@@ -5231,9 +5011,9 @@ def _trend_block(series, what, key):
         slots = _slots(f"tr_slots_{key}", pick)
         frame = pd.DataFrame(ser).reindex([x for x in days["Day"]])
         show_chart(CH.line_chart([{"name": n, "values": frame[n].tolist(), "slot": slots[n]} for n in pick if n in frame.columns], days["Day"].tolist(),
-                                 title=f"{what}: driver by driver", subtitle="Lower is better. The dashed line is the league median for the day; a gap means the driver did not play.",
+                                 title=f"{what}: driver by driver", subtitle="Lower is better. The dashed line is the alliance median for the day; a gap means the driver did not play.",
                                  x_title="Day", y_title="Placement (1 = best)", invert_y=True, y_int=True, y_min=1, y_fmt={"dec": 0},
-                                 ref={"name": "League median", "values": days["Median"].tolist()}, extra=[f"{int(n)} entries in the league" for n in days["Entries"]]))
+                                 ref={"name": "Alliance median", "values": days["Median"].tolist()}, extra=[f"{int(n)} entries in the alliance" for n in days["Entries"]]))
 
 
 def _trend_builds(d, vej, lad):
@@ -5259,20 +5039,12 @@ def tab_trends(d, section=None):
     shows = {"Vej": lambda: _trend_block(vej, "Vej", "vej"), "Ladder": lambda: _trend_block(lad, "Ladder", "lad")}
     if is_admin():  # every team's car builds next to their results: admins only
         shows["Builds vs results"] = lambda: _trend_builds(d, vej, lad)
-    if section:  # menu layout: one section at a time
-        shows.get(section, shows["Vej"])()
-        return
-    for tab, fn in zip(st.tabs(list(shows)), shows.values()):
-        with tab:
-            fn()
+    shows.get(section, shows["Vej"])()
 
 
 def empty_state(kind, text):
     role = st.session_state.get("role") or "admin"
     acc = THEMES.get(tk(role), THEMES["admin"])["accent"]
-    if not beta_on():
-        st.info(text)
-        return
     st.markdown(f'<div style="text-align:center;padding:18px 0;opacity:.9">{ART.empty_svg(kind, acc)}<div style="margin-top:6px">{html_mod.escape(text)}</div></div>', unsafe_allow_html=True)
 
 
@@ -5470,14 +5242,8 @@ def tab_ranked(d, section=None):
         _ranked_maps(d)
     elif section == "Strategy":
         _ranked_strategy(d)
-    else:  # the old tab layout
-        q = st.text_input("Search maps", placeholder="Type a map name", key="rk_search_all")
-        rk = ranked_view(d)
-        if q.strip():
-            rk = rk[rk["Map"].astype(str).str.contains(q.strip(), case=False, regex=False)]
-        st.dataframe(rk, hide_index=True, width="stretch")
-        if rk.empty:
-            st.caption("No maps match.")
+    else:
+        _ranked_maps(d)
 
 
 def composite_chart(ovr, n=15):
@@ -5492,7 +5258,7 @@ def composite_chart(ovr, n=15):
         team = str(r.get("Team", "") or "").strip() or "Independent"
         if team not in teams:
             teams.append(team)
-        tip = [("League rank", f(r.get("Rank"), 0)), ("Tier", f(r.get("Tier"), 0)), ("Daily average", f(r.get("Daily AVG"), 1)), ("Ballast", f(r.get("Ballast"), 2)),
+        tip = [("Alliance rank", f(r.get("Rank"), 0)), ("Tier", f(r.get("Tier"), 0)), ("Daily average", f(r.get("Daily AVG"), 1)), ("Ballast", f(r.get("Ballast"), 2)),
                ("Daily skill", f(r.get("Daily Skill"), 1)), ("Ladder skill", f(r.get("Ladder Skill"), 2)), ("Vej", f(r.get("Vej"), 1))]
         if str(r.get("Partner", "") or "").strip():
             tip.append(("Partner", str(r["Partner"])))
@@ -5519,17 +5285,17 @@ def tab_standings(d, pairs, admin, role):
         show_chart(composite_chart(ovr))
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]
     else:
-        # A team sees its own leaderboard first: ranked within the team, with the league rank alongside.
+        # A team sees its own leaderboard first: ranked within the team, with the alliance rank alongside.
         mine = by_rank(ovr[ovr["Team"] == role]).copy()
-        mine["League rank"] = pd.to_numeric(mine["Rank"], errors="coerce").astype("Int64")
+        mine["Alliance rank"] = pd.to_numeric(mine["Rank"], errors="coerce").astype("Int64")
         mine["Rank"] = pd.to_numeric(mine["Composite"], errors="coerce").rank(method="min")
         mine["#"] = mine["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
         st.subheader(f"{role} leaderboard")
         podium(mine)
         mine = mark(mine)
-        st.caption(f"Drivers ranked within {role} by composite. Lower is better. League rank is the place across every team." + star)
-        show_table(mine.sort_values("Rank", na_position="last", kind="stable")[["#", "Driver", "Composite", "Daily AVG", "League rank", "Partner"]])
-        with st.expander("League leaderboard (all teams)"):
+        st.caption(f"Drivers ranked within {role} by composite. Lower is better. Alliance rank is the place across every team." + star)
+        show_table(mine.sort_values("Rank", na_position="last", kind="stable")[["#", "Driver", "Composite", "Daily AVG", "Alliance rank", "Partner"]])
+        with st.expander("Alliance leaderboard (all teams)"):
             ovr["#"] = ovr["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
             show_table(by_rank(mark(ovr))[["#", "Driver", "Team", "Composite", "Partner", "Pair rank"]])
         cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Known synergy"]
@@ -5550,25 +5316,17 @@ def tab_standings(d, pairs, admin, role):
         if mp.empty:
             st.caption("No pairs for your team yet.")
         else:
-            mp = mp.rename(columns={"Pair rank": "League pair rank"})
+            mp = mp.rename(columns={"Pair rank": "Alliance pair rank"})
             mp.insert(0, "Pair rank", pd.to_numeric(mp["Avg composite"], errors="coerce").rank(method="min").astype("Int64"))
-            st.caption(f"{role}'s current pairs, ranked within the team. League pair rank is the place across every team.")
-            show_table(mp[["Pair rank", "Driver A", "Driver B", "Avg composite", "League pair rank", "Known synergy"]])
-        with st.expander("League pair ranking (all teams)"):
+            st.caption(f"{role}'s current pairs, ranked within the team. Alliance pair rank is the place across every team.")
+            show_table(mp[["Pair rank", "Driver A", "Driver B", "Avg composite", "Alliance pair rank", "Known synergy"]])
+        with st.expander("Alliance pair ranking (all teams)"):
             show_table(pairs[cols])
 
 
 def tab_knowledge(d, role, mine_drivers, section=None):
-    if section:  # menu layout: one section at a time
-        {"Cards": lambda: tab_cards(d), "Combos": lambda: tab_combos(d, role, mine_drivers), "Prices": lambda: tab_prices(d)}.get(section, lambda: tab_cards(d))()
-        return
-    t1, t2, t3 = st.tabs(["Cards", "Combos", "Prices"])
-    with t1:
-        tab_cards(d)
-    with t2:
-        tab_combos(d, role, mine_drivers)
-    with t3:
-        tab_prices(d)
+    """One knowledge section at a time: Cards, Combos or Prices."""
+    {"Cards": lambda: tab_cards(d), "Combos": lambda: tab_combos(d, role, mine_drivers), "Prices": lambda: tab_prices(d)}.get(section, lambda: tab_cards(d))()
 
 
 def tab_combos(d, role, mine_drivers):
@@ -5579,7 +5337,7 @@ def tab_combos(d, role, mine_drivers):
         importlib.reload(pll_car)
         combo_visual = importlib.reload(combo_visual)
 
-    st.caption("Each card is a combo and lists the parts it needs. Pick a combo or a part to light it up on the car, and use − and + to try other levels." + (" Pins on the car show every part's level." if beta_on() else ""))
+    st.caption("Each card is a combo and lists the parts it needs. Pick a combo or a part to light it up on the car, and use − and + to try other levels." + " Pins on the car show every part's level.")
     opts = ["All parts at 5"] + list(mine_drivers)
     pick = st.selectbox("Start from", opts, key="cv_driver")
     car = car_parts(d)
@@ -5598,7 +5356,7 @@ def tab_combos(d, role, mine_drivers):
         st.info("No car combos found in the sheet yet.")
     else:
         t = THEMES.get(tk(role), THEMES["admin"])
-        car_all = [{"n": p, "c": L.PART_CAT.get(p, "P"), "top": 20 if L.part_group(p) == "Main" else 10} for p in car] if beta_on() else None
+        car_all = [{"n": p, "c": L.PART_CAT.get(p, "P"), "top": 20 if L.part_group(p) == "Main" else 10} for p in car]
         EMB.embed_html(combo_visual.build_html(parts, combos, levels, t, car=car_all, team=tk(role) if tk(role) in THEMES else "admin"), (370 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
         st.caption("Pin ring = the area a part improves. Combo bonus = lowest part level x 10% (unlocks at 5, full at 10). "
                    "Which category a combo improves comes from the Settings tab.")
@@ -5695,6 +5453,26 @@ def cards_ranking(d, kind):
             "Gold, Platinum and Diamond are only judged once the card has your rating; an auto score alone ranks a card but never sells it. Cards in your loadout are always kept.")
 
 
+def rarity_cards(shown):
+    """The one-card view: a row per rarity (see tab_cards) as one card per rarity, with its effects as lines and score, rank and sell value underneath."""
+    skip = ("Rarity", "Score", "Rank", "Advice", "Sell value", "Uses per stack")
+    out = []
+    for _, r in shown.iterrows():
+        facts = []
+        if num_text(r.get("Score")) != "-":
+            facts.append(f"Score {num_text(r['Score'])}")
+        if num_text(r.get("Rank")) != "-":
+            facts.append(f"Rank {num_text(r['Rank'])}")
+        if "Sell value" in shown.columns and num_text(r.get("Sell value")) != "-":
+            facts.append(f"Sells for {num_text(r['Sell value'])}")
+        if "Uses per stack" in shown.columns and num_text(r.get("Uses per stack")) != "-":
+            facts.append(f"{num_text(r['Uses per stack'])} uses per stack")
+        lines = [f"{c}: {r[c]}" for c in shown.columns if c not in skip and str(r[c]).strip() not in ("", "nan", "None")]
+        advice = str(r.get("Advice") or "").strip()
+        out.append({"title": r["Rarity"], "tag": advice or None, "lines": lines or ["No effect values yet."], "note": " · ".join(facts)})
+    return out
+
+
 def tab_cards(d):
     st.subheader("Cards")
     kind = st.radio("Show", ["Skills", "Sponsors"], horizontal=True)
@@ -5727,7 +5505,7 @@ def tab_cards(d):
     shown["Advice"] = shown["Rarity"].map(lambda r: CS.advice(card_decision(d, ck, pick, r), r))
     shown["Rarity"] = shown["Rarity"].map(lambda r: f"{RARITY_ICON.get(r, '')} {r}")
     st.markdown(f"**{pick}** {stars_for(d, 'Skill' if kind == 'Skills' else 'Sponsor', pick)}: {len(sub)} rarit{'y' if len(sub) == 1 else 'ies'} in the sheet")
-    st.dataframe(shown, hide_index=True, width="stretch")
+    card_grid(rarity_cards(shown), per_row=3)
     if not [c for c in keep if c not in ("Name", "Rarity", "Use Count")]:
         st.caption("No effect values for this card in the sheet yet.")
     st.caption("A * is a multiplier and is usually a drawback (for example Mistake rate or Form Swing). Card data is still being filled in.")
@@ -5846,7 +5624,7 @@ def assistant_system(d, scope_drivers, scope_label, pairs_text):
     combos = [{"combo": c["name"], "needs": c["requires"], "boost": c["boosts"],
                "improves": L.combo_categories(c["name"], [], d.get("assign"))} for c in d["costs"]["combos"]]
     return (
-        "You are the race-league assistant for the game Pit Lane Legends. Lower placement and composite are better. "
+        "You are the assistant for our Pit Lane Legends alliance of race teams. Lower placement and composite are better. "
         "Data covers only a few days, so say when a conclusion rests on small samples. Never invent stats, prices or card values; "
         "if something is blank, say it is unknown. For ANY coin cost or upgrade order, call price_plan; for loadouts call recommend_loadouts; "
         "for a driver's current state call driver_overview. Do not do price arithmetic yourself. "
@@ -5930,7 +5708,7 @@ def tab_assistant(d, scope_drivers, scope_label, pairs_text):
 def pov_enter():
     """Beta: a real admin can look at the app as one of the team logins. The session is swapped for the run and put back afterwards."""
     pick = st.session_state.get("view_as_sel")
-    if beta_on() and st.session_state.get("role") == "admin" and pick in TEAMS_ALL:
+    if st.session_state.get("role") == "admin" and pick in TEAMS_ALL:
         st.session_state["_real"] = {k: st.session_state.get(k) for k in ("role", "user", "own")}
         st.session_state.update(role=pick, user=None, own={})
         return pick
@@ -5978,49 +5756,121 @@ def _guide_rows():
         return None
 
 
-def _guide_open(i=0):
+def _guide_open():
+    """Opens the guide from the account menu (the 'How it works' button). It can be closed again when it was opened on purpose."""
     st.session_state["guide_open"] = True
+    for k in ("guide_i", "guide_ok", "guide_wrong"):
+        st.session_state.pop(k, None)
+
+
+def _guide_mark_seen(user):
+    """Record on the PLL Guide tab that this login has seen the guide, so it is not shown again. Not saving only means it may show once more."""
+    st.session_state["guide_done"] = user or "-"
+    try:
+        if user and not GD.has_seen(_guide_rows() or [], user):
+            _tab(GD.TAB, GD.HEADER, rows=500).append_row([user, str(dt.date.today())], value_input_option="RAW")
+            _guide_rows.clear()
+    except Exception:
+        pass
+
+
+def _guide_close(user, record):
+    for k in ("guide_i", "guide_ok", "guide_open", "guide_wrong"):
+        st.session_state.pop(k, None)
+    if record:
+        _guide_mark_seen(user)
+    else:
+        st.session_state["guide_done"] = user or "-"
+    st.rerun()
+
+
+def _guide_go(i):
     st.session_state["guide_i"] = i
+    st.session_state.pop("guide_wrong", None)
+
+
+def _guide_answer(i, choice):
+    if GD.is_right(i, choice):
+        ok = set(st.session_state.get("guide_ok") or [])
+        ok.add(i)
+        st.session_state["guide_ok"] = sorted(ok)
+        st.session_state.pop("guide_wrong", None)
+    else:
+        st.session_state["guide_wrong"] = [i, choice]
+
+
+def _guide_body(user, manual):
+    """The pop-up. Screen -1 is the intro (start, or hide it for a player who already knows the app); then one card per step, each ending with a tap-the-right-answer check."""
+    S = GD.steps()
+    i = int(st.session_state.get("guide_i", -1))
+    i = min(max(i, -1), len(S) - 1)
+    ok = set(st.session_state.get("guide_ok") or [])
+    try:
+        if i < 0:
+            st.markdown(f"### {GD.INTRO_TITLE}")
+            st.write(GD.INTRO_BODY)
+            st.button(GD.START_LABEL, key="guide_start", type="primary", width="stretch", on_click=_guide_go, args=(0,))
+            if manual:
+                if st.button("Close", key="guide_close", width="stretch"):
+                    _guide_close(user, False)
+            else:
+                st.caption(GD.HIDE_NOTE)
+                if st.button(GD.HIDE_LABEL, key="guide_hide_btn", width="stretch"):
+                    _guide_close(user, True)
+            return
+        step = S[i]
+        st.progress((i + 1) / len(S), text=f"Step {i + 1} of {len(S)}")
+        st.markdown(f"### {step['title']}")
+        st.write(step["body"])
+        ask = step["ask"]
+        st.markdown(f"**{ask['q']}**")
+        wrong = st.session_state.get("guide_wrong")
+        for n, label in enumerate(ask["options"]):
+            right = i in ok and n == ask["answer"]
+            st.button(("✅ " if right else "") + label, key=f"guide_opt_{i}_{n}", width="stretch", disabled=i in ok,
+                      type="primary" if right else "secondary", on_click=_guide_answer, args=(i, n))
+        if i in ok:
+            st.success(ask["why"])
+        elif wrong and wrong[0] == i:
+            st.warning("Not quite, have another look at the card above and try again.")
+        c = st.columns(2)
+        c[0].button("Back", key="guide_back", width="stretch", on_click=_guide_go, args=(i - 1,))
+        if i < len(S) - 1:
+            c[1].button("Next", key="guide_next", type="primary", width="stretch", disabled=not GD.can_go_next(i, ok), on_click=_guide_go, args=(i + 1,))
+        elif c[1].button("Finish", key="guide_finish", type="primary", width="stretch", disabled=not GD.finished(ok)):
+            _guide_close(user, not manual)
+        if manual:
+            if st.button("Close", key="guide_close_x", width="stretch"):
+                _guide_close(user, False)
+    except Exception as e:   # a broken pop-up must never lock someone out of the app
+        if "RerunException" in type(e).__name__ or "StopException" in type(e).__name__:
+            raise
+        st.error("The guide could not be shown right now.")
+        if st.button("Close the guide", key="guide_fail_close"):
+            _guide_close(user, False)
 
 
 def first_login_guide():
-    """A short, dismissible guide card for a personal login that has not seen it yet. It can be reopened from the account menu. 'Got it' records it on the PLL Guide tab
-    so it is not shown again; 'Not now' hides it for this visit only."""
+    """The how-it-works pop-up. A personal login that has not seen it gets it on its next visit and has to step through it (it cannot be dismissed), or hide it from the first screen
+    when it already knows the app; that, or finishing, records it on the PLL Guide tab so it is not shown again. It can be opened again from the account menu and closed freely."""
     user = st.session_state.get("user")
-    if not st.session_state.get("guide_open"):
-        if not user or st.session_state.get("guide_hide") == user:
+    manual = bool(st.session_state.pop("guide_open", False))   # opened on purpose: shown once, and it may be closed
+    if not manual:
+        if not user or st.session_state.get("guide_done") == user:
             return
         rows = _guide_rows()
         if rows is None or GD.has_seen(rows, user):
-            return
-    S = GD.steps(True)
-    i = min(max(int(st.session_state.get("guide_i", 0)), 0), len(S) - 1)
-    with st.container(border=True, key="guide_card"):
-        st.markdown(f"**{S[i]['title']}** · {i + 1} of {len(S)}")
-        st.write(S[i]["body"])
-        c = st.columns([1, 1, 1.4, 1.2])
-        if c[0].button("Back", key="guide_back", disabled=i == 0):
-            st.session_state["guide_i"] = i - 1
-            st.rerun()
-        if i < len(S) - 1:
-            if c[1].button("Next", key="guide_next", type="primary"):
-                st.session_state["guide_i"] = i + 1
-                st.rerun()
-        elif c[1].button("Got it", key="guide_done", type="primary"):
-            try:
-                if user and not GD.has_seen(_guide_rows() or [], user):
-                    _tab(GD.TAB, GD.HEADER, rows=500).append_row([user, str(dt.date.today())], value_input_option="RAW")
-                    _guide_rows.clear()
-            except Exception:
-                pass   # not saving only means it may show once more
-            st.session_state["guide_open"] = False
-            st.session_state["guide_hide"] = user
-            st.session_state["guide_i"] = 0
-            st.rerun()
-        if c[3].button("Not now", key="guide_skip"):
-            st.session_state["guide_open"] = False
-            st.session_state["guide_hide"] = user or "-"
-            st.rerun()
+            return   # already seen, or the tab could not be read: a failed read never nags anyone
+    try:
+        try:
+            dlg = st.dialog(GD.INTRO_TITLE, width="large", dismissible=manual)(_guide_body)
+        except TypeError:   # an older Streamlit without the dismissible option
+            dlg = st.dialog(GD.INTRO_TITLE, width="large")(_guide_body)
+        dlg(user, manual)
+    except Exception as e:
+        if "RerunException" in type(e).__name__ or "StopException" in type(e).__name__:
+            raise
+        st.session_state["guide_done"] = user or "-"   # never nag over a failure
 
 
 def _main(pov=None):
@@ -6045,55 +5895,39 @@ def _main(pov=None):
         mine_drivers = sorted(x for x in st.session_state.get("own", {}) if x in set(d["drivers"]["Driver"]))
 
     drivers_assistant = ai_on() and str(st.secrets.get("app", {}).get("ASSISTANT_FOR_DRIVERS", "true")).lower() not in ("0", "false", "no")
-    menu_layout = beta_on() and st.session_state.get("exp_layout", True)  # experimental: pages in the side menu instead of tabs
     page = sub = None
     with st.sidebar:
         _u = str(st.session_state.get("user") or role)
-        if menu_layout:  # the logged-in pill opens your profile, and Log out sits right under it
-            with st.container(key="pillbox"):  # the avatar card is the pill; the popover sits invisibly on top of it
-                st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
-                            f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div><span class="chev">▾</span></div>', unsafe_allow_html=True)
-                try:
-                    pop = st.popover("Account", width="stretch")
-                except TypeError:
-                    pop = st.popover("Account", width="stretch")
-                with pop:  # drops down with Profile, Account settings and Log out
-                    st.button(lbl("👤", "My profile"), key="pill_profile", width="stretch", on_click=_open_profile, args=("Overview",))
-                    if st.session_state.get("user") or (beta_on() and is_admin()):
-                        st.button(lbl("⚙️", "Account settings"), key="pill_account", width="stretch", on_click=_open_profile, args=("Account",))
-                    st.button(lbl("❔", "How it works"), key="pill_guide", width="stretch", on_click=_guide_open)
-                    if st.button("Log out", key="pill_logout", width="stretch"):
-                        forget()
-                        st.rerun()
-        else:
+        with st.container(key="pillbox"):  # the avatar card is the pill; the popover sits invisibly on top of it
             st.markdown(f'<div class="sidecard"><div class="sav">{html_mod.escape(_u[:2].upper())}</div><div><small>Logged in</small><b>{html_mod.escape(_u)}</b>'
-                        f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div></div>', unsafe_allow_html=True)
+                        f'{"<small>" + html_mod.escape(role) + "</small>" if st.session_state.get("user") else ""}</div><span class="chev">▾</span></div>', unsafe_allow_html=True)
+            pop = st.popover("Account", width="stretch")
+            with pop:  # drops down with Profile, Account settings, the guide and Log out
+                st.button("My profile", key="pill_profile", width="stretch", on_click=_open_profile, args=("Overview",))
+                if st.session_state.get("user") or is_admin():
+                    st.button("Account settings", key="pill_account", width="stretch", on_click=_open_profile, args=("Account",))
+                st.button("How it works", key="pill_guide", width="stretch", on_click=_guide_open)
+                if st.button("Log out", key="pill_logout", width="stretch"):
+                    forget()
+                    st.rerun()
         _wc = wallet_card()
         if _wc:
             st.markdown(_wc, unsafe_allow_html=True)
-        if beta_on() and (pov or st.session_state.get("role") == "admin"):
-            st.selectbox(lbl("👁", "View as"), ["Admin"] + TEAMS_ALL, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
+        if pov or st.session_state.get("role") == "admin":
+            st.selectbox("View as", ["Admin"] + TEAMS_ALL, key="view_as_sel", help="Look at the app the way a team login sees it. Saves are real.")
         _po = palette_options()
         if _po:
             st.session_state.setdefault("palette", role)
             if st.session_state["palette"] not in _po:
                 st.session_state["palette"] = role if role in _po else _po[0]
-            st.selectbox(lbl("🎨", "Colors"), _po, key="palette", format_func=lambda k: "Gold and silver (admin)" if k == "admin" else k, help="Pick the color palette you want the app drawn in. It does not change what you can open.")
-        if menu_layout:
-            main_pages = ["Home", "Build", "Knowledge", "Ranked", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
-            admin_pages = ["Announce", "Synergy", "Telemetry", "Accounts", "Scans", "Rate cards"] + (["Assistant"] if ai_on() else []) if admin else []
-            page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
-            st.divider()
-        else:
-            change_password_panel()
+            st.selectbox("Colors", _po, key="palette", format_func=lambda k: "Gold and silver (admin)" if k == "admin" else k, help="Pick the color palette you want the app drawn in. It does not change what you can open.")
+        main_pages = ["Home", "Build", "Knowledge", "Ranked", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
+        admin_pages = ["Announce", "Synergy", "Telemetry", "Accounts", "Scans", "Rate cards"] + (["Assistant"] if ai_on() else []) if admin else []
+        page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])
+        st.divider()
         patch_notes_panel()
         if st.button("Refresh data"):
             load.clear()
-            st.rerun()
-        if not menu_layout:
-            st.button("How it works", key="side_guide", on_click=_guide_open)
-        if not menu_layout and st.button("Log out"):
-            forget()
             st.rerun()
         ago = int((__import__("time").time() - d.get("loaded_at", __import__("time").time())) / 60)
         st.caption(f"Data updated {'just now' if ago < 1 else f'{ago} min ago'}. It refreshes by itself every 5 minutes.")
@@ -6101,16 +5935,13 @@ def _main(pov=None):
             st.caption("🔒 Staying signed in on this device. Bookmark this page to come straight back; do not share its address.")
         st.link_button("🏁 Open the game leaderboard", SITE, width="stretch")
         if dcfg("invite_url").startswith("https://discord.gg/") or dcfg("invite_url").startswith("https://discord.com/invite/"):
-            st.link_button("💬 Join the league Discord", dcfg("invite_url"), width="stretch")
+            st.link_button("💬 Join the alliance Discord", dcfg("invite_url"), width="stretch")
         for h in sorted({v for v in st.session_state.get("own", {}).values() if v})[:3]:
             st.link_button(f"👤 My game profile: {h}", f"https://racing.mdesigns.dk/racers/{h}", width="stretch")
-        if beta_on():
-            st.toggle("Menu layout", value=True, key="exp_layout", help="Off = the old tabs along the top.")
-        if menu_layout:  # tags each menu item with its icon name (the icons themselves are drawn by CSS)
-            try:
-                EMB.embed_html(ART.icon_tagger_js(PLAIN_TO_ICON), 0)
-            except Exception:
-                pass
+        try:  # tags each menu item with its icon name (the icons themselves are drawn by CSS)
+            EMB.embed_html(ART.icon_tagger_js(PLAIN_TO_ICON), 0)
+        except Exception:
+            pass
 
     st.markdown(css(role), unsafe_allow_html=True)
     who = st.session_state.get("user")
@@ -6126,58 +5957,10 @@ def _main(pov=None):
         return
     if pov:
         st.warning(f"👁 You are looking at the app as the {pov} team login. Anything you save is saved for real.")
-    if beta_on():
-        announcement_banner()
-        rounds_banner(role)
+    announcement_banner()
+    rounds_banner(role)
     first_login_guide()
-    if menu_layout:
-        page_body(page, sub, d, pairs, role, admin, mine_drivers)
-        st.markdown('<div class="foot">PLL Assistant · a fan-made helper for Pit Lane Legends</div>', unsafe_allow_html=True)
-        return
-    ribbon(d, role, admin, mine_drivers)
-    labels = {"Profile": "👤 Profile", "Knowledge": "📚 Knowledge", "Ranked": "🏁 Ranked", "Standings": "🏆 Standings",
-              "Teams": "👥 Teams", "Synergy": "🔗 Synergy", "Telemetry": "📡 Telemetry", "Accounts": "🔑 Accounts", "Scans": "🔎 Scans", "Rate cards": "⭐ Rate cards", "Assistant": "🤖 Assistant", "Notes": "📝 Patch notes", "Trends": "📈 Trends"}
-    names = ["Profile", "Knowledge", "Ranked", "Standings"]
-    names += ["Teams", "Trends"]
-    if admin:
-        names += ["Synergy", "Telemetry", "Accounts", "Scans", "Rate cards"] + (["Assistant"] if ai_on() else [])
-    elif drivers_assistant:
-        names += ["Assistant"]
-    names += ["Notes"]
-    tabs = dict(zip(names, st.tabs([labels[n] for n in names])))
-
-    with tabs["Profile"]:
-        tab_profile(d, mine_drivers, pairs)
-    with tabs["Knowledge"]:
-        tab_knowledge(d, role, mine_drivers)
-    with tabs["Ranked"]:
-        tab_ranked(d)
-    with tabs["Notes"]:
-        patch_notes_page()
-    with tabs["Standings"]:
-        tab_standings(d, pairs, admin, role)
-    with tabs["Teams"]:
-        show_table(team_ranking(d["teams"]))
-    with tabs["Trends"]:
-        tab_trends(d)
-    if admin:
-        with tabs["Synergy"]:
-            tab_synergy(d, admin, role)
-        with tabs["Telemetry"]:
-            tab_telemetry(d)
-        with tabs["Accounts"]:
-            tab_accounts_admin(d)
-        with tabs["Scans"]:
-            page_scans(d)
-        with tabs["Rate cards"]:
-            page_rate_cards(d)
-        if ai_on():
-            with tabs["Assistant"]:
-                pairs_text = pairs.to_csv(index=False) if not pairs.empty else ""
-                tab_assistant(d, mine_drivers, "admin (all teams)", pairs_text)
-    elif drivers_assistant:
-        with tabs["Assistant"]:
-            tab_assistant(d, mine_drivers, f"a driver on team {role}", pairs[pairs["Team"] == role].to_csv(index=False) if not pairs.empty else "")
+    page_body(page, sub, d, pairs, role, admin, mine_drivers)
     st.markdown('<div class="foot">PLL Assistant · a fan-made helper for Pit Lane Legends</div>', unsafe_allow_html=True)
 
 

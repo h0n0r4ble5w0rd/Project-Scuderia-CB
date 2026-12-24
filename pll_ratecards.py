@@ -3,7 +3,10 @@
 A rating lives in the Rating cell of a card's row in the Skills or Sponsors tab (one row per card and rarity). This module never writes anything itself:
   table()        every card row of both tabs, with the numbers that help to rate it
   read_rating()  one typed rating -> what it means (0-100) and what goes into the cell
-  merge_edits()  keeps what the admin has typed so far while the table is filtered or redrawn
+  deck()         which cards to go through one by one for the chosen filters
+  tap_choices()  the half-star buttons shown under each card
+  autosave_due() when enough unsaved ratings have built up to save them without a click
+  merge_edits()  keeps what the admin has typed so far while a table is filtered or redrawn
   plan()         pending edits -> ratings to set, ratings to clear, entries that cannot be read
   plan_writes()  those changes against the tab as it is right now -> the cells to write, and what was skipped and why
 
@@ -15,6 +18,8 @@ from __future__ import annotations
 import pll_logic as L
 
 KINDS = ("Skill", "Sponsor")
+STAR_VALUES = ("0.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5", "5")   # every one reads the same way the sheet reads it: 3.5 = 70/100
+AUTOSAVE_EVERY = 5        # unsaved ratings that trigger a save by themselves (one batch write per tab, so the sheet is never hit once per card)
 META = {"name", "rarity", "type", "use count", "rating"}
 BAD_HINT = "Not a rating I can read. Use stars (4 or 3.5), out of 10 (7/10) or out of 100 (85)."
 MAX_EFFECTS = 5
@@ -177,3 +182,36 @@ def log_rows(applied, who, today):
         was = f" (was {c['Was']})" if _s(c["Was"]) else ""
         out.append([today, "admin", who, c["Type"], c["Card"], c["Rarity"], "rating cleared" if value == "" else "rating set", "Rating", (f"{value}" if value != "" else "") + was])
     return out
+
+
+def deck(rows, kind="Both", show="Not rated yet", rarities=None, q="") -> list[str]:
+    """The keys of the cards to rate one by one, in sheet order. kind: Both, Skills or Sponsors. show: Not rated yet, Rated or All.
+    rarities: the rarities to keep (None = all; a rarity the app does not know is always kept). q: part of a card name."""
+    q = _s(q).lower()
+    keep = None if rarities is None else set(rarities)
+    out = []
+    for r in rows or []:
+        if kind in ("Skills", "Sponsors") and r["Type"] != kind[:-1]:
+            continue
+        if keep is not None and r["Rarity"] in L.RARITY_ORDER and r["Rarity"] not in keep:
+            continue
+        if q and q not in r["Card"].lower():
+            continue
+        if (show == "Not rated yet" and r["Rating"]) or (show == "Rated" and not r["Rating"]):
+            continue
+        out.append(r["key"])
+    return out
+
+
+def tap_choices() -> list[tuple[str, str]]:
+    """[(value to write, label on the button)] from half a star to five: 0.5 -> '½', 1.5 -> '1½', 3 -> '3'."""
+    out = []
+    for v in STAR_VALUES:
+        f = float(v)
+        out.append((v, ("½" if f < 1 else f"{int(f)}½") if f != int(f) else str(int(f))))
+    return out
+
+
+def autosave_due(n_unsaved: int, at: int = AUTOSAVE_EVERY) -> bool:
+    """True once at least `at` ratings are waiting. After a failed save the page asks again only when `at` has been raised past the current count."""
+    return int(n_unsaved or 0) >= max(1, int(at or AUTOSAVE_EVERY))

@@ -24,7 +24,7 @@ Status column: **Done** = changed in this patch (alpha.67). **Open** = needs a d
 | 1.4 | `pll_ranked.py` `systems_table`, `nitro_cards`, `notes_by_topic`, `SYSTEM_GUIDE`, `NITRO_GUIDE` | old Ranked "basic knowledge" blocks | replaced by the Maps and Strategy pages | remove | Done |
 | 1.5 | `pll_insights.py` `_med` | median helper | superseded | remove | Done |
 | 1.6 | `pll_telemetry.py` `import math` | unused import | | remove | Done |
-| 1.7 | `streamlit_app.py` `tab_ranked` "old tab layout" branch | fallback used when no section is passed | every caller passes a section | keep as a safe fallback but give it its own widget key (see 2.1) | Done |
+| 1.7 | `streamlit_app.py` `tab_ranked` "old tab layout" branch | fallback used when no section is passed | the old layout is gone; the fallback now opens Maps | Done (alpha.84) |
 | 1.8 | recorder `num()` | identity function | | remove | Done |
 | 1.9 | recorder local-helper path (`queueRace`, `flushQueue`, "Set local helper connection code", the "Local" panel row) | posts races to `http://127.0.0.1:38764` | no such helper exists in the repo; it only ever ran when a connection code was set | remove | Done |
 | 1.10 | recorder menu: "Configure test runner" and "Configure PLL app upload" (prompt-based) | duplicate of the Settings panel | the panel does both and validates better | remove the two prompt dialogs, keep the Settings panel | Done |

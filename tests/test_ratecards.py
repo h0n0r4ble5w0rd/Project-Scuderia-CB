@@ -302,14 +302,14 @@ def test_the_page_checks_admin_first_and_is_reached_only_from_the_admin_menu():
     assert 'elif page == "Rate cards" and admin:' in SRC
     menu = [ln for ln in SRC.splitlines() if "admin_pages = [" in ln][0]
     assert '"Rate cards"' in menu and menu.rstrip().endswith("if admin else []")
-    legacy = SRC.split('if admin:\n        names += [')[1].split("\n")[0]
-    assert '"Rate cards"' in legacy and SRC.count('with tabs["Rate cards"]:') == 1
-    assert SRC.split('with tabs["Rate cards"]:')[0].rstrip().split("\n")[-3:][0].strip() in ("if admin:", "page_scans(d)") or "if admin:" in SRC.split('with tabs["Rate cards"]:')[0][-400:]
+    assert SRC.count("page_rate_cards(d)") == 2 and 'tabs["Rate cards"]' not in SRC            # the definition and the one call from the menu; no old tab block
     import pll_art
     assert "Rate cards" in pll_art.ICONS
 
 
-# ---- the page itself, run against a stand-in for Streamlit (what is on screen, what a click does)
+# ---- the page itself, run against a stand-in for Streamlit (what is on screen, what a tap does)
+import hashlib
+
 import pandas as pd
 
 
@@ -318,26 +318,21 @@ class Stop(Exception):
 
 
 class FakeSt:
-    """Just enough of Streamlit to run page_rate_cards. `choices` sets radio/multiselect/text answers by key, `typed` = {card row index in the shown table: text},
-    `pressed` = button keys clicked in this run, `ticked` = checkbox keys."""
+    """Just enough of Streamlit to run page_rate_cards. `choices` sets radio/multiselect/text answers by key, `pressed` = button keys tapped in this run, `ticked` = checkbox keys."""
 
-    def __init__(self, state, choices=None, typed=None, pressed=(), ticked=()):
-        self.session_state, self.choices, self.typed, self.pressed, self.ticked = state, choices or {}, typed or {}, set(pressed), set(ticked)
-        self.out, self.editor_keys, self.shown_rows = [], [], None
-        self.column_config = types.SimpleNamespace(NumberColumn=lambda *a, **k: ("num", a, k), TextColumn=lambda *a, **k: ("text", a, k))
+    def __init__(self, state, choices=None, pressed=(), ticked=(), no_row_layout=False):
+        self.session_state, self.choices, self.pressed, self.ticked = state, choices or {}, set(pressed), set(ticked)
+        self.out, self.buttons, self.no_row_layout = [], {}, no_row_layout
 
     def _say(self, kind, *a, **k):
         self.out.append((kind, a, k))
 
     def __getattr__(self, name):
-        if name in ("error", "success", "info", "warning", "markdown", "caption", "dataframe", "metric"):
+        if name in ("error", "success", "info", "warning", "markdown", "caption", "write", "metric", "progress", "toast", "dataframe"):
             return lambda *a, **k: self._say(name, *a, **k)
         raise AttributeError(name)
 
     class _Box:
-        def __init__(s, st):
-            s.st = st
-
         def __enter__(s):
             return s
 
@@ -345,7 +340,12 @@ class FakeSt:
             return False
 
     def expander(self, *a, **k):
-        return self._Box(self)
+        return self._Box()
+
+    def container(self, **k):
+        if k.get("horizontal") and self.no_row_layout:
+            raise TypeError("container() got an unexpected keyword argument 'horizontal'")
+        return self._Box()
 
     def columns(self, n):
         return [self] * (n if isinstance(n, int) else len(n))
@@ -362,35 +362,44 @@ class FakeSt:
     def checkbox(self, label, key=None, **k):
         return key in self.ticked
 
-    def button(self, label, key=None, disabled=False, **k):
-        self._say("button", label, key, disabled)
+    def button(self, label, key=None, disabled=False, on_click=None, args=(), type="secondary", **k):
+        self.buttons[key] = {"label": label, "disabled": disabled, "on_click": on_click, "args": args, "type": type}
         return key in self.pressed and not disabled
-
-    def data_editor(self, df, key=None, **k):
-        self.editor_keys.append(key)
-        out = df.copy()
-        for i, text in self.typed.items():
-            out.loc[i, "Your rating"] = text
-        self.shown_rows = df
-        return out
 
     def rerun(self):
         raise Stop()
 
 
-def run_page(state, d, sheets_=None, **fake_kw):
-    st = FakeSt(state, **fake_kw)
-    log = {}
-    ns, log = app_namespace(state.get("role", "admin"), user=state.get("user"), sheets=sheets_ if sheets_ is not None else sheets())
-    ns.update(st=st, pd=pd, hashlib=__import__("hashlib"), L=L, CS=CS, RARITY_ICON={"Gold": "G", "Diamond": "D"}, save_error=lambda e: st._say("save_error", str(e)))
-    ns["write_ratings"].__globals__["st"] = st
-    exec(compile(ast.fix_missing_locations(ast.Module([func("page_rate_cards")], [])), "streamlit_app.py", "exec"), ns)
-    stopped = False
-    try:
-        ns["page_rate_cards"](d)
-    except Stop:
-        stopped = True
-    return st, log, stopped
+class Session:
+    """One browser session of the page: the session state lives on between runs, and a tapped button's callback runs before the next draw, as in Streamlit."""
+
+    def __init__(self, role="admin", d=None, sheets_=None, user="boss"):
+        self.state, self.d, self.sheets, self.last = {"role": role, "user": user}, d or data(), sheets_ if sheets_ is not None else sheets(), {}
+        self.errors = []
+
+    def run(self, pressed=(), fail_writes=False, **kw):
+        st = FakeSt(self.state, pressed=pressed, **kw)
+        for k in pressed:
+            b = self.last.get(k)
+            assert b is None or not b["disabled"], f"{k} is disabled"
+            if b and b["on_click"]:
+                b["on_click"](*b["args"])
+        ns, log = app_namespace(self.state.get("role", "admin"), user=self.state.get("user"), sheets=self.sheets)
+        ns.update(st=st, pd=pd, hashlib=hashlib, L=L, CS=CS, RARITY_ICON={"Gold": "G", "Diamond": "D"}, save_error=lambda e: self.errors.append(str(e)))
+        if fail_writes:
+            ns["write_ratings"] = lambda items: (_ for _ in ()).throw(RuntimeError("sheet down"))
+        names = ("_rate_stage", "_rate_move", "_rate_restart", "_rate_discard", "_rate_save", "page_rate_cards")
+        exec(compile(ast.fix_missing_locations(ast.Module([func(n) for n in names], [])), "streamlit_app.py", "exec"), ns)
+        stopped = False
+        try:
+            ns["page_rate_cards"](self.d)
+        except Stop:
+            stopped = True
+        self.last = st.buttons
+        return st, log, stopped
+
+    def tap(self, value, **kw):
+        return self.run(pressed={f"rate_tap_{value}"}, **kw)
 
 
 def data():
@@ -402,79 +411,202 @@ def texts(st, kind):
     return [a[0] for k, a, _ in st.out if k == kind]
 
 
+def writes(log):
+    return [c for c in log["calls"] if c[0] == "batch_update"]
+
+
+BOOST_D, GRIP_G, ACME_G, BOOST_G = (RC.key_of("Skill", "Boost", "Diamond"), RC.key_of("Skill", "Grip", "Gold"), RC.key_of("Sponsor", "Acme", "Gold"), RC.key_of("Skill", "Boost", "Gold"))
+
+
 def test_the_page_refuses_everyone_but_an_admin():
     for role in ("Edge", "BMW", None):
-        st, log, _ = run_page({"role": role}, data())
-        assert texts(st, "error") == ["This page is for admins only."] and st.editor_keys == [] and log["books"] == 0
+        s = Session(role)
+        st, log, _ = s.run()
+        assert texts(st, "error") == ["This page is for admins only."] and st.buttons == {} and log["books"] == 0
 
 
-def test_typing_a_rating_shows_a_preview_and_nothing_is_written_until_save():
-    st, log, _ = run_page({"role": "admin"}, data(), typed={0: "7/10"})
-    # default filter is Not rated yet: Boost Diamond, Grip Gold, Acme Gold, in sheet order
-    assert list(st.shown_rows["Card"]) == ["Boost", "Grip", "Acme"]
-    assert any("Ready to save (1)" in t for t in texts(st, "markdown"))
-    assert ("button", ("Save 1 rating(s)", "rate_save", False), {}) in st.out
-    assert log["books"] == 0 and not [c for c in log["calls"] if c[0] != "read"]
+def test_it_starts_on_the_first_unrated_card_and_shows_one_card_at_a_time():
+    st, log, _ = Session().run()
+    assert ("Card 1 of 3" in str(st.out)) and "### Boost" in texts(st, "markdown")[-1] + "".join(texts(st, "markdown"))
+    assert [k for k in st.buttons if k.startswith("rate_tap_")] == [f"rate_tap_{v}" for v in RC.STAR_VALUES]
+    assert st.buttons["rate_back"]["disabled"] and not st.buttons["rate_skip"]["disabled"]
+    assert "rate_save" not in st.buttons and log["books"] == 0 and not writes(log)       # nothing waiting, nothing written
 
 
-def test_an_unreadable_entry_blocks_nothing_else_but_is_never_saved():
-    state = {"role": "admin"}
-    st, log, stopped = run_page(state, data(), typed={0: "7/10", 1: "great"}, pressed={"rate_save"})
-    assert any("cannot be read" in t for t in texts(st, "error")) and stopped
-    writes = [c for c in log["calls"] if c[0] == "batch_update"]
-    assert len(writes) == 1 and writes[0][2][0]["values"] == [["7/10"]] and "great" not in str(log["calls"])
-    assert state["rate_pending"] == {RC.key_of("Skill", "Grip", "Gold"): "great"}       # the unreadable one stays for the admin to fix
-    assert state["rate_epoch"] == 1 and state["rate_msg"]["head"] == "Saved 1 rating(s)." and state["rate_msg"]["ok"]
+def test_a_tap_keeps_the_rating_unsaved_moves_to_the_next_card_and_writes_nothing():
+    s = Session()
+    s.run()
+    st, log, stopped = s.tap("3.5")
+    assert s.state["rate_pending"] == {BOOST_D: "3.5"} and s.state["rate_pos"] == 1 and not stopped
+    assert "Card 2 of 3" in str(st.out) and "Grip" in "".join(texts(st, "markdown")) and "### Boost" not in "".join(texts(st, "markdown"))
+    assert st.buttons["rate_save"]["label"] == "Save now (1)" and not st.buttons["rate_save"]["disabled"]
+    assert log["books"] == 0 and not writes(log)
 
 
-def test_edits_survive_a_filter_change_and_discard_throws_them_away():
-    state = {"role": "admin"}
-    run_page(state, data(), typed={0: "3"})                                       # Boost Diamond
-    st, _, _ = run_page(state, data(), choices={"rate_show": "Rated"})              # a filter that hides that row
-    assert list(st.shown_rows["Card"]) == ["Boost"] and state["rate_pending"] == {RC.key_of("Skill", "Boost", "Diamond"): "3"}
-    st, _, _ = run_page(state, data())                                             # back: the typed value is seeded into the editor again
-    assert list(st.shown_rows["Your rating"])[0] == "3"
-    st, _, stopped = run_page(state, data(), pressed={"rate_discard"})
-    assert stopped and state["rate_pending"] == {} and state["rate_epoch"] == 1
+def test_back_shows_the_waiting_rating_marked_and_a_new_tap_replaces_it():
+    s = Session()
+    s.run()
+    s.tap("3.5")
+    st, _, _ = s.run(pressed={"rate_back"})
+    assert s.state["rate_pos"] == 0 and "Your rating: 70/100, 3.5 stars. Not saved yet." in texts(st, "caption")
+    assert st.buttons["rate_tap_3.5"]["type"] == "primary" and st.buttons["rate_tap_4"]["type"] == "secondary"
+    s.tap("4.5")
+    assert s.state["rate_pending"] == {BOOST_D: "4.5"} and s.state["rate_pos"] == 1
 
 
-def test_a_changed_filter_gets_a_fresh_editor_but_the_same_filter_keeps_its_own():
-    state = {"role": "admin"}
-    a, _, _ = run_page(state, data())
-    b, _, _ = run_page(state, data())
-    c, _, _ = run_page(state, data(), choices={"rate_show": "All"})
-    assert a.editor_keys == b.editor_keys and a.editor_keys != c.editor_keys
+def test_skip_leaves_a_card_alone_and_the_end_of_the_list_can_start_again():
+    s = Session()
+    s.run()
+    for _ in range(3):
+        s.run(pressed={"rate_skip"})
+    st, _, _ = s.run()
+    assert s.state["rate_pending"] == {} and "That was the last card of these 3." in texts(st, "success")
+    st, _, _ = s.run(pressed={"rate_again"})
+    assert s.state["rate_pos"] == 0 and "Card 1 of 3" in str(st.out)
 
 
-def test_removing_a_rating_needs_the_tick_box():
-    d = data()
-    state = {"role": "admin"}
-    st, log, _ = run_page(state, d, choices={"rate_show": "Rated"}, typed={0: ""}, pressed={"rate_save"})
-    assert any("Emptied (1)" in t for t in texts(st, "markdown")) and ("button", ("Save 0 rating(s)", "rate_save", True), {}) in st.out
-    assert not [c for c in log["calls"] if c[0] == "batch_update"]
-    st, log, stopped = run_page(state, d, choices={"rate_show": "Rated"}, typed={0: ""}, pressed={"rate_save"}, ticked={"rate_allow_clear"})
-    assert stopped and [c[2] for c in log["calls"] if c[0] == "batch_update"] == [[{"range": "E2", "values": [[""]]}]]
+def test_ratings_save_by_themselves_in_one_batch_per_tab(monkeypatch):
+    monkeypatch.setattr(RC, "AUTOSAVE_EVERY", 2)
+    s = Session()
+    s.run()
+    s.tap("3.5")                                                     # Boost Diamond
+    s.run(pressed={"rate_skip"})                                     # Grip is not in this made-up sheet
+    st, log, stopped = s.tap("2")                                    # Acme: the second waiting rating makes the save due, and it runs while the next card is drawn
+    assert stopped and s.state["rate_pending"] == {}
+    assert [(c[1], c[2]) for c in writes(log)] == [("Skills", [{"range": "E3", "values": [[3.5]]}]), ("Sponsors", [{"range": "D2", "values": [[2]]}])]
+    assert [c[3] for c in writes(log)] == ["RAW", "RAW"] and log["cleared"] is True
+    assert s.state["rate_msg"] == {"ok": True, "quiet": True, "head": "Saved 2 rating(s).", "lines": []}
+    st, _, _ = s.run()
+    assert texts(st, "toast") == ["Saved 2 rating(s)."] and "rate_msg" not in s.state             # a quiet toast, not a banner
+
+
+def test_a_failed_automatic_save_keeps_the_ratings_and_does_not_retry_every_tap(monkeypatch):
+    monkeypatch.setattr(RC, "AUTOSAVE_EVERY", 2)
+    s = Session()
+    s.run()
+    s.tap("3.5")
+    s.run(pressed={"rate_skip"})
+    st, log, stopped = s.tap("2", fail_writes=True)
+    assert not stopped and s.errors == ["sheet down"] and s.state["rate_pending"] == {BOOST_D: "3.5", ACME_G: "2"} and s.state["rate_auto_at"] == 2 + 2
+    st, _, _ = s.run(fail_writes=True)
+    assert s.errors == ["sheet down"] and st.buttons["rate_save"]["label"] == "Save now (2)"          # the page still works, and it did not try again by itself
+
+
+def test_save_now_saves_whatever_is_waiting_and_reports_it():
+    s = Session()
+    s.run()
+    s.tap("5")
+    st, log, stopped = s.run(pressed={"rate_save"})
+    assert stopped and [c[2] for c in writes(log)] == [[{"range": "E3", "values": [[5]]}]]
+    assert s.state["rate_msg"] == {"ok": True, "quiet": False, "head": "Saved 1 rating(s).", "lines": []} and s.state["rate_pending"] == {}
+    st, _, _ = s.run()
+    assert texts(st, "success") == ["Saved 1 rating(s)."]
+
+
+def test_a_card_missing_from_the_sheet_is_reported_and_the_others_are_saved():
+    s = Session()
+    s.run()
+    s.run(pressed={"rate_skip"})
+    s.run(pressed={"rate_back"})
+    s.tap("3")                                                       # Boost Diamond
+    s.run(pressed={"rate_back"})
+    s.run(pressed={"rate_skip"})
+    s.tap("4")                                                       # Grip Gold: not in the sheet tab
+    st, log, stopped = s.run(pressed={"rate_save"})
+    assert stopped and [c[2] for c in writes(log)] == [[{"range": "E3", "values": [[3]]}]]
+    assert s.state["rate_pending"] == {GRIP_G: "4"} and "Grip (Gold) was not changed: the card is not in the sheet any more." in s.state["rate_msg"]["lines"]
+    st, _, _ = s.run()
+    assert texts(st, "success") == ["Saved 1 rating(s)."] and any("not changed" in t for t in texts(st, "warning"))
 
 
 def test_a_sheet_that_changed_meanwhile_is_reported_not_overwritten():
-    d = data()
     sh = sheets()
-    sh["Skills"][1][4] = "2"                                                       # someone edited Boost Gold in the sheet after the page loaded (it says 4 here)
-    state = {"role": "admin"}
-    st, log, stopped = run_page(state, d, sh, choices={"rate_show": "Rated"}, typed={0: "5"}, pressed={"rate_save"})
-    assert stopped and not [c for c in log["calls"] if c[0] == "batch_update"]
-    assert state["rate_msg"]["head"] == "Nothing was saved." and not state["rate_msg"]["ok"] and "it now says 2" in state["rate_msg"]["lines"][0]
-    assert state["rate_pending"] == {RC.key_of("Skill", "Boost", "Gold"): "5"}      # still there to look at
-    st, _, _ = run_page(state, d)                                                  # the next run shows the message once
-    assert texts(st, "info")[0] == "Nothing was saved." and "rate_msg" not in state
+    sh["Skills"][1][4] = "2"                                         # someone edited Boost Gold in the sheet after the page loaded (it says 4 here)
+    s = Session(sheets_=sh)
+    s.run(choices={"rate_show": "Rated"})
+    s.tap("5", choices={"rate_show": "Rated"})
+    st, log, stopped = s.run(pressed={"rate_save"}, choices={"rate_show": "Rated"})
+    assert stopped and not writes(log)
+    assert s.state["rate_msg"]["head"] == "Nothing was saved." and not s.state["rate_msg"]["ok"] and "it now says 2" in s.state["rate_msg"]["lines"][0]
+    assert s.state["rate_pending"] == {BOOST_G: "5"}                  # still there to look at
+    st, _, _ = s.run(choices={"rate_show": "Rated"})
+    assert texts(st, "info")[0] == "Nothing was saved." and "rate_msg" not in s.state
+
+
+def test_removing_a_rating_needs_the_tick_box():
+    ch = {"rate_show": "Rated"}
+    s = Session()
+    st, _, _ = s.run(choices=ch)
+    assert "Saved rating: 80/100, 4 stars." in texts(st, "caption") and "rate_clear_one" in st.buttons
+    st, log, _ = s.run(pressed={"rate_clear_one"}, choices=ch)
+    assert s.state["rate_pending"] == {BOOST_G: ""} and any("Removals (1)" in t for t in texts(st, "markdown"))
+    assert st.buttons["rate_save"]["label"] == "Save now (0)" and st.buttons["rate_save"]["disabled"]
+    st, log, stopped = s.run(choices=ch, ticked={"rate_allow_clear"})
+    assert st.buttons["rate_save"]["label"] == "Save now (1)"
+    st, log, stopped = s.run(pressed={"rate_save"}, choices=ch, ticked={"rate_allow_clear"})
+    assert stopped and [c[2] for c in writes(log)] == [[{"range": "E2", "values": [[""]]}]]
+
+
+def test_clearing_a_rating_that_was_only_tapped_just_undoes_it():
+    s = Session()
+    s.run()
+    s.tap("3")
+    s.run(pressed={"rate_back"})
+    st, _, _ = s.run(pressed={"rate_clear_one"})
+    assert s.state["rate_pending"] == {BOOST_D: ""}
+    st, _, _ = s.run()
+    assert "rate_save" not in st.buttons and "Nothing is waiting to be saved." in texts(st, "caption")           # an empty entry on a blank card is no change
+
+
+def test_a_new_choice_of_cards_starts_again_at_the_first_card_and_keeps_waiting_ratings():
+    s = Session()
+    s.run()
+    s.tap("3")
+    st, _, _ = s.run(choices={"rate_kind": "Sponsors"})
+    assert s.state["rate_pos"] == 0 and "Card 1 of 1" in str(st.out) and s.state["rate_pending"] == {BOOST_D: "3"}
+    st, _, _ = s.run(choices={"rate_kind": "Sponsors", "rate_q": "zzz"})
+    assert texts(st, "info") == ["No cards match these choices. Your waiting ratings are still kept."]
+
+
+def test_discard_throws_the_waiting_ratings_away():
+    s = Session()
+    s.run()
+    s.tap("3")
+    st, _, _ = s.run(pressed={"rate_discard"})
+    assert s.state["rate_pending"] == {} and "rate_save" not in st.buttons
+
+
+def test_the_stars_still_work_without_a_row_layout():
+    s = Session()
+    st, _, _ = s.run(no_row_layout=True)
+    assert len([k for k in st.buttons if k.startswith("rate_tap_")]) == 10
 
 
 def test_the_page_copes_with_an_empty_sheet():
-    st, _, _ = run_page({"role": "admin"}, {"skills": pd.DataFrame(columns=["Name", "Rarity"]), "sponsors": pd.DataFrame(columns=["Name", "Rarity"]), "scores": {}})
+    s = Session(d={"skills": pd.DataFrame(columns=["Name", "Rarity"]), "sponsors": pd.DataFrame(columns=["Name", "Rarity"]), "scores": {}})
+    st, _, _ = s.run()
     assert texts(st, "info") == ["No cards in the sheet yet."]
 
 
-def test_number_columns_stay_numbers_when_no_card_has_a_value():
-    d = {"skills": pd.DataFrame([{"Name": "Blank", "Rarity": "Gold", "Rating": ""}]), "sponsors": pd.DataFrame(columns=["Name", "Rarity"]), "scores": {}}
-    st, _, _ = run_page({"role": "admin"}, d)
-    assert str(st.shown_rows["Auto"].dtype) == "float64" and str(st.shown_rows["Counts as"].dtype) == "float64"
+def test_every_tap_is_read_by_the_sheet_the_way_it_reads_stars():
+    for v, score in zip(RC.STAR_VALUES, range(10, 101, 10)):
+        assert RC.read_rating(v)["score"] == score
+    assert [label for _, label in RC.tap_choices()] == ["½", "1", "1½", "2", "2½", "3", "3½", "4", "4½", "5"]
+
+
+def test_the_deck_follows_the_filters_in_sheet_order():
+    rs = rows()
+    key = lambda kind, n, r: RC.key_of(kind, n, r)
+    assert RC.deck(rs) == [key("Skill", "Boost", "Diamond"), key("Skill", "Grip", "Gold"), key("Sponsor", "Acme", "Gold")]
+    assert RC.deck(rs, show="Rated") == [key("Skill", "Boost", "Gold")]
+    assert len(RC.deck(rs, show="All")) == 4
+    assert RC.deck(rs, kind="Sponsors", show="All") == [key("Sponsor", "Acme", "Gold")]
+    assert RC.deck(rs, show="All", rarities=["Diamond"]) == [key("Skill", "Boost", "Diamond")]
+    assert RC.deck(rs, show="All", q="  GRI ") == [key("Skill", "Grip", "Gold")]
+    assert RC.deck([], show="All") == [] and RC.deck(None) == []
+
+
+def test_autosave_is_due_at_the_set_count_and_never_below_one():
+    assert not RC.autosave_due(4) and RC.autosave_due(5) and RC.autosave_due(9)
+    assert not RC.autosave_due(6, 9) and RC.autosave_due(9, 9) and RC.autosave_due(1, -3) and not RC.autosave_due(0, -3) and not RC.autosave_due(None)
+    assert not RC.autosave_due(4, 0) and RC.autosave_due(5, 0)                  # an unset count means the default

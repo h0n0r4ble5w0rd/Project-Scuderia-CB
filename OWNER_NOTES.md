@@ -32,7 +32,7 @@ Status: **paused**. The AI features are built but hidden (see "Paused" at the en
 
 **Ranked:** map list with a search box, fully separate from the rest.
 
-**Standings:** league ranking with medals, partner and pair rank, and the pair ranking table.
+**Standings:** alliance ranking with medals, partner and pair rank, and the pair ranking table.
 
 **Admin only:** Teams and Synergy.
 

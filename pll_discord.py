@@ -42,7 +42,7 @@ def post(url, content=None, embeds=None, username="PLL Assistant", timeout=8):
     if not (content or embeds):
         return False, "Nothing to send."
     req = urllib.request.Request(url.strip().split("?")[0] + "?wait=false", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json", "User-Agent": "PLL-Assistant (league helper)"}, method="POST")
+                                 headers={"Content-Type": "application/json", "User-Agent": "PLL-Assistant (alliance helper)"}, method="POST")
     try:
         urllib.request.urlopen(req, timeout=timeout).read()
         return True, "Sent."

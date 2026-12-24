@@ -125,7 +125,7 @@ def stat_table(stats, trends=None, ranked_rows=None):
             continue
         top, ask, allv = trends.get("stat_avg", {}).get(s), trends.get("ranked_stat", {}).get(s), trends.get("stat_all_avg", {}).get(s)
         want, _ = L.want_level(s, trends, "stat")
-        rows.append({"Stat": s, "Now": stats[s], "Better drivers": round(top, 1) if top is not None else None, "League average": round(allv, 1) if allv is not None else None,
+        rows.append({"Stat": s, "Now": stats[s], "Better drivers": round(top, 1) if top is not None else None, "Alliance average": round(allv, 1) if allv is not None else None,
                      "Ranked maps ask": round(ask, 1) if ask is not None else None, "Data target": round(want, 1) if want is not None else None,
                      "Gap to target": round(want - stats[s], 1) if want is not None else None})
     return rows
@@ -176,7 +176,7 @@ def skill_takes(stats, trends=None, n=8):
     allv = trends.get("stat_all_avg", {})
     if allv:
         steps = _greedy(stats, n, {s: min(10, allv.get(s, 0)) for s in stats}, {s: allv.get(s, 0) for s in stats})
-        out["Reach the league average"] = pack(steps, lambda s, a: f"everyone with data averages {allv.get(s, 0):.1f}, you are at {a}")
+        out["Reach the alliance average"] = pack(steps, lambda s, a: f"everyone with data averages {allv.get(s, 0):.1f}, you are at {a}")
     w, tgt = {}, {}
     for s in stats:
         want, _ = L.want_level(s, trends, "stat")
