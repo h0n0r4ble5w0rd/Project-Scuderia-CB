@@ -1,4 +1,5 @@
 """The alliance ranking sheet: one dark, portrait page (PNG, or the same page as a PDF) with every driver in order, to post or send around.
+Each driver is a rounded row in their team's colour, so there is no team column; a small key under the list names the colours.
 Drawn with Pillow only, so nothing else needs installing. No streamlit imports.
 
 build_rows() turns the OVR table (plus the RR tab and the driver levels) into plain rows; render_png() draws them; to_pdf() wraps the picture in a PDF.
@@ -12,28 +13,30 @@ from PIL import Image, ImageDraw, ImageFont
 
 WIDTH = 1624
 MARGIN = 64
-ROW_H = 54
+ROW_H = 52
+GAP = 8
+PITCH = ROW_H + GAP          # one row and the space under it
+TOP = 360                    # where the first row starts
 
-BG = "#0E1016"
-BAND = "#232733"
-ROW_A = "#0E1016"
-ROW_B = "#171B25"
-TEXT = "#EAEEF5"
-MUTED = "#8E96A6"
-LINE = "#2B3142"
+BG = "#0D1017"
+BAND = "#222836"
+NEUTRAL_ROW = "#1A1F2B"
+TEXT = "#F1F4F9"
+MUTED = "#A3ACBC"
 ACCENT = "#2F7CF0"      # the crest's blue
 TRIM = "#E3B341"        # the crest's gold trim
 PODIUM = ("#E3B341", "#C9D1DB", "#C98B52")
-TEAM_DOT = {"Edge": "#2ECC71", "BMW": "#2F6FDB", "Carbon": "#D8232A", "Snow": "#87CEEB", "Ferrari": "#FFD200"}
+TEAM_COLOUR = {"Edge": "#2ECC71", "BMW": "#2F6FDB", "Carbon": "#D8232A", "Snow": "#87CEEB", "Ferrari": "#FFD200"}
+TEAM_ORDER = ("Edge", "BMW", "Carbon", "Snow", "Ferrari")
+TINT = 0.30             # how much of the team colour a row takes
 
-# (key, header, align, x). Right-aligned columns give the x of their right edge.
+# (key, header, align, x). Right-aligned columns give the x of their right edge; the position is centred in its badge.
 COLUMNS = [
-    ("pos", "POS", "l", 80), ("driver", "DRIVER", "l", 160), ("team", "TEAM", "l", 560), ("comp", "COMP.", "r", 836),
-    ("daily", "DAILY", "r", 972), ("ladder", "LADDER", "r", 1098), ("vej", "VEJ", "r", 1204),
-    ("rr", "RR", "r", 1322), ("rrank", "R#", "r", 1402),
-    ("tier", "TIER", "r", 1486), ("level", "LVL", "r", 1550),
+    ("pos", "POS", "c", 124), ("driver", "DRIVER", "l", 190), ("comp", "COMP.", "r", 790),
+    ("daily", "DAILY", "r", 936), ("ladder", "LADDER", "r", 1066), ("vej", "VEJ", "r", 1172),
+    ("rr", "RR", "r", 1318), ("tier", "TIER", "r", 1440), ("level", "LVL", "r", 1532),
 ]
-GROUPS = [("STANDINGS", 80, 860), ("PERFORMANCE", 860, 1230), ("RANKED", 1230, 1422), ("PROFILE", 1422, 1562)]   # name, left edge, right edge (separators sit on the edges)
+GROUPS = [("STANDINGS", 80, 810), ("PERFORMANCE", 830, 1190), ("RANKED", 1220, 1330), ("PROFILE", 1366, 1546)]   # name, left, right (the chip is centred between them)
 
 _FONT_DIRS = ("/usr/share/fonts/truetype/lato", "/usr/share/fonts/truetype/liberation", "/usr/share/fonts/truetype/liberation2", "/usr/share/fonts/truetype/dejavu",
               "/usr/share/fonts/lato", "/usr/share/fonts/TTF", "/Library/Fonts", "C:/Windows/Fonts")
@@ -64,9 +67,21 @@ def _num(v):
     return None if x != x else x
 
 
+def _blend(top, bottom, share):
+    """The colour `share` of the way from `bottom` to `top` (both '#RRGGBB')."""
+    a, b = (tuple(int(c.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)) for c in (top, bottom))
+    return "#" + "".join(f"{round(x * share + y * (1 - share)):02X}" for x, y in zip(a, b))
+
+
+def row_colour(team):
+    """The fill of a driver's row: their team's colour, toned down so the light text stays easy to read."""
+    base = TEAM_COLOUR.get(team)
+    return _blend(base, BG, TINT) if base else NEUTRAL_ROW
+
+
 def build_rows(ovr, rr=None, levels=None, hidden=()):
     """The OVR table (Driver, Team, Daily AVG, Ladder Skill, Vej, Composite, Tier) -> one dict per driver, best composite first, drivers with no composite last.
-    rr = {driver: {'rr': 2100}} from the RR tab, levels = {driver: level}, hidden = teams to leave out. Positions run 1, 2, 3 ...; R# is the place by RR (highest first, ties share a place)."""
+    rr = {driver: {'rr': 2100}} from the RR tab, levels = {driver: level}, hidden = teams to leave out. Positions run 1, 2, 3 ..."""
     rr, levels, hidden = rr or {}, levels or {}, set(hidden or ())
     rows = []
     if ovr is not None and len(ovr):
@@ -81,10 +96,8 @@ def build_rows(ovr, rr=None, levels=None, hidden=()):
                          "ladder": _num(r.get("Ladder Skill")), "vej": _num(r.get("Vej")), "rr": _num((rr.get(name) or {}).get("rr")),
                          "tier": int(tier) if tier is not None else None, "level": int(lvl) if lvl is not None else None, "_i": i})
     rows.sort(key=lambda x: (x["comp"] is None, x["comp"] if x["comp"] is not None else 0, x["_i"]))
-    have = sorted((x["rr"] for x in rows if x["rr"] is not None), reverse=True)
     for n, x in enumerate(rows, 1):
         x["pos"] = n
-        x["rrank"] = 1 + have.index(x["rr"]) if x["rr"] is not None else None
         del x["_i"]
     return rows
 
@@ -92,9 +105,7 @@ def build_rows(ovr, rr=None, levels=None, hidden=()):
 def _fmt(key, v):
     if v is None or v == "":
         return "\u2014"
-    if key == "comp":
-        return f"{v:.2f}"
-    if key == "ladder":
+    if key in ("comp", "ladder"):
         return f"{v:.2f}"
     if key in ("daily", "vej"):
         return f"{v:.1f}"
@@ -113,13 +124,13 @@ def _fit(draw, text, f, width):
 
 def default_meta(rows, now=None, name="ALLIANCE RANKING", subtitle="SCUDERIA CHARRED BEAMERS", prepared_by="SCB"):
     now = now or dt.datetime.now(dt.timezone.utc)
-    teams = sorted({x["team"] for x in rows if x["team"]})
+    teams = [t for t in TEAM_ORDER if any(x["team"] == t for x in rows)] + sorted({x["team"] for x in rows if x["team"] and x["team"] not in TEAM_ORDER})
     with_rr = sum(1 for x in rows if x["rr"] is not None)
     return {"kicker": f"{now:%B %Y}".upper() + " / CURRENT STANDINGS", "title": name, "subtitle": subtitle, "tag": "INTERNAL ONLY",
-            "count": f"{len(rows)} DRIVERS / {len(teams)} TEAMS", "prepared_by": f"PREPARED BY {prepared_by}", "center": "INTERNAL DISTRIBUTION ONLY",
+            "count": f"{len(rows)} DRIVERS / {len(teams)} TEAMS", "teams": teams, "prepared_by": f"PREPARED BY {prepared_by}", "center": "INTERNAL DISTRIBUTION ONLY",
             "date": f"{now.day} {now:%b %Y}".upper(),
             "legend": ["COMP. = Composite (lower is better) / DAILY = Daily average / LADDER = Ladder skill / VEJ = Vej result",
-                       "RR = Ranked rating / R# = Ranked place / TIER = League tier / LVL = Driver level / \u2014 = Not available",
+                       "RR = Ranked rating / TIER = League tier / LVL = Driver level / \u2014 = Not available",
                        "Drivers without a composite are listed last."],
             "snapshot": f"Snapshot {now:%Y-%m-%d %H:%M} UTC \u00b7 ranked rating on file for {with_rr} of {len(rows)} drivers"}
 
@@ -136,9 +147,10 @@ def render_png(rows, meta=None, crest=True):
     """The ranking sheet as PNG bytes."""
     meta = meta or default_meta(rows)
     n = max(len(rows), 1)
-    top = 336                                  # everything above the first row
-    rows_h = n * ROW_H
-    legend_h = 40 + 34 * len(meta["legend"]) + 52
+    top = TOP
+    rows_h = n * PITCH
+    key_h = 70 if meta.get("teams") else 0
+    legend_h = key_h + 24 + 34 * len(meta["legend"]) + 56
     foot_h = 96
     height = top + rows_h + legend_h + foot_h
     img = Image.new("RGB", (WIDTH, height), BG)
@@ -146,62 +158,80 @@ def render_png(rows, meta=None, crest=True):
 
     d.rectangle([0, 0, WIDTH, 12], fill=ACCENT)
     d.rectangle([0, 12, WIDTH, 15], fill=TRIM)
-    d.text((MARGIN, 66), meta["kicker"], font=font(25), fill=MUTED, anchor="lm")
-    d.text((WIDTH - MARGIN, 66), meta["tag"], font=font(25), fill=MUTED, anchor="rm")
-    d.text((MARGIN, 160), meta["title"], font=font(96, True), fill="#FFFFFF", anchor="ls")
-    d.text((MARGIN, 200), meta["subtitle"], font=font(28), fill="#C3C9D5", anchor="lm")
-    d.text((WIDTH - MARGIN, 200), meta["count"], font=font(25), fill=MUTED, anchor="rm")
+
+    # header: the crest on the left, the title beside it
+    left = MARGIN
     logo = _crest() if crest else None
     if logo is not None:
-        size = 168
+        size = 184
         logo = logo.resize((size, size), Image.LANCZOS)
-        img.paste(logo, (WIDTH - MARGIN - 300 - size, 44), logo)
-    d.rectangle([MARGIN, 236, WIDTH - MARGIN, 238], fill=ACCENT)
+        img.paste(logo, (MARGIN - 8, 40), logo)
+        left = MARGIN + size + 20
+    d.text((left, 76), meta["kicker"], font=font(24), fill=MUTED, anchor="lm")
+    d.text((left, 168), meta["title"], font=font(84, True), fill="#FFFFFF", anchor="ls")
+    d.text((left, 208), meta["subtitle"], font=font(27), fill=TRIM, anchor="lm")
+    d.text((WIDTH - MARGIN, 76), meta["tag"], font=font(24, True), fill=MUTED, anchor="rm")
+    d.text((WIDTH - MARGIN, 208), meta["count"], font=font(24), fill=MUTED, anchor="rm")
+    d.rounded_rectangle([MARGIN, 240, WIDTH - MARGIN, 243], radius=2, fill=ACCENT)
 
-    for g, left, right in GROUPS:
-        d.text(((left + right) / 2 if g != "STANDINGS" else MARGIN + 16, 268), g, font=font(20), fill=MUTED, anchor="mm" if g != "STANDINGS" else "lm")
-    d.rectangle([MARGIN, 286, WIDTH - MARGIN, 336], fill=BAND)
+    # column heads: a chip per group, then one rounded band with the names
+    for g, gl, gr in GROUPS:
+        f = font(19, True)
+        w = d.textlength(g, font=f)
+        cx = (gl + gr) / 2
+        d.rounded_rectangle([cx - w / 2 - 16, 258, cx + w / 2 + 16, 292], radius=17, fill=BAND)
+        d.text((cx, 275), g, font=f, fill=MUTED, anchor="mm")
+    d.rounded_rectangle([MARGIN, 302, WIDTH - MARGIN, 348], radius=14, fill=BAND)
     for key, head, align, x in COLUMNS:
-        d.text((x, 311), head, font=font(21, True), fill="#AEB6C5", anchor="lm" if align == "l" else "rm")
+        d.text((x, 325), head, font=font(21, True), fill="#C3CAD8", anchor={"l": "lm", "r": "rm", "c": "mm"}[align])
 
+    # one rounded row per driver, in the team's colour, with a bar of the full colour on its left edge
     for i, x in enumerate(rows):
-        y0 = top + i * ROW_H
+        y0 = top + i * PITCH
         mid = y0 + ROW_H / 2
-        d.rectangle([MARGIN, y0, WIDTH - MARGIN, y0 + ROW_H], fill=ROW_A if i % 2 == 0 else ROW_B)
-        podium = PODIUM[i] if i < 3 else None
+        colour = TEAM_COLOUR.get(x["team"])
+        d.rounded_rectangle([MARGIN, y0, WIDTH - MARGIN, y0 + ROW_H], radius=14, fill=row_colour(x["team"]))
+        if colour:
+            d.rounded_rectangle([MARGIN, y0, MARGIN + 14, y0 + ROW_H], radius=14, fill=colour, corners=(True, False, False, True))
         for key, head, align, cx in COLUMNS:
             v = x.get(key)
-            if key == "team":
-                if x["team"]:
-                    d.ellipse([cx - 4, mid - 6, cx + 8, mid + 6], fill=TEAM_DOT.get(x["team"], MUTED))
-                    d.text((cx + 24, mid), x["team"].upper(), font=font(27), fill=TEXT, anchor="lm")
+            if key == "pos":
+                if i < 3:
+                    d.ellipse([cx - 21, mid - 21, cx + 21, mid + 21], fill=PODIUM[i])
+                    d.text((cx, mid), str(v), font=font(26, True), fill="#14161C", anchor="mm")
                 else:
-                    d.text((cx, mid), "\u2014", font=font(27), fill=MUTED, anchor="lm")
+                    d.text((cx, mid), str(v), font=font(27, True), fill=MUTED, anchor="mm")
                 continue
             if key == "driver":
-                d.text((cx, mid), _fit(d, v, font(28, True), 380), font=font(28, True), fill=TEXT, anchor="lm")
+                f = font(29, True)
+                d.text((cx, mid), _fit(d, v, f, 480), font=f, fill=TEXT, anchor="lm")
                 continue
             text = _fmt(key, v)
             dash = text == "\u2014"
-            colour = MUTED if dash else (podium if key == "pos" and podium else TEXT)
-            f = font(28, key in ("pos", "comp") and not dash)
-            d.text((cx, mid), text, font=f, fill=colour, anchor="lm" if align == "l" else "rm")
-    for place in (3, 10, 20, 30, 40, 50):     # a line under the podium, then under every ten
-        if place < len(rows):
-            d.line([MARGIN, top + place * ROW_H, WIDTH - MARGIN, top + place * ROW_H], fill="#4A5266", width=2)
-    for _, left, right in GROUPS[1:]:
-        d.line([left, 286, left, top + rows_h], fill=LINE, width=2)
-    d.line([MARGIN, top + rows_h, WIDTH - MARGIN, top + rows_h], fill="#4A5266", width=2)
+            d.text((cx, mid), text, font=font(28, key == "comp" and not dash), fill=MUTED if dash else TEXT, anchor="rm" if align == "r" else "lm")
 
-    y = top + rows_h + 44
+    # the team key, since the rows carry the colours
+    y = top + rows_h + 18
+    if meta.get("teams"):
+        d.text((MARGIN, y + 20), "TEAMS", font=font(19, True), fill=MUTED, anchor="lm")
+        cx = MARGIN + 100
+        for t in meta["teams"]:
+            f = font(23, True)
+            w = d.textlength(t.upper(), font=f)
+            d.rounded_rectangle([cx, y + 4, cx + w + 70, y + 36], radius=16, fill=row_colour(t))
+            d.ellipse([cx + 14, y + 14, cx + 30, y + 30], fill=TEAM_COLOUR.get(t, MUTED))
+            d.text((cx + 44, y + 20), t.upper(), font=f, fill=TEXT, anchor="lm")
+            cx += w + 70 + 14
+        y += key_h
+    y += 18
     for line in meta["legend"]:
         d.text((MARGIN, y), line, font=font(22), fill="#C3C9D5", anchor="lm")
         y += 34
-    y += 8
+    y += 6
     d.text((MARGIN, y), meta["snapshot"], font=font(20), fill=MUTED, anchor="lm")
 
     fy = height - foot_h
-    d.rectangle([MARGIN, fy, WIDTH - MARGIN, fy + 2], fill=ACCENT)
+    d.rounded_rectangle([MARGIN, fy, WIDTH - MARGIN, fy + 3], radius=2, fill=ACCENT)
     d.text((MARGIN, fy + 52), meta["prepared_by"], font=font(25, True), fill="#FFFFFF", anchor="lm")
     d.text((WIDTH / 2, fy + 52), meta["center"], font=font(25), fill="#C3C9D5", anchor="mm")
     d.text((WIDTH - MARGIN, fy + 52), meta["date"], font=font(25), fill="#C3C9D5", anchor="rm")

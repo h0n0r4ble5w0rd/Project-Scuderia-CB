@@ -41,11 +41,38 @@ def test_hidden_teams_and_blank_rows_are_left_out():
     assert RS.build_rows(None) == [] and RS.build_rows(pd.DataFrame()) == []
 
 
-def test_ranked_place_follows_the_rating_with_ties_sharing_a_place():
-    rr = {"D0": {"rr": 2000}, "D1": {"rr": 2500}, "D2": {"rr": 2000}, "D3": {"rr": "x"}}
-    rows = {r["driver"]: r for r in RS.build_rows(ovr(5), rr)}
-    assert rows["D1"]["rrank"] == 1 and rows["D0"]["rrank"] == 2 and rows["D2"]["rrank"] == 2
-    assert rows["D3"]["rr"] is None and rows["D3"]["rrank"] is None and rows["D4"]["rrank"] is None
+def test_there_is_no_team_or_ranked_place_column_the_rows_carry_the_team():
+    rows = RS.build_rows(ovr(5), {"D1": {"rr": 2500}})
+    assert "rrank" not in rows[0] and {c[0] for c in RS.COLUMNS} == {"pos", "driver", "comp", "daily", "ladder", "vej", "rr", "tier", "level"}
+    assert "R#" not in " ".join(RS.default_meta(rows)["legend"]) and not any(c[1] in ("TEAM", "R#") for c in RS.COLUMNS)
+    assert RS.row_colour("Edge") != RS.row_colour("BMW") != RS.row_colour("Carbon") and RS.row_colour("") == RS.NEUTRAL_ROW and RS.row_colour("Nope") == RS.NEUTRAL_ROW
+
+
+def test_each_row_is_painted_in_its_teams_colour_and_the_key_lists_the_teams():
+    df = pd.DataFrame([{"Driver": f"D{i}", "Team": t, "Composite": 1 + i, "Tier": 7} for i, t in enumerate(["Edge", "BMW", "Carbon", "Snow"])])
+    rows = RS.build_rows(df)
+    img = Image.open(io.BytesIO(RS.render_png(rows))).convert("RGB")
+    for i, r in enumerate(rows):
+        y = RS.TOP + i * RS.PITCH + RS.ROW_H // 2
+        bar = img.getpixel((RS.MARGIN + 7, y))
+        fill = img.getpixel((RS.WIDTH - RS.MARGIN - 20, y))
+        want = RS.TEAM_COLOUR[r["team"]].lstrip("#")
+        assert bar == tuple(int(want[k:k + 2], 16) for k in (0, 2, 4)), r["team"]
+        base = RS.row_colour(r["team"]).lstrip("#")
+        assert fill == tuple(int(base[k:k + 2], 16) for k in (0, 2, 4)), r["team"]
+    assert RS.default_meta(rows)["teams"] == ["Edge", "BMW", "Carbon", "Snow"]
+    gap = img.getpixel((RS.WIDTH // 2, RS.TOP + RS.ROW_H + RS.GAP // 2))                # the space between two rows is the page colour
+    assert gap == (13, 16, 23)
+
+
+def test_the_text_stays_readable_on_every_team_colour():
+    def lum(h):
+        c = [int(h.lstrip("#")[k:k + 2], 16) / 255 for k in (0, 2, 4)]
+        c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    for team in RS.TEAM_COLOUR:
+        a, b = sorted((lum(RS.TEXT), lum(RS.row_colour(team))), reverse=True)
+        assert (a + 0.05) / (b + 0.05) >= 7, team
 
 
 def test_levels_and_tiers_are_whole_numbers_or_blank():
@@ -63,7 +90,7 @@ def test_the_picture_is_a_png_as_wide_as_the_example_and_grows_with_the_list():
     small, big = RS.render_png(RS.build_rows(ovr(5))), RS.render_png(RS.build_rows(ovr(25)))
     a, b = Image.open(io.BytesIO(small)), Image.open(io.BytesIO(big))
     assert small[:8] == b"\x89PNG\r\n\x1a\n" and a.size[0] == b.size[0] == RS.WIDTH
-    assert b.size[1] - a.size[1] == 20 * RS.ROW_H
+    assert b.size[1] - a.size[1] == 20 * RS.PITCH
 
 
 def test_an_empty_list_and_odd_names_still_make_a_page():
@@ -91,7 +118,7 @@ def test_the_heading_counts_and_notes_match_the_list():
 
 def test_numbers_show_the_way_the_example_does():
     assert RS._fmt("rr", 2483.0) == "2,483" and RS._fmt("comp", 0.205) in ("0.20", "0.21") and RS._fmt("daily", 105.44) == "105.4"
-    assert RS._fmt("ladder", 1.5) == "1.50" and RS._fmt("tier", 9) == "9" and RS._fmt("level", None) == "\u2014" and RS._fmt("rrank", None) == "\u2014"
+    assert RS._fmt("ladder", 1.5) == "1.50" and RS._fmt("tier", 9) == "9" and RS._fmt("level", None) == "\u2014"
 
 
 # ---- the admin button, on stand-ins
