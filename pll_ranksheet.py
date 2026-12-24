@@ -28,7 +28,9 @@ TRIM = "#E3B341"        # the crest's gold trim
 PODIUM = ("#E3B341", "#C9D1DB", "#C98B52")
 TEAM_COLOUR = {"Edge": "#2ECC71", "BMW": "#2F6FDB", "Carbon": "#D8232A", "Snow": "#87CEEB", "Ferrari": "#FFD200"}
 TEAM_ORDER = ("Edge", "BMW", "Carbon", "Snow", "Ferrari")
-TINT = 0.30             # how much of the team colour a row takes
+LEFT_SHARE = 1.0        # a row starts in the team's full colour ...
+RIGHT_SHARE = 0.70      # ... and settles to this much of it by the right edge
+DARK_INK = "#0D1017"    # the text on light team colours (Edge, Snow, Ferrari); the others take white
 
 # (key, header, align, x). Right-aligned columns give the x of their right edge; the position is centred in its badge.
 COLUMNS = [
@@ -73,10 +75,51 @@ def _blend(top, bottom, share):
     return "#" + "".join(f"{round(x * share + y * (1 - share)):02X}" for x, y in zip(a, b))
 
 
-def row_colour(team):
-    """The fill of a driver's row: their team's colour, toned down so the light text stays easy to read."""
+def _lum(h):
+    c = [int(h.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def contrast(a, b):
+    hi, lo = sorted((_lum(a), _lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def row_ends(team):
+    """The colours at the left and right end of a driver's row: the team's colour, a little deeper towards the right. Drivers with no team get one flat grey."""
     base = TEAM_COLOUR.get(team)
-    return _blend(base, BG, TINT) if base else NEUTRAL_ROW
+    if not base:
+        return NEUTRAL_ROW, NEUTRAL_ROW
+    return _blend(base, BG, LEFT_SHARE), _blend(base, BG, RIGHT_SHARE)
+
+
+def row_colour(team):
+    """The middle colour of a driver's row (used for the team key)."""
+    a, b = row_ends(team)
+    return _blend(a, b, 0.5)
+
+
+def row_ink(team):
+    """(text, quiet text) for a row: white or near-black, whichever reads better across the whole row, and a softer version of it for the dashes and place numbers."""
+    ends = row_ends(team)
+    text = max(("#FFFFFF", DARK_INK), key=lambda c: min(contrast(c, e) for e in ends))
+    return text, _blend(text, row_colour(team), 0.9)
+
+
+@functools.lru_cache(maxsize=16)
+def _row_strip(team, width, height):
+    """One row's fill as a rounded, anti-aliased picture (an RGBA strip), drawn once per team."""
+    a, b = row_ends(team)
+    strip = Image.new("RGB", (width, height))
+    sd = ImageDraw.Draw(strip)
+    for x in range(width):
+        sd.line([x, 0, x, height], fill=_blend(b, a, x / max(width - 1, 1)))
+    k = 4                                   # draw the corners big and shrink them for smooth edges
+    mask = Image.new("L", (width * k, height * k), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, width * k - 1, height * k - 1], radius=14 * k, fill=255)
+    strip.putalpha(mask.resize((width, height), Image.LANCZOS))
+    return strip
 
 
 def build_rows(ovr, rr=None, levels=None, hidden=()):
@@ -172,7 +215,14 @@ def render_png(rows, meta=None, crest=True):
     d.text((left, 208), meta["subtitle"], font=font(27), fill=TRIM, anchor="lm")
     d.text((WIDTH - MARGIN, 76), meta["tag"], font=font(24, True), fill=MUTED, anchor="rm")
     d.text((WIDTH - MARGIN, 208), meta["count"], font=font(24), fill=MUTED, anchor="rm")
-    d.rounded_rectangle([MARGIN, 240, WIDTH - MARGIN, 243], radius=2, fill=ACCENT)
+    teams = [t for t in meta.get("teams", ()) if t in TEAM_COLOUR]
+    if teams:                                   # the rule under the heading is one stretch of colour per team
+        seg = (WIDTH - 2 * MARGIN - 8 * (len(teams) - 1)) / len(teams)
+        for k, t in enumerate(teams):
+            x0 = MARGIN + k * (seg + 8)
+            d.rounded_rectangle([x0, 238, x0 + seg, 245], radius=3, fill=TEAM_COLOUR[t])
+    else:
+        d.rounded_rectangle([MARGIN, 240, WIDTH - MARGIN, 243], radius=2, fill=ACCENT)
 
     # column heads: a chip per group, then one rounded band with the names
     for g, gl, gr in GROUPS:
@@ -185,30 +235,29 @@ def render_png(rows, meta=None, crest=True):
     for key, head, align, x in COLUMNS:
         d.text((x, 325), head, font=font(21, True), fill="#C3CAD8", anchor={"l": "lm", "r": "rm", "c": "mm"}[align])
 
-    # one rounded row per driver, in the team's colour, with a bar of the full colour on its left edge
+    # one rounded row per driver, filled in the team's colour (strongest on the left, a little deeper to the right)
     for i, x in enumerate(rows):
         y0 = top + i * PITCH
         mid = y0 + ROW_H / 2
-        colour = TEAM_COLOUR.get(x["team"])
-        d.rounded_rectangle([MARGIN, y0, WIDTH - MARGIN, y0 + ROW_H], radius=14, fill=row_colour(x["team"]))
-        if colour:
-            d.rounded_rectangle([MARGIN, y0, MARGIN + 14, y0 + ROW_H], radius=14, fill=colour, corners=(True, False, False, True))
+        strip = _row_strip(x["team"] if x["team"] in TEAM_COLOUR else "", WIDTH - 2 * MARGIN, ROW_H)
+        img.paste(strip, (MARGIN, y0), strip)
+        ink, quiet = row_ink(x["team"] if x["team"] in TEAM_COLOUR else "")
         for key, head, align, cx in COLUMNS:
             v = x.get(key)
             if key == "pos":
                 if i < 3:
-                    d.ellipse([cx - 21, mid - 21, cx + 21, mid + 21], fill=PODIUM[i])
+                    d.ellipse([cx - 22, mid - 22, cx + 22, mid + 22], fill=PODIUM[i], outline=BG, width=3)
                     d.text((cx, mid), str(v), font=font(26, True), fill="#14161C", anchor="mm")
                 else:
-                    d.text((cx, mid), str(v), font=font(27, True), fill=MUTED, anchor="mm")
+                    d.text((cx, mid), str(v), font=font(27, True), fill=quiet, anchor="mm")
                 continue
             if key == "driver":
                 f = font(29, True)
-                d.text((cx, mid), _fit(d, v, f, 480), font=f, fill=TEXT, anchor="lm")
+                d.text((cx, mid), _fit(d, v, f, 480), font=f, fill=ink, anchor="lm")
                 continue
             text = _fmt(key, v)
             dash = text == "\u2014"
-            d.text((cx, mid), text, font=font(28, key == "comp" and not dash), fill=MUTED if dash else TEXT, anchor="rm" if align == "r" else "lm")
+            d.text((cx, mid), text, font=font(28, key == "comp" and not dash), fill=quiet if dash else ink, anchor="rm" if align == "r" else "lm")
 
     # the team key, since the rows carry the colours
     y = top + rows_h + 18
@@ -218,10 +267,9 @@ def render_png(rows, meta=None, crest=True):
         for t in meta["teams"]:
             f = font(23, True)
             w = d.textlength(t.upper(), font=f)
-            d.rounded_rectangle([cx, y + 4, cx + w + 70, y + 36], radius=16, fill=row_colour(t))
-            d.ellipse([cx + 14, y + 14, cx + 30, y + 30], fill=TEAM_COLOUR.get(t, MUTED))
-            d.text((cx + 44, y + 20), t.upper(), font=f, fill=TEXT, anchor="lm")
-            cx += w + 70 + 14
+            d.rounded_rectangle([cx, y + 4, cx + w + 44, y + 36], radius=16, fill=TEAM_COLOUR.get(t, NEUTRAL_ROW))
+            d.text((cx + 22, y + 20), t.upper(), font=f, fill=row_ink(t if t in TEAM_COLOUR else "")[0], anchor="lm")
+            cx += w + 44 + 14
         y += key_h
     y += 18
     for line in meta["legend"]:

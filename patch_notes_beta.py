@@ -1,9 +1,12 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.91"
+BETA_VERSION = "1.0-alpha.92"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.92", tag="ALPHA", date="Dec 24", series="1.0 Alpha", title="Bolder team colours on the ranking sheet",
+         improved=["**Ranking sheet (admins):** rows now carry each team's full colour, from the light blue of Snow to the red of Carbon, and the line under the heading shows every team's colour.",
+                   "Backend fixes."]),
     dict(v="1.0-alpha.91", tag="ALPHA", date="Dec 24", series="1.0 Alpha", title="A new look for the ranking sheet",
          improved=["**Ranking sheet (admins):** every driver is now a row in their team's colour, with a short colour key under the list.",
                    "Backend fixes."]),

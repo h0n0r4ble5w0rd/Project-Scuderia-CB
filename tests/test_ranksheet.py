@@ -41,38 +41,53 @@ def test_hidden_teams_and_blank_rows_are_left_out():
     assert RS.build_rows(None) == [] and RS.build_rows(pd.DataFrame()) == []
 
 
+def _rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[k:k + 2], 16) for k in (0, 2, 4))
+
+
+def _near(a, b, tol=8):
+    return all(abs(x - y) <= tol for x, y in zip(a, b))
+
+
 def test_there_is_no_team_or_ranked_place_column_the_rows_carry_the_team():
     rows = RS.build_rows(ovr(5), {"D1": {"rr": 2500}})
     assert "rrank" not in rows[0] and {c[0] for c in RS.COLUMNS} == {"pos", "driver", "comp", "daily", "ladder", "vej", "rr", "tier", "level"}
     assert "R#" not in " ".join(RS.default_meta(rows)["legend"]) and not any(c[1] in ("TEAM", "R#") for c in RS.COLUMNS)
-    assert RS.row_colour("Edge") != RS.row_colour("BMW") != RS.row_colour("Carbon") and RS.row_colour("") == RS.NEUTRAL_ROW and RS.row_colour("Nope") == RS.NEUTRAL_ROW
+    assert RS.row_colour("Edge") != RS.row_colour("BMW") != RS.row_colour("Carbon") != RS.row_colour("Snow")
+    assert RS.row_colour("") == RS.NEUTRAL_ROW and RS.row_colour("Nope") == RS.NEUTRAL_ROW and RS.row_ends("") == (RS.NEUTRAL_ROW, RS.NEUTRAL_ROW)
 
 
-def test_each_row_is_painted_in_its_teams_colour_and_the_key_lists_the_teams():
+def test_each_row_runs_from_the_full_team_colour_to_a_deeper_shade_and_the_key_and_rule_carry_the_colours():
     df = pd.DataFrame([{"Driver": f"D{i}", "Team": t, "Composite": 1 + i, "Tier": 7} for i, t in enumerate(["Edge", "BMW", "Carbon", "Snow"])])
     rows = RS.build_rows(df)
     img = Image.open(io.BytesIO(RS.render_png(rows))).convert("RGB")
     for i, r in enumerate(rows):
-        y = RS.TOP + i * RS.PITCH + RS.ROW_H // 2
-        bar = img.getpixel((RS.MARGIN + 7, y))
-        fill = img.getpixel((RS.WIDTH - RS.MARGIN - 20, y))
-        want = RS.TEAM_COLOUR[r["team"]].lstrip("#")
-        assert bar == tuple(int(want[k:k + 2], 16) for k in (0, 2, 4)), r["team"]
-        base = RS.row_colour(r["team"]).lstrip("#")
-        assert fill == tuple(int(base[k:k + 2], 16) for k in (0, 2, 4)), r["team"]
+        y = RS.TOP + i * RS.PITCH + RS.ROW_H - 6                  # low in the row, clear of the text and the podium badge
+        left, right = RS.row_ends(r["team"])
+        assert left.upper() == RS.TEAM_COLOUR[r["team"]].upper()  # the left end is the team's own colour
+        assert _near(img.getpixel((RS.MARGIN + 30, y)), _rgb(left), 12), r["team"]
+        assert _near(img.getpixel((RS.WIDTH - RS.MARGIN - 20, y)), _rgb(right), 12), r["team"]
+        assert _lum_gap(left, right) > 0, r["team"]                # deeper towards the right
     assert RS.default_meta(rows)["teams"] == ["Edge", "BMW", "Carbon", "Snow"]
-    gap = img.getpixel((RS.WIDTH // 2, RS.TOP + RS.ROW_H + RS.GAP // 2))                # the space between two rows is the page colour
-    assert gap == (13, 16, 23)
+    assert img.getpixel((RS.WIDTH // 2, RS.TOP + RS.ROW_H + RS.GAP // 2)) == (13, 16, 23)   # the space between two rows is the page colour
+    seg = (RS.WIDTH - 2 * RS.MARGIN - 8 * 3) / 4                   # the rule under the heading: one stretch of colour per team, in order
+    for k, t in enumerate(["Edge", "BMW", "Carbon", "Snow"]):
+        assert img.getpixel((int(RS.MARGIN + k * (seg + 8) + seg / 2), 241)) == _rgb(RS.TEAM_COLOUR[t]), t
 
 
-def test_the_text_stays_readable_on_every_team_colour():
-    def lum(h):
-        c = [int(h.lstrip("#")[k:k + 2], 16) / 255 for k in (0, 2, 4)]
-        c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
-        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+def _lum_gap(a, b):
+    return RS._lum(a) - RS._lum(b)
+
+
+def test_the_text_stays_readable_on_every_team_colour_from_end_to_end():
     for team in RS.TEAM_COLOUR:
-        a, b = sorted((lum(RS.TEXT), lum(RS.row_colour(team))), reverse=True)
-        assert (a + 0.05) / (b + 0.05) >= 7, team
+        ink, quiet = RS.row_ink(team)
+        for end in RS.row_ends(team):
+            assert RS.contrast(ink, end) >= 4.5, (team, end)
+            assert RS.contrast(quiet, end) >= 3.0, (team, end)
+    assert RS.row_ink("Snow")[0] == RS.DARK_INK and RS.row_ink("Carbon")[0] == "#FFFFFF"     # light colours take dark text, deep ones white
+    assert RS.row_ink("")[0] == "#FFFFFF"
 
 
 def test_levels_and_tiers_are_whole_numbers_or_blank():
