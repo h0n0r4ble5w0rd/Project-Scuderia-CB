@@ -1,7 +1,8 @@
 """Ranked rating (RR): read it from the game, keep the latest value per driver on the RR tab of PLLTrack, and how the composite uses it. No streamlit imports.
 
-More RR is better, so the composite (where lower is better) is multiplied by (median RR / the driver's RR) ^ weight. A driver with no RR is left exactly as they were.
-The same rule lives in the OVR tab's formulas (columns Q and U, the weight in M2 and the minimum number of drivers in M3); adjust() here is the same arithmetic."""
+More RR is better, so the composite (where lower is better) is multiplied by (NEUTRAL / the driver's RR) ^ weight. Each driver is judged on their own RR alone, never against the other drivers.
+A driver with no RR is left exactly as they were.
+The same rule lives in the OVR tab's formulas (columns Q and U, the weight in M2 and the neutral point in M3); adjust() here is the same arithmetic."""
 import datetime as dt
 import re
 
@@ -16,8 +17,8 @@ _TIER = "(" + "|".join(TIERS) + ")"
 _BEFORE = re.compile(r"(?:" + _TIER + r"\w*\s*)?\b(\d{3,5})\s*RR\b", re.I)
 _AFTER = re.compile(r"\bRR\s*[:\-]?\s*(\d{3,5})\b", re.I)
 
-WEIGHT = 0.1       # the same weight the Vej result has in the composite
-MIN_DRIVERS = 2    # fewer drivers than this with an RR and the median means nothing, so nobody is adjusted
+WEIGHT = 0.5       # how strongly RR moves the composite
+NEUTRAL = 2000     # an RR with no effect on the composite; above it the composite improves, below it it gets worse
 
 
 def valid(v):
@@ -86,18 +87,14 @@ def plan(rows, driver, rr, tier="", team="", source="sync", now=None):
     return {"update": {"row": row, "values": [v, day, source, tier]}, "append": None, "log": log, "note": f"Ranked RR {v} saved."}
 
 
-def median(values):
-    xs = sorted(v for v in (valid(x) for x in values) if v)
-    n = len(xs)
-    if not n:
-        return None
-    return xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2
-
-
-def adjust(base, rr, med, weight=WEIGHT, drivers=None, minimum=MIN_DRIVERS):
-    """The composite after RR: base x (median / rr) ^ weight. Lower is better, so a higher RR lowers it. Unchanged when the driver has no RR, when
-    there is no composite, or when `drivers` (how many have an RR) is given and is below `minimum`."""
+def factor(rr, neutral=NEUTRAL, weight=WEIGHT):
+    """What the composite is multiplied by for this RR: (neutral / rr) ^ weight. Below 1 for an RR above the neutral point (better), above 1 below it. 1 with no RR."""
     v = valid(rr)
-    if isinstance(base, bool) or not isinstance(base, (int, float)) or v is None or not med or (drivers is not None and drivers < minimum):
+    return 1.0 if v is None or not neutral else (neutral / v) ** weight
+
+
+def adjust(base, rr, neutral=NEUTRAL, weight=WEIGHT):
+    """The composite after RR: base x factor(rr). Lower is better, so a higher RR lowers it. Unchanged when the driver has no RR or there is no composite."""
+    if isinstance(base, bool) or not isinstance(base, (int, float)):
         return base
-    return base * (med / v) ** weight
+    return base * factor(rr, neutral, weight)

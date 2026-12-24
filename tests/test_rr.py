@@ -132,28 +132,31 @@ def test_the_tab_is_read_back_by_driver():
 # ---- using it
 
 def test_more_rr_lowers_the_composite_which_is_better():
-    med = RR.median([2000, 2200, 2400])
-    assert med == 2200
-    low, mid, high = (RR.adjust(1.0, r, med) for r in (2000, 2200, 2400))
+    low, mid, high = (RR.adjust(1.0, r) for r in (1500, RR.NEUTRAL, 2800))
     assert high < mid < low and mid == pytest.approx(1.0)
-    assert RR.adjust(1.0, 2400, med) == pytest.approx((2200 / 2400) ** RR.WEIGHT)
+    assert RR.adjust(1.0, 2400) == pytest.approx((RR.NEUTRAL / 2400) ** RR.WEIGHT)
+    assert RR.factor(RR.NEUTRAL) == 1.0 and RR.factor(2800) < 1 < RR.factor(1500)
+
+
+def test_each_driver_is_judged_on_their_own_rating_alone():
+    # the answer for one RR is the same whoever else has one: there is nothing to compare with
+    assert RR.adjust(1.0, 2400) == RR.adjust(1.0, 2400)
+    assert "median" not in RR.adjust.__code__.co_varnames and not hasattr(RR, "median")
+    assert RR.adjust(0.5, 2400, neutral=1000, weight=1) == pytest.approx(0.5 * 1000 / 2400)
 
 
 def test_the_composite_is_left_alone_when_there_is_nothing_to_add():
-    assert RR.adjust(1.2, None, 2200) == 1.2 and RR.adjust(1.2, "", 2200) == 1.2          # no rating
-    assert RR.adjust(None, 2400, 2200) is None and RR.adjust("", 2400, 2200) == ""         # no composite
-    assert RR.adjust(1.2, 2400, None) == 1.2                                               # no median to compare with
-    assert RR.adjust(1.2, 2400, 2200, weight=0) == 1.2                                      # weight off
-    assert RR.adjust(1.2, 2400, 2200, drivers=1) == 1.2 and RR.adjust(1.2, 2400, 2200, drivers=2) != 1.2   # too few drivers with a rating
-    assert RR.median([]) is None and RR.median([None, "x", 0]) is None and RR.median([2000, 2100]) == 2050
+    assert RR.adjust(1.2, None) == 1.2 and RR.adjust(1.2, "") == 1.2 and RR.adjust(1.2, "x") == 1.2          # no rating
+    assert RR.adjust(None, 2400) is None and RR.adjust("", 2400) == ""                                        # no composite
+    assert RR.adjust(1.2, 2400, weight=0) == 1.2                                                              # weight off
+    assert RR.factor(None) == 1.0 and RR.factor(2400, neutral=0) == 1.0
 
 
 def test_the_numbers_match_the_ovr_sheet():
-    # the two drivers who had a rating from the macro: the sheet gave these factors (median 2449.5, weight 0.1 applies on top)
-    med = RR.median([2483, 2416])
-    assert med == 2449.5
-    assert med / 2483 == pytest.approx(0.9865082561) and med / 2416 == pytest.approx(1.0138658940)
-    assert RR.adjust(0.21, 2483, med) == pytest.approx(0.21 * 0.9865082561 ** 0.1)
+    # the drivers who had a macro rating: the sheet (weight 0.5, neutral point 2000) gave these factors in column Q
+    assert RR.NEUTRAL / 2483 == pytest.approx(0.8055, abs=1e-4) and RR.NEUTRAL / 2416 == pytest.approx(0.8278, abs=1e-4) and RR.NEUTRAL / 2789 == pytest.approx(0.7171, abs=1e-4)
+    assert RR.adjust(0.20595, 2483) == pytest.approx(0.1848, abs=1e-4)                                        # the sheet's composite for the same driver
+    assert RR.adjust(1.24937, 2416) == pytest.approx(1.1367, abs=1e-4)
 
 
 # ---- hiding a team
