@@ -122,8 +122,8 @@ def test_the_driver_pages_use_cards_for_lists_and_keep_tables_for_comparisons():
     def body(name):
         node = next(n for n in TREE.body if isinstance(n, ast.FunctionDef) and n.name == name)
         return ast.get_source_segment(SRC, node)
-    for name in ("stats_block", "upgrade_eta_block", "reco_stash", "reco_loadout", "tab_planner", "reco_skills", "page_feedback", "profile_overview", "tab_cards"):
+    for name in ("stats_block", "upgrade_eta", "reco_stash", "reco_loadout", "tab_planner", "reco_skills", "page_feedback", "profile_overview", "tab_cards"):
         assert "st.dataframe(pd.DataFrame(sell_rows" not in body(name) and "st.dataframe(pd.DataFrame(steps" not in body(name)
-    assert "level_bars(" in body("stats_block") and "step_list(" in body("upgrade_eta_block") and "card_grid(" in body("reco_stash") and "card_grid(" in body("page_feedback")
+    assert "level_bars(" in body("stats_block") and "step_list(" in body("tab_planner") and "card_grid(" in body("reco_stash") and "card_grid(" in body("page_feedback")
     for name in ("tab_standings", "tab_prices", "tab_telemetry"):
         assert "show_table(" in body(name) or "st.dataframe(" in body(name)       # leaderboards, price lists and telemetry stay tables

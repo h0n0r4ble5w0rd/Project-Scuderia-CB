@@ -113,3 +113,32 @@ def test_bot_hides_a_team(monkeypatch):
     out = B.cmd_standings({}, Data())["data"]["embeds"]
     text = " ".join(e["description"] for e in out)
     assert "Ferrari" not in text and "Edge" in text and "Snow" in text
+
+
+def test_places_close_up_when_a_team_is_hidden_and_the_top_ten_is_counted_again():
+
+    ovr = pd.DataFrame({"Driver": list("ABCDEFGHIJKLM"), "Team": ["Edge", "Ferrari", "BMW", "Ferrari", "Edge", "BMW", "Ferrari", "Snow", "Edge", "BMW", "Snow", "Carbon", "Carbon"],
+                        "Rank": [1, 2, 3, 4, 4, 4, 7, 8, 9, 10, 11, 12, None], "Composite": [9, 8, 7, 6, 6, 5, 4, 3, 2, 1, 0.5, 0.2, None]})
+    teams = pd.DataFrame({"Team": ["Edge", "BMW", "Ferrari", "Snow", "Carbon"], "Drivers in composite top 10": [3, 3, 3, 1, 0]})
+    out = OFF.strip({"ovr": ovr, "teams": teams, "drivers": ovr[["Driver", "Team"]]}, {"Ferrari"})
+    shown = out["ovr"].set_index("Driver")["Rank"]
+    assert "B" not in shown and shown["A"] == 1 and shown["C"] == 2
+    assert shown["E"] == 3 and shown["F"] == 3 and shown["H"] == 5       # a tie keeps its shared place and the next place skips one, as before
+    assert shown["J"] == 7 and shown["L"] == 9 and pd.isna(shown["M"])  # a driver with no rank stays without one
+    assert sorted(x for x in shown.dropna()) == [1, 2, 3, 3, 5, 6, 7, 8, 9]
+    top = dict(zip(out["teams"]["Team"], out["teams"]["Drivers in composite top 10"]))
+    assert top == {"Edge": 3, "BMW": 3, "Snow": 2, "Carbon": 1}      # Ferrari is gone from the table; the others are counted from the ranks that are left
+    assert list(ovr["Rank"].iloc[:3]) == [1, 2, 3] and len(teams) == 5  # the input is not changed
+    same = OFF.strip({"ovr": ovr, "teams": teams}, set())
+    assert same["ovr"] is ovr and same["teams"] is teams
+
+
+def test_the_bot_closes_the_places_too(monkeypatch):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "discord-bot"))
+    import bot_core as B
+    grid = [["Driver", "Team", "Rank", "Composite"], ["A", "Edge", 1, 9.0], ["B", "Ferrari", 2, 8.0], ["C", "BMW", 3, 7.0], ["D", "Snow", 3, 7.0], ["E", "Edge", "", ""], ["F", "Snow", 6, 6.0]]
+    monkeypatch.delenv("PLL_HIDDEN_TEAMS", raising=False)
+    got = {r["Driver"]: r["Rank"] for r in B.ovr_rows(grid)}
+    assert got == {"A": 1, "C": 2, "D": 2, "E": "", "F": 4}
+    monkeypatch.setenv("PLL_HIDDEN_TEAMS", "none")
+    assert {r["Driver"]: r["Rank"] for r in B.ovr_rows(grid)}["C"] == 3   # nothing hidden: the sheet's places are shown as they are

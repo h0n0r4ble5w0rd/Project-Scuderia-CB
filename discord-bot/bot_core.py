@@ -67,6 +67,16 @@ def ovr_rows(grid):
         row = dict(zip(head, list(r) + [""] * (len(head) - len(r))))
         if str(row.get("Driver", "")).strip() and str(row.get("Team", "")).strip().lower() not in hid:
             out.append(row)
+    if hid:  # the sheet ranks the hidden teams' drivers too: close the holes they leave (ties still share a place)
+        nums = []
+        for row in out:
+            try:
+                nums.append(float(row.get("Rank")))
+            except (TypeError, ValueError):
+                nums.append(None)
+        for row, n in zip(out, nums):
+            if n is not None:
+                row["Rank"] = 1 + sum(1 for m in nums if m is not None and m < n)
     return out
 
 

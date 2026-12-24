@@ -7,11 +7,11 @@ import math
 import pll_charts as CH
 
 RANK_COLS = {"#", "Rank", "Pair rank", "Alliance rank", "Alliance pair rank"}
-NAME_COLS = {"Driver", "Driver A", "Driver B", "Partner", "Best driver (Daily)"}
+NAME_COLS = {"Driver", "Driver A", "Driver B", "Partner", "Best driver (Daily)", "Best driver"}
 TEAM_COLS = {"Team"}
-BAR_COLS = {"Composite", "Avg composite", "Median composite", "Daily AVG", "Median Daily average", "Best Daily average"}   # lower is better for all of them
+BAR_COLS = {"Composite", "Avg composite", "Median composite", "Team composite", "Daily AVG", "Median Daily average", "Best Daily average"}   # lower is better for all of them
 FORMATS = {"Composite": "{:.2f}", "Avg composite": "{:.2f}", "Daily AVG": "{:.1f}", "Ballast": "{:.2f}", "Daily Skill": "{:.1f}", "Ladder Skill": "{:.2f}", "Vej": "{:.1f}",
-           "Spread": "{:.2f}", "Median composite": "{:.2f}", "Median Daily average": "{:.1f}", "Best Daily average": "{:.1f}", "Tier gap": "{:.0f}"}
+           "Spread": "{:.2f}", "Median composite": "{:.2f}", "Team composite": "{:.2f}", "Median Daily average": "{:.1f}", "Best Daily average": "{:.1f}", "Tier gap": "{:.0f}"}
 MEDALS = {"🥇": 1, "🥈": 2, "🥉": 3}
 STAR = " ⭐"
 

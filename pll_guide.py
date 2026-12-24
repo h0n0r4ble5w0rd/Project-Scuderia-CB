@@ -32,7 +32,7 @@ def steps():
     ask.answer is the index of the right option in ask.options; ask.why is the line shown once it is answered."""
     return [
         {"title": "Build is your garage",
-         "body": "Build has My garage for your car, driver, cards and daily setup, and the Car Planner, which tells you what to buy next. Driver Skills, Loadout and Stash give advice from your own data.",
+         "body": "Build starts with My garage, which shows where you stand in your car, driver and cards and opens each page. The Car Planner tells you what to buy next. Driver Skills, Loadout and Stash give advice from your own data.",
          "ask": {"q": "Where do you find what to buy next?", "options": ["Patch notes", "Car Planner", "Ranked"], "answer": 1,
                  "why": "The Car Planner lists your next upgrades in order."}},
         {"title": "Upgrade in this order",

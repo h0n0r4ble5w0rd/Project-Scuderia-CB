@@ -6,8 +6,9 @@ The beta is the `beta` branch of this repo. The live app keeps running from `mai
 - **Admins only.** Anyone else who logs in sees a "closed beta" page and no data is loaded for them.
 - **BETA chip** in the header, a warning on the login page, and the browser tab says "(beta)".
 - **🧭 Side menu (the only layout):** the left menu holds Home, Build, Knowledge and Ranked (plus an Admin group for admins: Synergy, Accounts, Trends). A page with sections opens them right under it, and the page and section are kept in the address (`?page=Knowledge&sub=Combos`).
-  - Home: Standings, Teams (admins see every team, a team login sees its own).
-  - Build: Car Planner, Driver Skills, Loadout, Stash. A claimed driver is view-only for team logins.
+  - Hidden teams (Ferrari): their drivers are left out of every table, and the places and the Teams top-10 counts are renumbered from the drivers that are shown, in the app and in the Discord bot.
+  - Home: Standings (My team, Alliance, Pairs: place, driver, composite and partner only, a lookup for one driver's numbers, no data columns), Teams (one team ranking table; a team login also gets its own team on top).
+  - Build: My garage (a hub: what to work on next for car, driver and cards, with a button to open each page; ballast and the Daily are only under Profile, Account), Car Planner (next upgrade, the rest of the list and the time to afford each in one list), Driver Skills, Loadout, Stash. A claimed driver is view-only for the car and driver pages.
   - Knowledge: Cards, Combos, Prices. Trends: Vej, Ladder, Builds vs results.
   - Ranked: Maps (opens first: a card per map coloured by priority, red Engine, green Handling, blue Aero, amber Reliability, with the car split, the driver stats used, pit plan and notes; search and a priority filter), Strategy (tire and fuel plans per map for 4, 6, 8 and 10 laps) and Basic knowledge (tire duration, systems, nitro usage, built from the sheet).
   - Optional: a PLLStats tab named `Ranked Basics` (Topic, Text) adds team notes under Tire duration, Systems and Nitro usage. Any other topic shows under More notes. No tab, no notes.

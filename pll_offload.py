@@ -82,6 +82,33 @@ def strip(d: dict, hidden) -> dict:
     for key in ("handles", "ballast_rec", "assign"):
         if isinstance(out.get(key), dict):
             out[key] = {k: v for k, v in out[key].items() if str(k).strip() not in names}
+    if "ovr" in out:
+        out["ovr"] = renumber_ranks(out["ovr"])
+    if "teams" in out:
+        out["teams"] = recount_top10(out["teams"], out.get("ovr"))
+    return out
+
+
+def renumber_ranks(ovr, col="Rank"):
+    """The sheet ranks every driver, hidden ones too, so once a team is gone the places have holes (1, 2, 4, 5 ...). This closes them: the order the sheet gave is kept,
+    ties still share a place, and a driver with no rank stays without one. A table with no Rank column comes back unchanged."""
+    if ovr is None or not _col(ovr, col):
+        return ovr
+    import pandas as pd
+    out = ovr.copy()
+    out[col] = pd.to_numeric(out[col], errors="coerce").rank(method="min")
+    return out
+
+
+def recount_top10(teams, ovr, col="Drivers in composite top 10", top=10):
+    """The Teams tab counts a team's drivers in the alliance top 10 from the full field. Counted again here from the ranks that are left (see renumber_ranks)."""
+    if teams is None or not _col(teams, col) or not _col(teams, "Team") or ovr is None or not _col(ovr, "Rank") or not _col(ovr, "Team"):
+        return teams
+    import pandas as pd
+    r = pd.to_numeric(ovr["Rank"], errors="coerce")
+    inside = ovr[r <= top]["Team"].astype(str).str.strip().value_counts()
+    out = teams.copy()
+    out[col] = [int(inside.get(str(t).strip(), 0)) for t in out["Team"]]
     return out
 
 

@@ -1637,13 +1637,6 @@ def all_pairs(raw):
     return df
 
 
-def by_rank(df):
-    """Drivers best first: overall rank, then composite. Drivers with no rank yet go last."""
-    out = df.copy()
-    out["_c"] = pd.to_numeric(out.get("Composite"), errors="coerce")
-    return out.sort_values(["Rank", "_c"], na_position="last", kind="stable").drop(columns="_c")
-
-
 def team_ranking(teams):
     """The Teams tab best first: lowest median composite, then lowest median Daily average. Teams with no ranked drivers go last."""
     if teams is None or teams.empty:
@@ -1874,14 +1867,15 @@ def profile_overview(d, name, pairs):
     combo_board(d, levels, title="Combos")
 
 
-def plan_html(steps, stages, group_a):
+def plan_html(steps, stages, group_a, when=""):
     """The planner's header: the next upgrade as one card, and the stages of the list as a strip (done, next, waiting, ignored)."""
     nxt = steps[0] if steps else None
     card = ""
     if nxt:
         card = (f'<div class="pnext"><small>Buy next</small><b>{html_mod.escape(nxt["Upgrade"])}</b>'
                 f'<span class="pcoins">{nxt["Coins"]:,.0f} coins' + (f' · {nxt["Dev points"]:g} dev point(s)' if nxt["Dev points"] else "") + '</span>'
-                f'<i>{html_mod.escape(nxt["Stage"])}: {html_mod.escape(nxt["Why"])}</i></div>')
+                f'<i>{html_mod.escape(nxt["Stage"])}: {html_mod.escape(nxt["Why"])}</i>'
+                + (f'<i>Affordable {html_mod.escape(when)}.</i>' if when else "") + '</div>')
     chips = []
     for r in stages:
         label = {"Next": "Working on this", "Waiting": "Later", "Done": "Done", "Ignore": "Ignore for now"}[r["State"]]
@@ -1899,23 +1893,20 @@ def _inv_rows():
         return []
 
 
-def upgrade_eta_block(d, name, steps):
-    """Under the planner's list: when each of the next upgrades becomes affordable, from the balance history of this driver's synced game account.
-    Hidden until there are enough clean readings; a change of more than 500 coins in a day (a purchase or a chest) is never counted as income."""
+def upgrade_eta(d, name, steps):
+    """When each upgrade in the buy list becomes affordable, from the balance history of this driver's synced game account, so the list can say it itself instead of repeating itself.
+    A change of more than 500 coins in a day (a purchase or a chest) is never counted as income. -> (one sentence on what the estimate rests on, {Order: when text}); no times until there are enough clean readings."""
     if not steps:
-        return
+        return "", {}
     pts, last = INC.for_driver(_inv_rows(), name)
     est = INC.income(pts)
-    with st.container(border=True):
-        st.markdown("**How long until you can afford them**")
-        if not last:
-            st.caption("Sync this driver's game account (Profile, Account) and the app will start keeping a balance history to estimate this.")
-            return
-        st.caption(f"You had {last[1]:,} coins at the last sync ({last[0]:%-m-%-d}). " + UPG.eta_line(est, len(pts)))
-        if est:
-            rows = UPG.eta_rows(steps, last[1], est, 5)
-            step_list([{"n": i, "title": r["Upgrade"], "tag": r["When"], "lines": [f"Costs {num_text(r['Coins'])} coins. The list up to here: {num_text(r['Running total'])}."]} for i, r in enumerate(rows, 1)])
-            st.caption("Assumes you buy in the order of the list and your income stays about the same. It is an estimate, not a promise.")
+    if not last:
+        return "Sync this driver's game account (Profile, Account) and the app will start keeping a balance history to estimate how long each upgrade takes.", {}
+    note = f"You had {last[1]:,} coins at the last sync ({last[0]:%-m-%-d}). " + UPG.eta_line(est, len(pts))
+    if not est:
+        return note, {}
+    rows = UPG.eta_rows(steps, last[1], est, len(steps))
+    return note + " Times assume you buy in the order of the list and your income stays about the same. They are estimates, not promises.", {x["Order"]: r["When"] for x, r in zip(steps, rows)}
 
 
 def driver_stats_editor(d, name):
@@ -1973,47 +1964,40 @@ def driver_focus_card(d, name):
             st.caption("One category at a time, in this order: " + ", ".join(UPG.DRIVER_ORDER) + "." + (f" Then {f['next']}." if f["next"] else ""))
 
 
-def garage_strip(d, name):
-    """The four steps of My garage with where this driver stands in each."""
+def go_to_build(section):
+    """Button callback: open another section of the Build page. It runs before the next rerun, so it may set the menu's own key."""
+    st.session_state["nav_s_Build"] = section
+
+
+def my_garage(d, name, pairs, mine_drivers, view_only):
+    """The Build page's starting point: where this driver stands in the car, the driver stats and the cards, in the order the alliance settled on, with a button
+    to open each. It does not repeat the other pages. Ballast and the Daily live under Profile, Account."""
+    st.caption("Where you stand and what to do next. Everything fills in when you sync your game account (Profile, Account); use the pages here to plan or to correct something.")
     cur = car_levels(d, name) or {}
     mf = UPG.focus(cur, UPG.MAIN_ORDER)
     stats, _ = driver_stats(d, name)
     df = UPG.focus(stats, UPG.DRIVER_ORDER)
-    rec = d.get("ballast_rec", {}).get(name)
-    cols = st.columns(4)
-    cols[0].metric("1 · Build", "Mains at 10" if (cur and not mf) else (f"{mf['name']} {mf['level']}/10" if mf else "No car data"))
-    cols[1].metric("2 · Driver", "All at 10" if (stats and not df) else (f"{df['name']} {df['level']}/10" if df else "No stats"))
-    cols[2].metric("3 · Cards", "Loadout and stash")
-    cols[3].metric("4 · Daily and ballast", f"{rec[0]:g}" if rec else "No reading", f"for {rec[1]:%-m-%-d}" if rec else None, delta_color="off")
-
-
-GARAGE_STEPS = ["1 · Build", "2 · Driver", "3 · Cards", "4 · Daily and ballast"]
-
-
-def my_garage(d, name, pairs, mine_drivers, view_only):
-    """One guided page for everything a driver keeps up to date, in the order the alliance settled on: build, driver, cards, then daily and ballast.
-    The car and driver steps keep their own editors (they write to the same sheets); this page only puts the steps in order and says what to do next."""
-    st.caption("Everything here is filled in by Sync now (Profile, Account). Use these pages only to correct something or to plan the next upgrade.")
-    garage_strip(d, name)
-    step = st.radio("Step", GARAGE_STEPS, horizontal=True, key=f"garage_step_{name}", label_visibility="collapsed")
-    if step == GARAGE_STEPS[0]:
-        _profile_section("Car Planner", d, name, pairs, mine_drivers, view_only)
-    elif step == GARAGE_STEPS[1]:
-        _profile_section("Driver Skills", d, name, pairs, mine_drivers, view_only)
-    elif step == GARAGE_STEPS[2]:
-        which = st.radio("Cards", ["Loadout", "Stash"], horizontal=True, key=f"garage_cards_{name}", label_visibility="collapsed")
-        _profile_section(which, d, name, pairs, mine_drivers, view_only)
-    else:
-        rec = d.get("ballast_rec", {}).get(name)
-        st.markdown("**Ballast**")
-        st.caption("Ballast only matters in the Daily. Sync reads it from the game and writes it for you; you only need the box below if the number looks wrong." +
-                   (f" Last reading {rec[0]:g}, counted from {rec[1]:%-m-%-d}." if rec else ""))
-        if view_only:
-            st.caption("🔒 View only for a claimed driver.")
-        else:
-            ballast_panel(d, [name], name)
-        st.markdown("**Daily and ladder results**")
-        st.caption("Your Daily, Vej and ladder finishes are filled in by Sync now as well. Use Profile, Race data to scan them by hand.")
+    cols = st.columns(3)
+    with cols[0].container(border=True):
+        st.markdown("**1 · Car**")
+        st.markdown("No car data yet" if not cur else ("Every main part is at 10" if not mf else f"Raise {mf['name']} next"))
+        if mf:
+            st.caption(f"Level {mf['level']} of {UPG.CAP}, {mf['left']} to go.")
+        st.button("Open Car Planner", key=f"garage_go_car_{name}", on_click=go_to_build, args=("Car Planner",), disabled=view_only)
+    with cols[1].container(border=True):
+        st.markdown("**2 · Driver**")
+        st.markdown("No driver stats yet" if not stats else ("Every stat is at 10" if not df else f"Work on {df['name']} next"))
+        if df:
+            st.caption(f"Level {df['level']} of {UPG.CAP}, {df['left']} to go.")
+        st.button("Open Driver Skills", key=f"garage_go_driver_{name}", on_click=go_to_build, args=("Driver Skills",), disabled=view_only)
+    with cols[2].container(border=True):
+        st.markdown("**3 · Cards**")
+        st.markdown("What to use and what to sell")
+        st.caption("Loadout picks your cards for each style. Stash says what to keep and what to sell.")
+        st.button("Open Loadout", key=f"garage_go_loadout_{name}", on_click=go_to_build, args=("Loadout",))
+        st.button("Open Stash", key=f"garage_go_stash_{name}", on_click=go_to_build, args=("Stash",))
+    if view_only:
+        st.caption("🔒 The car and driver pages are view only for a claimed driver.")
 
 
 def pit_choice(d, name):
@@ -2049,16 +2033,21 @@ def tab_planner(d, name):
     costs_, combos_ = d["costs"], d["costs"]["combos"]
     grp = pit_choice(d, name)
     steps, stages = AD.priority_plan(costs_, sheet_cur, combos_, d.get("assign"), group_a=grp)
-    plan_html(steps, stages, grp)
+    eta_note, eta = upgrade_eta(d, name, steps)
+    plan_html(steps, stages, grp, eta.get(steps[0]["Order"], "") if steps else "")
     if steps:
         total_left = steps[-1]["Running total"]
-        st.caption(f"{len(steps)} single upgrades left in this list, {total_left:,.0f} coins in all. The first one is the next thing to buy.")
+        st.caption(f"{len(steps)} single upgrades left in this list, {total_left:,.0f} coins in all. The card above is the next thing to buy; the list below carries on from there.")
         shown = st.slider("How many of the next upgrades to show", 5, min(len(steps), 60), min(12, len(steps)), key=f"plan_n_{name}") if len(steps) > 5 else len(steps)
-        step_list([{"n": x["Order"], "title": x["Upgrade"], "tag": x["Stage"], "lines": [f"Costs {num_text(x['Coins'])} coins. Total so far: {num_text(x['Running total'])}."], "note": x["Why"]} for x in steps[:shown]])
+        later = steps[1:shown]
+        if later:
+            step_list([{"n": x["Order"], "title": x["Upgrade"], "tag": x["Stage"],
+                        "lines": [f"Costs {num_text(x['Coins'])} coins. Total so far: {num_text(x['Running total'])}." + (f" Affordable {eta[x['Order']]}." if eta.get(x["Order"]) else "")],
+                        "note": x["Why"]} for x in later])
+        if eta_note:
+            st.caption(eta_note)
     else:
         st.success("Nothing left in the list for this car.")
-    upgrade_eta_block(d, name, steps)
-    stats_block(d, name)
 
     plans = plans_for(name)
     opts = ["Start fresh"] + [f"{pl['Plan name']} ({pl['Status']}, {pl['Updated'] or pl['Date']})" for _, pl in plans]
@@ -2787,7 +2776,7 @@ def reco_loadouts(d, name, ents):
 
 
 def reco_stash(d, name):
-    """Stash page as advice only: what to sell, what to keep, and the loadout to use. Nothing here writes to the sheet; a sync fills the stash."""
+    """Stash page as advice only: what to sell and what to keep (the loadout to use is on the Loadout page). Nothing here writes to the sheet; a sync fills the stash."""
     ents, last, in_lo, _ = _stash_view(d, name)
     if not ents:
         empty_state("garage", "Nothing in the stash yet. Sync your game account under Profile, Account and your cards show up here.")
@@ -2837,11 +2826,6 @@ def reco_stash(d, name):
             st.caption("Nothing.")
     if unrated:
         st.caption("Not rated yet, so no advice (rate them in the sheet; Bronze and Silver are always sold): " + ", ".join(unrated[:12]) + (f" and {len(unrated) - 12} more." if len(unrated) > 12 else "."))
-    recs, _ = reco_loadouts(d, name, ents)
-    best = next(((m, r[0][0]) for m, r in recs.items() if r[0]), None)
-    if best:
-        p = best[1]
-        st.markdown(f"**Use next:** {p['Skill']} {p['Skill rarity']} with {p['Sponsor']} {p['Sponsor rarity']} ({best[0]} style). More on the Loadout page.")
 
 
 def _loadout_card(x):
@@ -3025,23 +3009,26 @@ def nav_menu(main_pages, admin_pages, hidden=()):
 
 
 def tab_teams(d, admin, role):
-    teams = team_ranking(d["teams"])
-    if teams is None or teams.empty:
+    """Home, Teams: every team best first (place, team composite, best driver, drivers in the top 10). A team login also gets its own team as a card on top."""
+    tr = team_ranking(d["teams"])
+    if tr is None or tr.empty:
         empty_state("garage", "No team data yet.")
         return
+    summary = team_summary(d["ovr"], tr)
     if not admin:
-        teams = teams[teams["Team"].astype(str).str.strip() == role]
-        if len(teams) == 1:   # one team: its numbers as a card, not a one-row table
-            t = teams.iloc[0]
+        mine = summary[summary["Team"].astype(str).str.strip() == role]
+        if not mine.empty:
+            t = mine.iloc[0]
             st.subheader(f"{t['#']} {md_text(t['Team'])}")
-            cols = st.columns(4)
-            for col, (label, key, dg) in zip(cols, [("Median composite", "Median composite", 2), ("Median Daily average", "Median Daily average", 1), ("Best Daily average", "Best Daily average", 1),
-                                                     ("Drivers in composite top 10", "Drivers in composite top 10", 0)]):
-                col.metric(label, num_text(t.get(key), dg))
-            if str(t.get("Best driver (Daily)", "")).strip():
-                st.caption(f"Best driver on the Daily: {t['Best driver (Daily)']}. Drivers with a Daily average: {num_text(t.get('Drivers with a Daily average'))}.")
-            return
-    show_table(teams)
+            cols = st.columns(4 if "In the top 10" in t else 3)
+            cols[0].metric("Team composite", num_text(t.get("Team composite"), 2))
+            cols[1].metric("Best driver", md_text(t.get("Best driver")) or "-")
+            if "In the top 10" in t:
+                cols[2].metric("Drivers in the top 10", num_text(t.get("In the top 10")))
+            cols[-1].metric("Team place", f"#{list(summary['Team']).index(t['Team']) + 1} of {len(summary)}")
+            st.markdown("**All teams**")
+    show_table(summary)
+    st.caption("Teams are ordered by their team composite, the middle composite of the team's ranked drivers. Lower is better.")
 
 
 def read_upload_index(ws):
@@ -5246,82 +5233,129 @@ def tab_ranked(d, section=None):
         _ranked_maps(d)
 
 
-def composite_chart(ovr, n=15):
-    """The best composites as bars: coloured by team (named next to each driver too), your drivers starred, every component in the tooltip."""
-    def f(v, dec):
-        v = pd.to_numeric(v, errors="coerce")
-        return "-" if pd.isna(v) else f"{v:.{dec}f}"
-    top = ovr.dropna(subset=["Composite"]).nsmallest(n, "Composite")
-    rows, teams = [], []
-    for _, r in top.iterrows():
-        name = str(r["Driver"]).replace(" ⭐", "")
-        team = str(r.get("Team", "") or "").strip() or "Independent"
-        if team not in teams:
-            teams.append(team)
-        tip = [("Alliance rank", f(r.get("Rank"), 0)), ("Tier", f(r.get("Tier"), 0)), ("Daily average", f(r.get("Daily AVG"), 1)), ("Ballast", f(r.get("Ballast"), 2)),
-               ("Daily skill", f(r.get("Daily Skill"), 1)), ("Ladder skill", f(r.get("Ladder Skill"), 2)), ("Vej", f(r.get("Vej"), 1))]
-        if str(r.get("Partner", "") or "").strip():
-            tip.append(("Partner", str(r["Partner"])))
-        rows.append({"label": name, "sub": team, "value": r["Composite"], "color": CH.team_color(team), "tip": tip, "mark": "⭐" if str(r["Driver"]).endswith("⭐") else ""})
-    return CH.bar_chart(rows, title=f"Best {len(rows)} composites", subtitle="Lower is better: the shortest bar is the best composite. Hover a bar for its parts.", x_title="Composite",
-                        legend=[(t, CH.team_color(t)) for t in teams], value_fmt={"dec": 2})
+STAND_MEDAL = {1: "🥇", 2: "🥈", 3: "🥉"}
 
 
-def tab_standings(d, pairs, admin, role):
-    ovr = d["ovr"].copy()
-    pm = partner_map(pairs) if not pairs.empty else {}
-    ovr["Partner"] = ovr["Driver"].map(lambda n: pm.get(n, ("", "", ""))[0])
-    ovr["Pair rank"] = ovr["Driver"].map(lambda n: pm.get(n, ("", "", ""))[1])
-    medal = {1: "🥇", 2: "🥈", 3: "🥉"}
-    own = set(st.session_state.get("own", {}))
-    mark = (lambda df: df.assign(Driver=df["Driver"].map(lambda n: f"{n} ⭐" if n in own else n))) if own else (lambda df: df)
-    star = " ⭐ marks your drivers." if own else ""
-    if admin:
-        ovr["#"] = ovr["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
-        podium(ovr)
-        ovr = mark(ovr)
-        st.caption("Lower is better. Pair rank orders the CURRENT pairs by their average composite (a pair waiting on a first result is listed last)." + star)
-        show_table(by_rank(ovr)[["#"] + [c for c in ovr.columns if c not in ("#", "Rank")]])   # the medal chip column replaces the plain Rank
-        show_chart(composite_chart(ovr))
-        cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]
+def place_labels(values):
+    """1, 2, 3 ... from numbers where lower is better (ties share a place), with a medal for the top three; blank where there is no number."""
+    p = pd.to_numeric(pd.Series(list(values), dtype="object"), errors="coerce").rank(method="min")
+    return [STAND_MEDAL.get(int(x), str(int(x))) if pd.notna(x) else "" for x in p]
+
+
+def standings_frame(ovr, own, team=None):
+    """The leaderboard as a driver reads it: place, name, team, composite, partner (and the alliance rank when ranking inside one team). Best first.
+    team=None ranks everyone by the sheet's rank; a team name ranks only that team by composite. A driver with no composite yet is not ranked, only listed as waiting.
+    -> (frame with every column, the columns to show, names still waiting for a first result)."""
+    t = ovr if team is None else ovr[ovr["Team"] == team]
+    waiting = [str(n) for n in t[pd.isna(t["Composite"])]["Driver"]]
+    r = t[pd.notna(t["Composite"])].copy()
+    r["_c"] = pd.to_numeric(r["Composite"], errors="coerce")
+    r["_r"] = pd.to_numeric(r["Rank"], errors="coerce")
+    if team is None:
+        r = r.sort_values(["_r", "_c"], na_position="last", kind="stable")
+        r["Rank"] = r["_r"]
     else:
-        # A team sees its own leaderboard first: ranked within the team, with the alliance rank alongside.
-        mine = by_rank(ovr[ovr["Team"] == role]).copy()
-        mine["Alliance rank"] = pd.to_numeric(mine["Rank"], errors="coerce").astype("Int64")
-        mine["Rank"] = pd.to_numeric(mine["Composite"], errors="coerce").rank(method="min")
-        mine["#"] = mine["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
-        st.subheader(f"{role} leaderboard")
-        podium(mine)
-        mine = mark(mine)
-        st.caption(f"Drivers ranked within {role} by composite. Lower is better. Alliance rank is the place across every team." + star)
-        show_table(mine.sort_values("Rank", na_position="last", kind="stable")[["#", "Driver", "Composite", "Daily AVG", "Alliance rank", "Partner"]])
-        with st.expander("Alliance leaderboard (all teams)"):
-            ovr["#"] = ovr["Rank"].map(lambda r: medal.get(int(r), str(int(r))) if pd.notna(r) else "")
-            show_table(by_rank(mark(ovr))[["#", "Driver", "Team", "Composite", "Partner", "Pair rank"]])
-        cols = ["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Known synergy"]
-    st.markdown("**Team ranking**")
-    tr = team_ranking(d["teams"])
+        r = r.sort_values("_c", kind="stable")
+        r["Rank"] = r["_c"].rank(method="min")
+        r["Alliance rank"] = r["_r"].astype("Int64")
+    r["#"] = place_labels(r["Rank"])
+    r["Driver"] = r["Driver"].map(lambda n: f"{n} ⭐" if n in own else n)
+    cols = ["#", "Driver", "Composite", "Alliance rank", "Partner"] if team is not None else ["#", "Driver", "Team", "Composite", "Partner"]
+    return r.drop(columns=["_c", "_r"]), cols, waiting
+
+
+def driver_numbers(ovr, names, key):
+    """One driver's numbers on request, so the leaderboard itself stays short."""
+    with st.expander("Look at one driver's numbers"):
+        pick = st.selectbox("Driver", names, index=None, placeholder="Pick a driver", key=key)
+        row = ovr[ovr["Driver"] == pick] if pick else ovr.iloc[0:0]
+        if row.empty:
+            return
+        r = row.iloc[0]
+        a = st.columns(3)
+        a[0].metric("Composite", num_text(r.get("Composite"), 2))
+        a[1].metric("Alliance rank", num_text(r.get("Rank")))
+        a[2].metric("League tier", num_text(r.get("Tier")))
+        b = st.columns(3)
+        b[0].metric("Daily average", num_text(r.get("Daily AVG"), 1))
+        b[1].metric("Ladder", num_text(r.get("Ladder Skill"), 2))
+        b[2].metric("Vej", num_text(r.get("Vej"), 1))
+        st.caption("Lower is better for every number here except the league tier. A blank means no result of that kind yet.")
+
+
+def team_summary(ovr, tr):
+    """Per team, from the leaderboard itself: place, team composite, its best driver (by composite) and how many of its drivers sit in the top 10. Best first."""
     if tr is None or tr.empty:
-        st.caption("No team data yet.")
-    else:
-        show_table(tr[[c for c in ["#", "Team", "Median composite", "Best driver (Daily)", "Best Daily average", "Median Daily average", "Drivers in composite top 10", "Drivers with a Daily average"] if c in tr]])
-        st.caption("Teams are ordered by their median composite, best first. Lower is better.")
-    st.markdown("**Pair ranking**")
+        return pd.DataFrame()
+    best = {}
+    for tm, g in ovr[pd.notna(ovr["Composite"])].groupby("Team"):
+        b = g.sort_values("Composite").iloc[0]
+        best[str(tm).strip()] = str(b["Driver"])
+    out = pd.DataFrame({"#": tr["#"], "Team": tr["Team"], "Team composite": tr["Median composite"],
+                        "Best driver": [best.get(str(x).strip(), "") for x in tr["Team"]]})
+    if "Drivers in composite top 10" in tr:
+        out["In the top 10"] = pd.to_numeric(tr["Drivers in composite top 10"], errors="coerce")
+    return out
+
+
+def standings_pairs(pairs, admin, role):
+    """Pairs best first. A team login sees its own pairs (ranked inside the team) or all teams; spread, tier gap and overlap are for admins only."""
     if pairs.empty:
         st.caption("No pairs yet.")
-    elif admin:
-        show_table(pairs[cols])
-    else:
+        return
+    scope = "All teams" if admin else st.radio("Pairs of", ["My team", "All teams"], horizontal=True, key="stand_pairs_scope", label_visibility="collapsed")
+    if scope == "My team":
         mp = pairs[pairs["Team"] == role].copy()
         if mp.empty:
             st.caption("No pairs for your team yet.")
-        else:
-            mp = mp.rename(columns={"Pair rank": "Alliance pair rank"})
-            mp.insert(0, "Pair rank", pd.to_numeric(mp["Avg composite"], errors="coerce").rank(method="min").astype("Int64"))
-            st.caption(f"{role}'s current pairs, ranked within the team. Alliance pair rank is the place across every team.")
-            show_table(mp[["Pair rank", "Driver A", "Driver B", "Avg composite", "Alliance pair rank", "Known synergy"]])
-        with st.expander("Alliance pair ranking (all teams)"):
-            show_table(pairs[cols])
+            return
+        mp["Pair rank"] = pd.to_numeric(mp["Avg composite"], errors="coerce").rank(method="min").astype("Int64")
+        show_table(mp.sort_values("Pair rank", na_position="last", kind="stable")[["Pair rank", "Driver A", "Driver B", "Avg composite", "Known synergy"]])
+        st.caption(f"{role}'s current pairs, best first. Lower average composite is better.")
+    else:
+        show_table(pairs[["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Known synergy"]])
+        st.caption("Every team's current pairs, best first. A pair waiting on a first result is listed last.")
+    st.caption("Known synergy is what the sheet has recorded for that pair so far; blank means nothing yet.")
+    if admin:
+        with st.expander("Pairing details"):
+            show_table(pairs[["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]])
+
+
+def tab_standings(d, pairs, admin, role):
+    """Home, Standings: one short view at a time (your team, the alliance, or the pairs) with only place, driver, composite and partner."""
+    ovr = d["ovr"].copy()
+    pm = partner_map(pairs) if not pairs.empty else {}
+    ovr["Partner"] = ovr["Driver"].map(lambda n: pm.get(n, ("", "", ""))[0])
+    own = set(st.session_state.get("own", {}))
+    views = ["Alliance", "Pairs"] if admin else ["My team", "Alliance", "Pairs"]
+    view = st.radio("Show", views, horizontal=True, key="stand_view", label_visibility="collapsed")
+    if view == "Pairs":
+        standings_pairs(pairs, admin, role)
+        return
+    team = role if view == "My team" else None
+    frame, cols, waiting = standings_frame(ovr, own, team)
+    star = " ⭐ marks your drivers." if own else ""
+    if team is not None:
+        tr = team_ranking(d["teams"])
+        place = next((i for i, x in enumerate(tr["Team"], 1) if str(x).strip() == team), None) if tr is not None and not tr.empty else None
+        st.subheader(f"{role} leaderboard")
+        if place and not frame.empty:
+            m = st.columns(3)
+            m[0].metric("Team place", f"#{place} of {len(tr)}")
+            m[1].metric("Team composite", num_text(pd.to_numeric(tr["Median composite"], errors="coerce").iloc[place - 1], 2))
+            m[2].metric("Best driver", str(frame.iloc[0]["Driver"]).replace(" ⭐", ""))
+    if frame.empty:
+        empty_state("chart", "No results to rank yet.")
+        return
+    podium(frame)
+    show_table(frame[cols])
+    if team is not None:
+        st.caption(f"Drivers ranked within {role} by composite. Lower is better. Alliance rank is the place across every team." + star)
+    else:
+        st.caption("Lower composite is better. The composite combines Daily, Ladder and Vej results; a driver without all three yet is ranked on what they have, so their place can still move." + star)
+    if waiting:
+        st.caption("No result yet: " + ", ".join(waiting) + ".")
+    driver_numbers(ovr, list(frame["Driver"].str.replace(" ⭐", "", regex=False)), f"stand_pick_{view}")
 
 
 def tab_knowledge(d, role, mine_drivers, section=None):

@@ -3,8 +3,8 @@
 Streamlit app for the Pit Lane Legends alliance (teams Edge, BMW, Carbon, Ferrari, Snow). It reads PLLTrack and PLLStats (Google Sheets) through a service account, with one login per team and an admin login. Team logins see their own team; admin sees everything. Live at https://scuderia-charred-beamers.streamlit.app (reboot it from Manage app after a push).
 
 ## Pages
-- **Home**: Standings (alliance and team leaderboards, medals, pair table, composite chart) and Teams.
-- **Build**: Car Planner (one upgrade list in a fixed priority order: Mains to 10, Handling/Engine/Aero combo parts, Pit if you are in Group A, dev points on Handling then Engine; prices target part levels, shows the combos they unlock, saves plans), Driver Skills, Loadout (log a skill and sponsor with placement), Stash (card counts and loadout recommendations), plus the driver account views.
+- **Home**: Standings (My team, Alliance and Pairs views with medals, one driver's numbers on request) and Teams (the team ranking).
+- **Build**: My garage (a hub that shows what to work on next and opens each page), Car Planner (one upgrade list in a fixed priority order: Mains to 10, Handling/Engine/Aero combo parts, Pit if you are in Group A, dev points on Handling then Engine; prices target part levels, shows the combos they unlock, saves plans), Driver Skills, Loadout (log a skill and sponsor with placement), Stash (card counts and loadout recommendations), plus the driver account views.
 - **Knowledge**: Cards, Combos (interactive map of parts to combos), Prices (upgrade price tables).
 - **Ranked**: Maps (cards per map with the best known setup) and Strategy (what has been tested per run length).
 - **Trends**: Vej, Ladder and Builds vs results, with alliance and per-driver charts.

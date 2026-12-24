@@ -1,9 +1,14 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.84"
+BETA_VERSION = "1.0-alpha.85"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.85", tag="ALPHA", date="Dec 24", series="1.0 Alpha", title="A simpler Standings page and a tidier Build page",
+         improved=["**Standings:** three short views (My team, Alliance, Pairs) with only place, driver, composite and partner. Look up one driver's numbers when you want more. The team ranking now lives on the Teams page.",
+                   "**Build:** My garage is now a starting point that shows what to work on next and opens the page for it, so nothing is repeated between the pages. The next upgrade, the rest of the list and the time to afford each one sit in one list on the Car Planner.",
+                   "Ballast and the Daily are only under Profile, Account.",
+                   "Places and top-10 counts only count the teams the app shows."]),
     dict(v="1.0-alpha.84", tag="ALPHA", date="Dec 24", series="1.0 Alpha", title="One layout, a tour you step through, and cards instead of tables",
          added=["**Tour:** the first-login guide is now a pop-up that explains how the app works, one short card at a time, each with a quick question. Anyone who already knows the app can hide it. Open it again any time from the account menu.",
                 "**Cards:** upgrade lists, sell and keep advice, loadout picks, saved plans and each card's rarities are shown as cards, and stats and car parts as bars, so they read better on a phone.",
