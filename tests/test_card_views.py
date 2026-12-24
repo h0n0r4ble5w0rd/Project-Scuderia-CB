@@ -101,8 +101,7 @@ def test_a_stash_card_says_what_to_do_and_what_the_advice_rests_on():
 def test_a_loadout_card_names_the_pair():
     g, _ = ns()
     x = {"Skill": "Boost", "Skill rarity": "Gold", "Sponsor": "Acme", "Sponsor rarity": "Silver", "Why": "Fits your build.", "Logged avg placement": 3.2, "_nodata": False}
-    assert g["_loadout_card"](x) == {"title": "Boost Gold", "tag": "with Acme Silver", "lines": ["Your team's logged average placement: 3.2"], "note": "Fits your build."}
-    assert g["_loadout_card"]({**x, "Logged avg placement": ""})["lines"] == []
+    assert g["_loadout_card"](x) == {"title": "Boost Gold", "tag": "with Acme Silver", "lines": [], "note": "Fits your build."}   # the team's logged placement is not shown
 
 
 def test_one_card_view_makes_one_card_per_rarity_with_effects_as_lines():

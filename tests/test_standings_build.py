@@ -174,5 +174,9 @@ def test_the_player_pages_give_guidance_without_explaining_how_it_is_worked_out(
     src = open(os.path.join(os.path.dirname(__file__), "..", "streamlit_app.py"), encoding="utf-8").read()
     gone = ["The composite combines", "How cards are scored", "Known synergy is what the sheet", "Worked out from your last sync",
             "Unlock combos first", "Costs are from level 0 using the sheet", "Link to results:", "It refreshes by itself every 5 minutes",
-            "Stash size", "Only these real league rounds go into the Ladder tab"]
+            "Stash size", "Only these real league rounds go into the Ladder tab",
+            "Edit Current to match your car", "Where you stand and what to do next", "Best pair first", "Lower composite is better",
+            "More RR is better", "Pick up to", "give more for the coins", "The ring on a pin", "light it up on the car",
+            "Your team's logged average placement", "Combos in the game:", "chest(s) waiting", "Edit any target", "Saving creates a new plan",
+            "rank correlation with lap time", "Positive means you are ahead", "Speed is in the game's own unit", "Levels above 10 are dev levels"]
     assert [g for g in gone if g in src] == []

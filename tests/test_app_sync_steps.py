@@ -82,7 +82,7 @@ def test_group_save_writes_the_count_once():
     ns = env({"PLLSTATS_ID": Book(Settings=settings)})
     d = {"team": "BMW", "handles": {"Zed": {"row": 5}}, "group_rec": {}}
     line = ns["group_save"](d, "Zed", rr(["A"] * 5 + ["B"] * 3))
-    assert "5 of your last 8" in line
+    assert "included" in line and "5 of your last 8" not in line
     assert settings.added == 2                                                    # columns Q and R were added
     assert {"range": "Q5:R5", "values": [["5/8", str(dt.date.today())]]} in settings.updates
     assert any(u["range"] == "Q1:R1" for u in settings.updates)

@@ -47,10 +47,9 @@ def from_stored(a, known, team=""):
 
 
 def sentence(res):
-    """One line saying what was found, for the planner and the garage page."""
+    """One line saying what to do about pit upgrades, for the planner. The counts behind it stay in the sheet, not on the page."""
     if res["qualifies"] is None:
-        return f"Not enough ladder rounds to tell yet ({res['known']} with a group shown, {MIN_KNOWN} needed)."
-    pct = f"{round(res['bar'] * 100)}%"
+        return "Not enough ladder rounds yet to tell."
     if res["qualifies"]:
-        return f"You were in Group A in {res['a']} of your last {res['known']} rounds, so pit upgrades are included (the bar is {pct})."
-    return f"You were in Group A in {res['a']} of your last {res['known']} rounds, under the {pct} bar, so pit upgrades are left out for now."
+        return "Pit upgrades are included in your plan."
+    return "Pit upgrades are left out of your plan for now."

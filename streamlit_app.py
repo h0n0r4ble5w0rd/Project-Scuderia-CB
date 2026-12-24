@@ -1618,7 +1618,9 @@ def stats_block(d, name):
         return
     level_bars(list(stats.items()), 10)
     weak = [f"{s} {v}" for s, v in sorted(stats.items(), key=lambda kv: kv[1]) if v <= 5]
-    st.caption((f"Driver level {level}. " if level else "") + ("Weakest stats (5 or below): " + ", ".join(weak) if weak else "No stat at 5 or below."))
+    note = (f"Driver level {level}. " if level else "") + ("Weakest stats (5 or below): " + ", ".join(weak) if weak else "")
+    if note:
+        st.caption(note)
 
 
 def all_pairs(raw):
@@ -1730,7 +1732,7 @@ def patch_notes_page():
 def _render_patches(patches, current, series_of):
     from patch_notes import SECTIONS, section_items
     st.subheader("Patch notes")
-    st.caption(f"You are on {current}. Newest first.")
+    st.caption(f"You are on {current}.")
     groups = {}
     for pt in patches:
         groups.setdefault(sshow(pt.get("series") or series_of(pt["v"])), []).append(pt)
@@ -1962,7 +1964,6 @@ def go_to_build(section):
 def my_garage(d, name, pairs, mine_drivers, view_only):
     """The Build page's starting point: where this driver stands in the car, the driver stats and the cards, in the order the alliance settled on, with a button
     to open each. It does not repeat the other pages. Ballast and the Daily live under Profile, Account."""
-    st.caption("Where you stand and what to do next.")
     cur = car_levels(d, name) or {}
     mf = UPG.focus(cur, UPG.MAIN_ORDER)
     stats, _ = driver_stats(d, name)
@@ -1983,11 +1984,8 @@ def my_garage(d, name, pairs, mine_drivers, view_only):
     with cols[2].container(border=True):
         st.markdown("**3 · Cards**")
         st.markdown("What to use and what to sell")
-        st.caption("Loadout picks your cards for each style. Stash says what to keep and what to sell.")
         st.button("Open Loadout", key=f"garage_go_loadout_{name}", on_click=go_to_build, args=("Loadout",))
         st.button("Open Stash", key=f"garage_go_stash_{name}", on_click=go_to_build, args=("Stash",))
-    if view_only:
-        st.caption("🔒 The car and driver pages are view only for a claimed driver.")
 
 
 def pit_choice(d, name):
@@ -2013,7 +2011,6 @@ def pit_choice(d, name):
 
 
 def tab_planner(d, name):
-    st.caption("Edit Current to match your car. Edit Target to price a plan.")
     sheet_cur = car_levels(d, name)
     if sheet_cur is None:
         st.warning("No car data yet. Fill in the Current column.")
@@ -2054,8 +2051,7 @@ def tab_planner(d, name):
     pb_box()
     if ai_on():
         with st.expander("Auto build (assistant)"):
-            auto_on = st.checkbox("Let the assistant suggest targets for me", key=f"auto_on_{name}",
-                                  help="Suggests a build for your budget.")
+            auto_on = st.checkbox("Let the assistant suggest targets for me", key=f"auto_on_{name}")
             if auto_on:
                 budget = int(st.number_input("Coins to spend", 0, 100_000_000, 100_000, 5_000, key=f"auto_budget_{name}"))
                 if st.button("Suggest a build", key=f"auto_go_{name}"):
@@ -2064,7 +2060,7 @@ def tab_planner(d, name):
                     st.session_state[auto_key] = {**res, "n": tr["drivers_with_data"]}
                 a = st.session_state.get(auto_key)
                 if a:
-                    st.caption(f"Suggested targets are filled in below ({a['spent']:,.0f} of {a['budget']:,.0f} coins). Edit any target.")
+                    st.caption(f"Suggested targets are filled in below ({a['spent']:,.0f} of {a['budget']:,.0f} coins).")
     auto_active = ai_on() and bool(st.session_state.get(f"auto_on_{name}")) and st.session_state.get(auto_key) is not None and reopened is None and src == srcs[0]
     if auto_active:
         start = {p: max(sheet_cur[p], st.session_state[auto_key]["targets"].get(p, sheet_cur[p])) for p in parts}
@@ -2131,8 +2127,6 @@ def tab_planner(d, name):
         status = st.radio("Status", ["In progress", "Completed"], horizontal=True,
                           index=1 if reopened and reopened["Status"] == "Completed" else 0)
         notes = st.text_input("Notes", value=reopened["Notes"] if reopened else "")
-        exists = any(pl["Plan name"] == pname for _, pl in plans)
-        st.caption("A plan with this name already exists, so saving updates it." if exists else "Saving creates a new plan.")
         if st.form_submit_button("Save plan"):
             try:
                 res = save_plan(name, team_of(d, name), pname, total, pts, levels_txt, active, notes, status)
@@ -2299,10 +2293,7 @@ SCAN_BATCH = 12   # drivers one results scan takes (a profile read each, then on
 def sync_handles_panel(d):
     """Admin: read every team page on the game site, fill blank handles on Settings, and (optionally) scan every driver's results."""
     with st.expander("Sync handles from PLL (all teams)", expanded=not any(v.get("handle") for v in d["handles"].values())):
-        st.caption("Reads each team's page on the game site, matches members to your roster by name, and fills blank handles. Handles already saved are never changed. "
-                   "Matches by name are filled; single leftovers are shown as guesses for you to tick.")
-        also = st.checkbox(f"Also scan results afterwards (Daily, Vej, ladder tier) for the {SCAN_BATCH} drivers scanned longest ago", value=False, key="shp_scan",
-                           help="Runs in batches. Run it again for the next batch.")
+        also = st.checkbox(f"Also scan results afterwards (Daily, Vej, ladder tier) for the {SCAN_BATCH} drivers scanned longest ago", value=False, key="shp_scan")
         if st.button("Sync handles now", type="primary", key="shp_go"):
             try:
                 with st.spinner("Reading team pages..."):
@@ -2808,10 +2799,7 @@ def reco_stash(d, name):
 
 def _loadout_card(x):
     """One suggested skill and sponsor pair (see reco_loadouts) as a card."""
-    lines = []
-    if x.get("Logged avg placement") not in (None, ""):
-        lines.append(f"Your team's logged average placement: {x['Logged avg placement']}")
-    return {"title": f"{x['Skill']} {x['Skill rarity']}", "tag": f"with {x['Sponsor']} {x['Sponsor rarity']}", "lines": lines, "note": x.get("Why")}
+    return {"title": f"{x['Skill']} {x['Skill rarity']}", "tag": f"with {x['Sponsor']} {x['Sponsor rarity']}", "lines": [], "note": x.get("Why")}
 
 
 def reco_loadout(d, name):
@@ -2834,8 +2822,6 @@ def reco_loadout(d, name):
             same = last is not None and (top["Skill"], top["Skill rarity"], top["Sponsor"], top["Sponsor rarity"]) == (last["Skill"], last["Skill rarity"], last["Sponsor"], last["Sponsor rarity"])
             st.markdown(f"### Use {RARITY_ICON.get(top['Skill rarity'], '')} {top['Skill']} {top['Skill rarity']}  \nwith {RARITY_ICON.get(top['Sponsor rarity'], '')} {top['Sponsor']} {top['Sponsor rarity']}")
             st.caption(top["Why"] + (" This is what you already use." if same else ""))
-            if top.get("Logged avg placement") not in (None, ""):
-                st.caption(f"Your team's logged average placement with this pair: {top['Logged avg placement']}.")
             if len(picks) > 1:
                 with st.expander("Other options"):
                     card_grid([_loadout_card(x) for x in picks[1:]], per_row=2)
@@ -3001,7 +2987,6 @@ def tab_teams(d, admin, role):
             cols[-1].metric("Team place", f"#{list(summary['Team']).index(t['Team']) + 1} of {len(summary)}")
             st.markdown("**All teams**")
     show_table(summary)
-    st.caption("Lower composite is better.")
 
 
 def read_upload_index(ws):
@@ -3289,7 +3274,7 @@ def insights_panel():
                 st.session_state["ins_runs"] = (pick, INS.read(_with_retry(lambda: sh.worksheet(pick).get_values("A1:CC2000"))))
             except Exception as e:
                 st.error(f"Could not read the map: {why(e, 160)}")
-        if is_admin() and st.button("Publish the best build to the Ranked tab", key="ins_pub", help="Writes the setup with the best score (at least 3 counted runs) on this map's Ranked row and clears the tyre plans of other builds, so the best build to date is the only one listed. Your own notes and the Priority stay."):
+        if is_admin() and st.button("Publish the best build to the Ranked tab", key="ins_pub"):
             try:
                 rel_now = release_data()
                 if rel_now and any(REL.map_key(r.get("Map")) == REL.map_key(pick) and REL.has_build(r) for r in rel_now["rows"]):
@@ -3331,7 +3316,7 @@ def insights_panel():
         st.dataframe(INS.per_setup(runs, noise), width="stretch", hide_index=True)
         c1, c2 = st.columns(2)
         with c1:
-            st.markdown("**What moves pace** (rank correlation with lap time)")
+            st.markdown("**What moves pace**")
             d = INS.pace_drivers(runs)
             if d:
                 st.dataframe(d, width="stretch", hide_index=True)
@@ -3362,7 +3347,6 @@ def insights_panel():
 
 def tab_telemetry(d):
     st.subheader("Telemetry")
-    st.caption("Lap times, gains, running order and every racer's build, from a recorded race.")
     with st.expander("Record a race", expanded=False):
         st.markdown("Install **Tampermonkey**, install the recorder below, set its `UPLOAD_URL` and `UPLOAD_KEY` (steps are at the top of `tools/pll_upload.gs`), then race on the game's Ranked page. "
                     "The race sends itself when it ends. Without the upload set up, the corner button saves a file you can upload here.")
@@ -3417,7 +3401,7 @@ def tab_telemetry(d):
         testloop_panel()
         insights_panel()
         catalog_changes_panel()
-    up = st.file_uploader("Or upload a race file", type=["json", "gz"], key="tel_up", help="The file the recorder saved when the race ended.")
+    up = st.file_uploader("Or upload a race file", type=["json", "gz"], key="tel_up")
     if up is not None:
         try:
             st.session_state["tel_raw"] = PTL.load(up.getvalue())
@@ -3452,10 +3436,10 @@ def tab_telemetry(d):
         if L:
             lt = pd.DataFrame(PTL.lap_table(L, names))
             st.dataframe(lt, hide_index=True, width="stretch")
-            st.caption(f"Lap 1 includes the standing start. Track length {L['length']:g}, {L['rate']:g} readings a second. Best laps: " +
+            st.caption("Best laps: " +
                        ", ".join(f"{n} {min(x for x in lt[n].dropna()):.3f}s" for n in names if not lt[n].dropna().empty))
             pick_l = st.multiselect("Racers on the chart", names, default=_tel_default(lt, names, me), key="tel_lap_pick", max_selections=CH.MAX_SERIES)
-            skip1 = st.checkbox("Leave out lap 1 (the standing start)", value=len(lt) > 3, key="tel_lap_skip1", help="Lap 1 is much slower than the rest, so it squashes the other laps together.")
+            skip1 = st.checkbox("Leave out lap 1 (the standing start)", value=len(lt) > 3, key="tel_lap_skip1")
             if pick_l:
                 sl = _slots("tel_lap_slots", pick_l)
                 body = lt.iloc[1:] if skip1 and len(lt) > 3 else lt
@@ -3472,7 +3456,6 @@ def tab_telemetry(d):
             r = b.selectbox("Compare with", [n for n in names if n != m], key="tel_rv")
             g = pd.DataFrame(PTL.gains(L, names.index(m), names.index(r)))
             st.dataframe(g, hide_index=True, width="stretch")
-            st.caption("Positive means you are ahead.")
             show_chart(CH.line_chart([{"name": "Gap after lap", "values": g["Gap after lap"].tolist(), "slot": 0, "area": True}, {"name": "Lap gain", "values": g["Lap gain"].tolist(), "slot": 1}],
                                      [str(int(x)) for x in g["Lap"]], title=f"{m} against {r}", subtitle="Above the line you are ahead. Lap gain is what that lap won or lost; the gap is the running total.",
                                      x_title="Lap", y_title="Seconds", zero_line=True, ann_top=f"{m} ahead", ann_bottom=f"{r} ahead", y_fmt={"dec": 2}))
@@ -3482,7 +3465,6 @@ def tab_telemetry(d):
         if L:
             pos = pd.DataFrame(PTL.positions(L, names))
             st.dataframe(pos, hide_index=True, width="stretch")
-            st.caption("Running order at the end of each lap.")
             pick_p = st.multiselect("Racers on the chart", names, default=_tel_default(pd.DataFrame(PTL.lap_table(L, names)), names, me), key="tel_pos_pick", max_selections=CH.MAX_SERIES)
             if pick_p:
                 sp_ = _slots("tel_pos_slots", pick_p)
@@ -3502,16 +3484,14 @@ def tab_telemetry(d):
                 show_chart(CH.line_chart([{"name": c, "values": tdf[c].tolist(), "slot": sl_[c], "markers": False, "width": 1.6} for c in cols], [f"{t:g}" for t in tdf["Time"]], x_values=tdf["Time"].tolist(),
                                          title="Speed through the race", subtitle="Hover the chart to read each racer's speed at that moment.", x_title="Time into the recording (seconds)",
                                          y_title="Speed", y_fmt={"dec": 0}, end_labels=len(cols) <= 4))
-            st.caption("Speed is in the game's own unit.")
     with t_build:
         bl = PTL.builds(rec)
         seen = {p["name"] for p in PM.perspectives(rec)}
         if (rec.get("merged") or {}).get("count", 0) > 1:
             st.info(f"Combined from {(rec.get('merged') or {}).get('count', len(seen))} drivers' recordings: {', '.join(sorted(seen))}. Their own exact setups are read, so more of the field is filled in.")
-        allp = st.toggle("Show every part", value=False, key="tel_allparts", help="Off: area totals, pit crew and driver attributes. On: each part level too.")
+        allp = st.toggle("Show every part", value=False, key="tel_allparts")
         comb = pd.DataFrame(PB.combined(bl, seen=seen, parts=allp))
         st.dataframe(comb, hide_index=True, width="stretch")
-        st.caption("One row per racer. Levels above 10 are dev levels.")
         with st.expander("Cards and anything not recognised"):
             st.dataframe(pd.DataFrame([{"Racer": n, "Cards": ", ".join(b["Cards"])} for n, b in bl if b["Cards"]]), hide_index=True, width="stretch")
             un = [{"Racer": n, "Field": k, "Value": v} for n, b in bl for k, v in b["Unread"].items()]
@@ -3529,7 +3509,6 @@ def tab_telemetry(d):
             st.caption("No events recorded.")
     with t_raw:
         st.json(PTL.structure(rec))
-        st.caption("The field names the game sent. If something above looks wrong or empty, this is what to check.")
     if rs and st.button("Save this race to the PLL Telemetry tab", key="tel_save"):
         try:
             wt = _tab("PLL Telemetry", PTL.SHEET_HEADER, rows=5000)
@@ -3895,7 +3874,7 @@ def apply_sync(d, drv, g, inv, cards, eq_cards, left, rounds=None):
 
 def _pll_results(g, inv, d, rounds=None, sx=""):
     """What the last sync found, with buttons that copy it onto the sheet. Nothing is written until a button is pressed."""
-    car, lad, ss = g.get("car", {}), g.get("ladder") or {}, g.get("season") or {}
+    lad, ss = g.get("ladder") or {}, g.get("season") or {}
     m = st.columns(5)
     m[4].metric("Ranked RR", RR.label(g.get("rr")) or "-")
     m[0].metric("Coins", f"{g['coins']:,}")
@@ -3931,7 +3910,6 @@ def _pll_results(g, inv, d, rounds=None, sx=""):
         st.warning("Cards not recognised yet, so not copied: " + ", ".join(left))
     t_car, t_drv, t_cards, t_res = st.tabs(["Car", "Driver", "Cards", "Results"])
     with t_car:
-        st.caption(f"Car model {car.get('model') or '-'}. Nitro {car.get('nitro')} of {car.get('nitro_cap')}.")
         if drv:
             rows, write = PSY.car_diff(car_levels(d, drv) or {}, g.get("parts", {}), car_parts(d))
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
@@ -3956,8 +3934,6 @@ def _pll_results(g, inv, d, rounds=None, sx=""):
             bad = [r["Part"] for r in dev_rows if r["Check"] != "OK"]
             if bad:
                 st.caption(f"{', '.join(bad)} do not add up. Check the game.")
-        if g.get("combos"):
-            st.caption("Combos in the game: " + ", ".join(f"{c['name']} {c['pct']}%" for c in g["combos"]))
     with t_drv:
         gd = g.get("driver") or {}
         if drv and gd:
@@ -3976,7 +3952,6 @@ def _pll_results(g, inv, d, rounds=None, sx=""):
         if not inv:
             st.caption("Your cards could not be read. Try again.")
         else:
-            st.caption(f"{sum(c['Copies'] for c in inv['cards'])} cards, {len(inv['chests'])} chest(s) waiting.")
             if drv:
                 held = {(e["Type"], e["Name"], e["Rarity"]): e["Uses"] for e in stash_entries(d, drv)}
                 entries, rows = PSY.stash_plan(held, cards)
@@ -4463,7 +4438,6 @@ def pll_link_panel(d=None, scans_only=False):
                 st.rerun()
         if allc and d:   # admin: choose accounts instead of syncing every connected account at once, which is slow and grows with every player
             with st.expander(f"Choose accounts to sync ({len(allc)} connected)"):
-                st.caption(f"Pick up to {SYNC_BATCH} at a time, longest since last sync first.")
                 ordered = sorted(allc, key=lambda r: (r[3] if len(r) > 3 else "") or "")
                 label = {r[0]: f"{r[0]} (synced {r[3]})" if len(r) > 3 and r[3] else f"{r[0]} (never synced)" for r in ordered}
                 st.multiselect("Accounts", list(label), key="plk_pick", format_func=lambda x: label.get(x, x), max_selections=SYNC_BATCH)
@@ -4592,7 +4566,6 @@ def announcement_banner():
 def page_announce(d=None):
     """Admin page: write an announcement everyone sees at the top of the app, and optionally send it to Discord."""
     st.subheader("Announcements")
-    st.caption("Shown at the top of every page until the end date. Pasting from Discord keeps the formatting.")
     with st.form("ann_form", clear_on_submit=True):
         title = st.text_input("Title", max_chars=120)
         msg = st.text_area("Message", max_chars=3900, height=260)
@@ -4790,8 +4763,8 @@ def page_rate_cards(d):
             st.markdown(f"### {r['Card']}")
             st.write(r["Effects"] or "No effects are listed for this card in the sheet.")
             c1, c2 = st.columns(2)
-            c1.metric("Auto score", "-" if r["Auto"] is None else r["Auto"], help="What the card's own numbers say, out of 100, against the other cards of its rarity.")
-            c2.metric("Counts as", "-" if r["Counts as"] is None else r["Counts as"], help="The score that applies to this card today: its own rating, or the card's first rating.")
+            c1.metric("Auto score", "-" if r["Auto"] is None else r["Auto"])
+            c2.metric("Counts as", "-" if r["Counts as"] is None else r["Counts as"])
         now = staged if staged is not None else r["Rating"]
         read = RC.read_rating(now)
         if staged is not None and read["state"] == "empty":
@@ -4924,7 +4897,6 @@ def _trend_block(series, what, key):
         return
     days = TR.by_day(series)
     sm = TR.summary(series)
-    st.caption("Lower is better.")
     c1, c2, c3 = st.columns(3)
     full = days[days["Entries"] >= max(3, int(days["Entries"].max() * 0.6))]
     last = full.iloc[-1] if not full.empty else days.iloc[-1]
@@ -5003,7 +4975,6 @@ def release_panel():
         wx = REL.weather_rows(rel.get("weather"))
         if wx:
             with st.expander(f"Builds for rain and changing weather ({len(wx)})"):
-                st.caption("The best setup for races that start dry and turn wet, and for wet races.")
                 st.dataframe(pd.DataFrame(wx), hide_index=True, width="stretch")
         if is_admin():
             fc = REL.feed_counts(rel["rows"])
@@ -5238,7 +5209,6 @@ def driver_numbers(ovr, names, key, rr=None):
         b[2].metric("Vej", num_text(r.get("Vej"), 1))
         if (rr or {}).get(pick):
             st.metric("Ranked RR", RR.label(rr[pick]))
-        st.caption("Lower is better, except the league tier. More RR is better.")
 
 
 def team_summary(ovr, tr):
@@ -5269,10 +5239,8 @@ def standings_pairs(pairs, admin, role):
             return
         mp["Pair rank"] = pd.to_numeric(mp["Avg composite"], errors="coerce").rank(method="min").astype("Int64")
         show_table(mp.sort_values("Pair rank", na_position="last", kind="stable")[["Pair rank", "Driver A", "Driver B", "Avg composite", "Known synergy"]])
-        st.caption("Best pair first.")
     else:
         show_table(pairs[["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Known synergy"]])
-        st.caption("Best pair first.")
     if admin:
         with st.expander("Pairing details"):
             show_table(pairs[["Pair rank", "Team", "Driver A", "Driver B", "Avg composite", "Spread", "Tier gap", "Ladder overlap", "Known synergy"]])
@@ -5306,10 +5274,8 @@ def tab_standings(d, pairs, admin, role):
         return
     podium(frame)
     show_table(frame[cols])
-    if team is not None:
-        st.caption("Lower composite is better." + star)
-    else:
-        st.caption("Lower composite is better." + star)
+    if star:
+        st.caption(star.strip())
     if waiting:
         st.caption("No result yet: " + ", ".join(waiting) + ".")
     driver_numbers(ovr, list(frame["Driver"].str.replace(" ⭐", "", regex=False)), f"stand_pick_{view}", d.get("rr"))
@@ -5328,7 +5294,6 @@ def tab_combos(d, role, mine_drivers):
         importlib.reload(pll_car)
         combo_visual = importlib.reload(combo_visual)
 
-    st.caption("Pick a combo or a part to light it up on the car.")
     opts = ["All parts at 5"] + list(mine_drivers)
     pick = st.selectbox("Start from", opts, key="cv_driver")
     car = car_parts(d)
@@ -5349,7 +5314,6 @@ def tab_combos(d, role, mine_drivers):
         t = THEMES.get(tk(role), THEMES["admin"])
         car_all = [{"n": p, "c": L.PART_CAT.get(p, "P"), "top": 20 if L.part_group(p) == "Main" else 10} for p in car]
         EMB.embed_html(combo_visual.build_html(parts, combos, levels, t, car=car_all, team=tk(role) if tk(role) in THEMES else "admin"), (370 if car_all else 90) + 175 * ((len(combos) + 1) // 2) + 90 + 34 * max(len(parts), len(combos)), scrolling=True)
-        st.caption("The ring on a pin shows the area a part improves.")
     comp = {r["Driver"]: float(r["Composite"]) for _, r in d["ovr"].iterrows() if pd.notna(r["Composite"])}
     all_levels = {}
     for drv in d["drivers"]["Driver"]:
@@ -5373,7 +5337,7 @@ def tab_combos(d, role, mine_drivers):
             "Avg strength %": st.column_config.ProgressColumn("Avg strength", min_value=0, max_value=100, format="%d%%")})
     lev = L.part_leverage(d["costs"], d["costs"]["combos"], car_parts(d))
     if lev:
-        st.markdown("**Best-value parts**: parts that feed more than one combo give more for the coins")
+        st.markdown("**Best-value parts**")
         st.dataframe(pd.DataFrame(lev), hide_index=True, width="stretch", column_config={
             "Cost to 10": st.column_config.NumberColumn(format="%d"), "Cost per combo": st.column_config.NumberColumn(format="%d")})
     grid = []
@@ -5479,7 +5443,7 @@ def tab_prices(d):
     c = d["costs"]
     lv = pd.DataFrame(c["level"]).T
     lv.index.name = "Level"
-    st.markdown("**Coin price to reach each level** (Main/Pit: Engine, Handling, Aerodynamics, Reliability and the pit parts. Sub: the other parts.)")
+    st.markdown("**Coin price to reach each level**")
     st.dataframe(lv.reset_index(), hide_index=True, width="stretch")
     if c["totals"]:
         st.markdown("**Cost to max out a car**")
@@ -5882,7 +5846,7 @@ def _main(pov=None):
             st.session_state.setdefault("palette", role)
             if st.session_state["palette"] not in _po:
                 st.session_state["palette"] = role if role in _po else _po[0]
-            st.selectbox("Colors", _po, key="palette", format_func=lambda k: "Gold and silver (admin)" if k == "admin" else k, help="Pick the color palette you want the app drawn in. It does not change what you can open.")
+            st.selectbox("Colors", _po, key="palette", format_func=lambda k: "Gold and silver (admin)" if k == "admin" else k)
         main_pages = ["Home", "Build", "Knowledge", "Ranked", "Trends"] + (["Assistant"] if (drivers_assistant and not admin) else []) + ["Patch notes", "Feedback"]
         admin_pages = ["Announce", "Synergy", "Telemetry", "Accounts", "Scans", "Rate cards"] + (["Assistant"] if ai_on() else []) if admin else []
         page, sub = nav_menu(main_pages, admin_pages, hidden=["Profile"])

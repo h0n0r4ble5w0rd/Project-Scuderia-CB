@@ -119,10 +119,12 @@ def test_stored_round_trip():
     assert GR.from_stored(2, 2)["qualifies"] is None
 
 
-def test_sentence_mentions_the_numbers():
-    assert "5 of your last 8" in GR.sentence(GR.assess(rr(["A"] * 5 + ["B"] * 3)))
+def test_sentence_gives_the_advice_and_not_the_counts():
+    yes = GR.sentence(GR.assess(rr(["A"] * 5 + ["B"] * 3)))
+    assert "included" in yes and not any(ch.isdigit() for ch in yes)
     assert "Not enough" in GR.sentence(GR.assess([]))
-    assert "left out" in GR.sentence(GR.assess(rr(["B"] * 8)))
+    no = GR.sentence(GR.assess(rr(["B"] * 8)))
+    assert "left out" in no and not any(ch.isdigit() for ch in no)
 
 
 # ---- first-login guide ----
