@@ -104,7 +104,7 @@ def build_teams(tr, ovr, leadership=None, perks=None, hidden=()):
 
 def _perk_text(p):
     lv = p.get("level", "")
-    if lv and lv.replace(".", "", 1).isdigit():
+    if lv and (lv.replace(".", "", 1).isdigit() or (lv.count("/") == 1 and lv.replace("/", "", 1).isdigit())):   # "3" or "3/5" (level out of its top level)
         lv = f"Lv {lv}"
     return p["perk"], lv
 

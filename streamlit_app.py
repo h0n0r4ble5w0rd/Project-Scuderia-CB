@@ -72,6 +72,7 @@ import pll_garage as PLG
 import pll_sync as PSY
 import pll_driver_page as DP
 import pll_sheetstyle as SST
+import pll_perks as PRK
 import pll_advice as AD
 import pll_income as INC
 import pll_comeback as CB
@@ -3675,6 +3676,30 @@ def _tab(name, header, rows=2000, key="PLLSTATS_ID"):
 
 
 _INV_LAST = {}   # owner -> signature of the last inventory row written by this process (a restart can cost one repeated row, never more)
+_PERK_LAST = {}  # team -> signature of the perk list this process last saved (skips the sheet read while nothing changed)
+
+
+def save_team_perks(ident, g):
+    """A synced member of one of our teams sees their team's perk list on the game's team page. Copies the bought perks onto the PLLStats tab Team Perks:
+    rows that exist are updated, new perks are added, nothing is removed. Players on other teams and guest views write nothing. -> a note, or "" when nothing changed."""
+    team = (ident or {}).get("league_team") or ""
+    perks = PRK.bought(((g or {}).get("team_perks") or {}).get("perks"))
+    if not team or team in HIDDEN_TEAMS or not perks:
+        return ""
+    sig = PRK.signature(perks)
+    if _PERK_LAST.get(team) == sig:
+        return ""
+    ws = _tab("Team Perks", PRK.HEADER)
+    ups, adds = PRK.plan_rows(ws.get_values("A1:D300"), team, perks)
+    if ups:
+        ws.batch_update([{"range": f"A{r}:D{r}", "values": [row]} for r, row in sorted(ups.items())], value_input_option="RAW")
+    if adds:
+        ws.append_rows(adds, value_input_option="RAW")
+    _PERK_LAST[team] = sig
+    if ups or adds:
+        team_extras.clear()
+        return f"Team perks saved for {team}."
+    return ""
 
 
 def inv_log(owner, g, inv, ident=None, tracked=""):
@@ -4231,6 +4256,12 @@ def link_sync(d, owner, saved, only_unmatched=False):
         link_mark(owner, "connected")
     except Exception as e:
         notes.append(f"Sync log not written: {why(e, 160)}")
+    try:
+        pnote = save_team_perks(ident, g)
+        if pnote:
+            notes.append(pnote)
+    except Exception as e:
+        notes.append(f"Team perks not written: {why(e, 160)}")
     _wallets_from_sheet.clear()
     if d and dv:
         notes += apply_sync(d, dv, g, inv, cds, eqc, lft, rounds)

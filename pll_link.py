@@ -214,12 +214,18 @@ def get_garage(cookies, base=None):
     st, html = get_page("/garage", cookies, base)
     g = pll_garage.parse_garage(html) if st == 200 else None
     if g is not None:   # who this is: the handle and the game team (any team, ours or not), read from the same page plus the team page it links to
+        t_html = ""
         try:
             slug = pll_identity.parse_header(html)["slug"]
             t_html = get_page("/teams/" + slug, cookies, base)[1] if slug else ""
             g["identity"] = pll_identity.read(html, t_html, g.get("handle", ""))
         except Exception:
             g["identity"] = {}
+        try:   # the team's perk list, which the game shows to the team's own members only
+            import pll_perks
+            g["team_perks"] = pll_perks.parse_team_perks(t_html)
+        except Exception:
+            g["team_perks"] = None
         if not g.get("rr"):   # the garage page did not carry it: the profile page shows it
             try:
                 g["rr"] = get_rr(cookies, g.get("handle"), base)
