@@ -78,8 +78,9 @@ def test_strip_roster():
 def test_driver_tab_house_format():
     import pll_driver_page as DP
     reqs = DP.format_requests(42, "#0aac23")
-    assert all(("repeatCell" in r) or ("updateSheetProperties" in r) or ("updateDimensionProperties" in r) for r in reqs)
-    sheet_ids = {(r.get("repeatCell", {}).get("range") or r.get("updateDimensionProperties", {}).get("range") or r["updateSheetProperties"]["properties"])["sheetId"] for r in reqs}
+    assert all(("repeatCell" in r) or ("updateSheetProperties" in r) or ("updateDimensionProperties" in r) or ("addBanding" in r) for r in reqs)
+    sheet_ids = {(r.get("repeatCell", {}).get("range") or r.get("updateDimensionProperties", {}).get("range") or r.get("addBanding", {}).get("bandedRange", {}).get("range")
+                  or r["updateSheetProperties"]["properties"])["sheetId"] for r in reqs}
     assert sheet_ids == {42}
     head = reqs[0]["repeatCell"]
     assert head["range"]["endRowIndex"] == 1 and head["cell"]["userEnteredFormat"]["textFormat"]["bold"] is True

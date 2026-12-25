@@ -71,6 +71,7 @@ import pll_rounds as PR
 import pll_garage as PLG
 import pll_sync as PSY
 import pll_driver_page as DP
+import pll_sheetstyle as SST
 import pll_advice as AD
 import pll_income as INC
 import pll_comeback as CB
@@ -1312,6 +1313,7 @@ def write_chart(driver, team, cards):
         except Exception:  # the tab is only needed once scanning is switched on
             logws = ss.add_worksheet("Scan Log", rows=2000, cols=9)
             logws.append_row(["Date", "Team", "Driver", "Type", "Name", "Rarity", "Action", "Field", "Value"])
+            _house_look(ss, logws, "Scan Log", ["Date", "Team", "Driver", "Type", "Name", "Rarity", "Action", "Field", "Value"])
         logws.append_rows(log, value_input_option="USER_ENTERED")
     load.clear()
     return log
@@ -1326,6 +1328,7 @@ def _append_scan_log(ss, rows):
     except Exception:
         logws = ss.add_worksheet("Scan Log", rows=2000, cols=9)
         logws.append_row(["Date", "Team", "Driver", "Type", "Name", "Rarity", "Action", "Field", "Value"])
+        _house_look(ss, logws, "Scan Log", ["Date", "Team", "Driver", "Type", "Name", "Rarity", "Action", "Field", "Value"])
     logws.append_rows(rows, value_input_option="USER_ENTERED")
 
 
@@ -3642,6 +3645,14 @@ def link_mark(owner, status):
     _link_rows.clear()
 
 
+def _house_look(sh, ws, name, header):
+    """A tab the app has just made gets the house look (grey bold header, frozen top row, tab colour, column widths). Looks only: a failure here never matters."""
+    try:
+        sh.batch_update({"requests": SST.new_tab_requests(ws.id, name, header)})
+    except Exception:
+        pass
+
+
 def _tab(name, header, rows=2000, key="PLLSTATS_ID"):
     import gspread
     sh = book(key)
@@ -3654,6 +3665,7 @@ def _tab(name, header, rows=2000, key="PLLSTATS_ID"):
         else:
             ws = sh.add_worksheet(name, rows=rows, cols=len(header))
             ws.append_row(header)
+            _house_look(sh, ws, name, header)
             return ws
     if ws.col_count < len(header):
         ws.add_cols(len(header) - ws.col_count)

@@ -1,5 +1,6 @@
 """One tab per driver in the PLLDrivers sheet: what the game says about the account (wallet, car, crew, driver, combos, cards, loadout).
 Race results are left out on purpose; they live in PLLTrack. Pure functions, no streamlit and no gspread."""
+import pll_sheetstyle as SS
 
 HIST_HEADER = ["Time (UTC)", "Coins", "Pit Bucks", "Level", "Cards", "Chests"]
 HIST_COL = "H"          # history block starts here; the snapshot owns A:F
@@ -24,13 +25,16 @@ def format_requests(sheet_id, color_hex="#9C9C9C"):
     """The house look for a new driver tab as sheet requests: a grey bold header row over A:M, the top row frozen, set column widths and the team's tab colour."""
     reqs = [
         {"repeatCell": {"range": {"sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 13},
-                        "cell": {"userEnteredFormat": {"textFormat": {"bold": True}, "backgroundColorStyle": {"rgbColor": HEADER_GREY}, "verticalAlignment": "MIDDLE"}},
-                        "fields": "userEnteredFormat.textFormat.bold,userEnteredFormat.backgroundColorStyle,userEnteredFormat.verticalAlignment"}},
+                        "cell": {"userEnteredFormat": {"textFormat": {"bold": True, "foregroundColor": dict(SS.HEAD_TEXT)}, "backgroundColorStyle": {"rgbColor": HEADER_GREY}, "verticalAlignment": "MIDDLE"}},
+                        "fields": "userEnteredFormat.textFormat.bold,userEnteredFormat.textFormat.foregroundColor,userEnteredFormat.backgroundColorStyle,userEnteredFormat.verticalAlignment"}},
         {"updateSheetProperties": {"properties": {"sheetId": sheet_id, "gridProperties": {"frozenRowCount": 1}, "tabColorStyle": {"rgbColor": _rgb(color_hex)}},
                                    "fields": "gridProperties.frozenRowCount,tabColorStyle"}},
     ]
     for a, b, px in COL_WIDTHS:
         reqs.append({"updateDimensionProperties": {"range": {"sheetId": sheet_id, "dimension": "COLUMNS", "startIndex": a, "endIndex": b}, "properties": {"pixelSize": px}, "fields": "pixelSize"}})
+    # the wallet history block (H:M) reads as numbers with separators and light row banding; the snapshot beside it stays as written
+    reqs.append(SS.number_format_request(sheet_id, 1, HIST_MAX + 1, 8, 13))
+    reqs.append(SS.banding_request(sheet_id, 7, 13, HIST_MAX + 1))
     return reqs
 
 
