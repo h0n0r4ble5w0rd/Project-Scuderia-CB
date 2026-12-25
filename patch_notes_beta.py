@@ -1,9 +1,11 @@
 """Beta-only patch notes, same format as patch_notes.py. patch_notes.py stays identical to the live app, so merging beta into main never touches the live version.
 They show above the live patches on the beta Patch notes page, under their own "Beta" series."""
-BETA_VERSION = "1.0-alpha.93"
+BETA_VERSION = "1.0-alpha.94"
 CHANNEL = "alpha"  # alpha = closed, admins only; beta = invited players; rc = release candidate; release = 1.0 (see RELEASES.md)
 
 BETA_PATCHES = [
+    dict(v="1.0-alpha.94", tag="ALPHA", date="Dec 24", series="1.0 Alpha", title="A shorter intro tour",
+         improved=["**Intro tour:** two cards are gone, so the tour is quicker.", "Backend fixes."]),
     dict(v="1.0-alpha.93", tag="ALPHA", date="Dec 24", series="1.0 Alpha", title="Pairs and teams sheets",
          added=["**Pairs sheet (admins):** Standings, Pairs can now make a one-page sheet of every pair in team colours, as a picture or a PDF.",
                 "**Teams sheet (admins):** the Teams page can now make a one-page sheet with each team's principal, engineers and best scorer, plus a card per team with its numbers and team perks."],

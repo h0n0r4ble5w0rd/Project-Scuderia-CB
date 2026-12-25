@@ -8,8 +8,6 @@ import re
 HEADER = ["Username", "Guide seen"]
 TAB = "PLL Guide"
 
-from pll_upgrade import DRIVER_ORDER, MAIN_ORDER   # driver stats one category at a time (Pace, Nerve, Intel, Focus, Control, Craft); mains Handling, Engine, Aero, Reliability
-
 INTRO_TITLE = "How this app works"
 INTRO_BODY = "A short tour, about a minute. Each card ends with one quick question: tap the right answer to move on."
 START_LABEL = "Start the tour"
@@ -35,15 +33,6 @@ def steps():
          "body": "Build starts with My garage, which shows where you stand in your car, driver and cards and opens each page. The Car Planner tells you what to buy next. Driver Skills, Loadout and Stash give advice from your own data.",
          "ask": {"q": "Where do you find what to buy next?", "options": ["Patch notes", "Car Planner", "Ranked"], "answer": 1,
                  "why": "The Car Planner lists your next upgrades in order."}},
-        {"title": "Upgrade in this order",
-         "body": "Upgrade the four main parts in this order: " + ", ".join(MAIN_ORDER) + ". Raise driver stats one category at a time: " + ", ".join(DRIVER_ORDER) + ".",
-         "ask": {"q": "Which main part do you upgrade first?", "options": ["Handling", "Reliability", "Aero"], "answer": 0,
-                 "why": "Handling first, then Engine, Aero and Reliability."}},
-        {"title": "What your garage runs",
-         "body": "Races that are not ranked run on your garage setup by themselves, working with your Subs. The Ladder, and ranked rounds that use your garage car, also use your pit levels, "
-                 "so pit upgrades are only listed for drivers who are often in Group A.",
-         "ask": {"q": "Which races also use your pit levels?", "options": ["Every race", "Only the Daily", "The Ladder and ranked rounds with your garage car"], "answer": 2,
-                 "why": "Pit levels only count there, which is why they are only listed for drivers who are often in Group A."}},
         {"title": "Cards",
          "body": "Cards matter a lot: the Turbocharger and the DDC are among the most important. Loadout and Stash tell you which cards to keep and which to sell.",
          "ask": {"q": "What do Loadout and Stash tell you?", "options": ["What to keep and what to sell", "Your lap times", "Who is on your team"], "answer": 0,

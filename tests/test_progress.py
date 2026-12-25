@@ -143,12 +143,10 @@ def test_guide_steps_only_explain_how_the_app_works():
     s = GD.steps()
     titles = [x["title"] for x in s]
     assert len(s) >= 5 and len(set(titles)) == len(titles)
-    for gone in ("Welcome", "Link your game account fully", "Three house rules"):
-        assert gone not in titles                                      # action and rules steps are not part of the tour any more
+    for gone in ("Welcome", "Link your game account fully", "Three house rules", "Upgrade in this order", "What your garage runs"):
+        assert gone not in titles                                      # action and rules steps, and the upgrade-order and garage steps, are not part of the tour any more
+    assert titles == ["Build is your garage", "Cards", "Sync keeps it current", "Ranked strategies", "Ballast"]
     assert all(x["title"] and len(x["body"]) > 40 for x in s)
-    text = " ".join(x["body"] for x in s)
-    assert "Handling, Engine, Aero, Reliability" in text
-    assert "Pace, Nerve, Intel, Focus, Control, Craft" in text
     assert "My garage" in s[0]["body"]
 
 
